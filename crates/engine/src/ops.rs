@@ -240,18 +240,6 @@ pub async fn dump_rule_set(scope: CallerScope, path: String) -> Result<String, F
         .map_err(|errors| Failure::core(errors.join("\n")))
 }
 
-/// The id is rendered from an integer, so the last path element cannot carry a
-/// separator or `..`; that is what keeps this from deleting anything else.
-pub(crate) fn clear_effect(home: &HomeDir, profile_id: i64) -> Result<(), Failure> {
-    if profile_id <= 0 {
-        return Err(Failure::core("invalid profile id"));
-    }
-    let root = std::path::Path::new("profiles").join("providers");
-    home.remove_dir_confined(root.join(profile_id.to_string()))?;
-    let _ = home.remove_dir(&root);
-    Ok(())
-}
-
 pub fn validate_proxies(proxies: &[Map]) -> Vec<ValidationIssue> {
     let capabilities = Capabilities::of_build(Platform::TARGET);
     let mut issues = Vec::new();
@@ -477,25 +465,6 @@ mod tests {
             failure.to_string(),
             "open /definitely/not/here: no such file or directory"
         );
-    }
-
-    #[test]
-    fn clearing_effects_only_touches_the_profile_directory() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = HomeDir::new(dir.path());
-        let target = dir.path().join("profiles/providers/7");
-        std::fs::create_dir_all(&target).unwrap();
-        std::fs::write(target.join("a.yaml"), "a").unwrap();
-        std::fs::create_dir_all(dir.path().join("profiles/providers/8")).unwrap();
-
-        clear_effect(&home, 7).unwrap();
-        assert!(!target.exists());
-        assert!(dir.path().join("profiles/providers/8").exists());
-
-        clear_effect(&home, 8).unwrap();
-        assert!(!dir.path().join("profiles/providers").exists());
-        assert!(clear_effect(&home, 0).is_err());
-        assert!(clear_effect(&home, -1).is_err());
     }
 
     #[test]

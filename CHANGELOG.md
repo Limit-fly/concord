@@ -10,6 +10,8 @@
   returns `compose`. Hosts now make the profile themselves, with the `concord-compose` crate or their own code, and
   apply the file with `source.whole`. Use `config.validate` to check a file. Concord still replays an apply that 0.1.1
   saved from a recipe.
+- `profile.clearEffect` is gone. Hosts that keep files in `profiles/providers/<id>` under Concord's home delete them
+  themselves.
 - `ConcordIosOptions` no longer has `in_app`.
 - EasyTier is part of every build, which makes the core larger. The separate EasyTier library and
   `cargo xtask dist --easytier` are gone, and a library left beside the core is not read.

@@ -533,11 +533,6 @@ impl Engine {
         }
     }
 
-    pub fn clear_effect(&self, profile_id: i64) -> Result<(), Failure> {
-        let home = self.home().ok_or_else(|| Failure::core(NOT_INITIALIZED))?;
-        ops::clear_effect(&home, profile_id)
-    }
-
     pub fn providers(&self) -> Providers<'_> {
         Providers { engine: self }
     }

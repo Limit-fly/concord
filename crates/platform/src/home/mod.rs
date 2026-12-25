@@ -408,18 +408,6 @@ impl HomeDir {
         }
     }
 
-    pub fn remove_dir(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        match self.resolve(path)? {
-            Resolved::Plain(confined) => std::fs::remove_dir(confined),
-            #[cfg(unix)]
-            Resolved::Unix { base, names, .. } => secure::remove_dir(base, &names),
-            #[cfg(windows)]
-            Resolved::Windows { base, names, guard } => {
-                win_secure::remove_dir(&base, &names, guard)
-            }
-        }
-    }
-
     fn resolve(&self, path: impl AsRef<Path>) -> io::Result<Resolved<'_>> {
         self.resolve_relative(&self.confined_relative(path.as_ref())?)
     }

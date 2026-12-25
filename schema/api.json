@@ -164,17 +164,6 @@
       }
     },
     {
-      "name": "profile.clearEffect",
-      "kind": "unary",
-      "exec": "concurrent",
-      "params": {
-        "$ref": "#/$defs/ClearEffectParams"
-      },
-      "result": {
-        "$ref": "#/$defs/Empty"
-      }
-    },
-    {
       "name": "proxy.groups",
       "kind": "unary",
       "exec": "concurrent",
@@ -3063,18 +3052,6 @@
         "proxies",
         "proxyGroups",
         "rules"
-      ]
-    },
-    "ClearEffectParams": {
-      "type": "object",
-      "properties": {
-        "profileId": {
-          "type": "integer",
-          "format": "int64"
-        }
-      },
-      "required": [
-        "profileId"
       ]
     },
     "ProxyGroups": {

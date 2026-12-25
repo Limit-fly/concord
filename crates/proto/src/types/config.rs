@@ -312,10 +312,6 @@ dto! {
         pub proxy_groups: u64,
         pub rules: u64,
     }
-
-    pub struct ClearEffectParams {
-        pub profile_id: i64,
-    }
 }
 
 /// Where `config.apply` takes its profile. Every source but `replay` takes an [`ApplySetup`]

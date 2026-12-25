@@ -138,7 +138,6 @@ macro_rules! with_methods {
             { kind: unary, fun: config_decrypt, name: "config.decrypt", exec: Concurrent, params: $crate::types::ConfigDecryptParams, result: $crate::types::TextResult, event: (), policy: None, cap: None }
 
             { kind: unary, fun: profile_inspect, name: "profile.inspect", exec: Concurrent, params: $crate::types::ProfileParams, result: $crate::types::ProfileInspect, event: (), policy: None, cap: None }
-            { kind: unary, fun: profile_clear_effect, name: "profile.clearEffect", exec: Concurrent, params: $crate::types::ClearEffectParams, result: $crate::types::Empty, event: (), policy: None, cap: None }
 
             { kind: unary, fun: proxy_groups, name: "proxy.groups", exec: Concurrent, params: $crate::types::Empty, result: $crate::types::ProxyGroups, event: (), policy: None, cap: None }
             { kind: stream, fun: proxy_watch, name: "proxy.watch", exec: Inline, params: $crate::types::ProxyWatchParams, result: $crate::types::ProxyGroups, event: $crate::types::ProxyDelta, policy: Latest, cap: None }

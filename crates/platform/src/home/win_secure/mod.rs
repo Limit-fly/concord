@@ -11,7 +11,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Component, Path, Prefix};
 use std::ptr::{null, null_mut};
 
-pub(super) use self::remove::{list_children_with_type, remove_dir, remove_dir_all};
+pub(super) use self::remove::{list_children_with_type, remove_dir_all};
 
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
