@@ -737,9 +737,7 @@ mod env;
 pub(crate) mod external_ui;
 mod profile;
 use env::{dial_env, stage_mesh, tailscale_spec};
-pub(crate) use profile::{
-    Read, Source, ToSave, host_text, load, profile_digest, read_profile, save_profile,
-};
+pub(crate) use profile::{Read, Source, ToSave, load, profile_digest, read_profile, save_profile};
 
 #[cfg(test)]
 mod tests {

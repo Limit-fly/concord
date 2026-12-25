@@ -187,36 +187,29 @@ fn tun_offload_note(tun: &TunConfig, offloads: bool) -> Option<WarningView> {
     })
 }
 
-/// The keys only a host sets on a core it drives: a profile's own are ignored, and a host's
-/// saved apply never keeps them.
-pub(crate) const HOST_OWNED_KEYS: [&str; 5] = [
-    "external-controller",
-    "secret",
-    "external-controller-cors",
-    "external-ui",
-    "external-ui-name",
-];
-
+/// Clears the keys only a host sets on a core it drives, which its file or saved apply may hold.
 pub(crate) fn host_owns_controller(
     general: &mut concord_config::general::General,
     warnings: &mut Vec<WarningView>,
 ) {
     const MESSAGE: &str = "the host sets this; the profile's value is ignored";
-    let [controller, secret, cors, ui, ui_name] = HOST_OWNED_KEYS;
     let written = [
         (
-            controller,
+            "external-controller",
             !std::mem::take(&mut general.external_controller).is_empty(),
         ),
-        (secret, !std::mem::take(&mut general.secret).is_empty()),
+        ("secret", !std::mem::take(&mut general.secret).is_empty()),
         (
-            cors,
+            "external-controller-cors",
             std::mem::take(&mut general.external_controller_cors)
                 != concord_config::general::ControllerCors::default(),
         ),
-        (ui, !std::mem::take(&mut general.external_ui).is_empty()),
         (
-            ui_name,
+            "external-ui",
+            !std::mem::take(&mut general.external_ui).is_empty(),
+        ),
+        (
+            "external-ui-name",
             !std::mem::take(&mut general.external_ui_name).is_empty(),
         ),
     ];

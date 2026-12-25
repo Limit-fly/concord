@@ -20,21 +20,13 @@ fn check(config: &Path, document: bool) -> (Option<i32>, Value) {
 fn a_check_prints_the_profile_a_host_would_save() {
     let home = tempfile::tempdir().unwrap();
     let profile = home.path().join("profile.yaml");
-    std::fs::write(
-        &profile,
-        "mode: global\nexternal-controller: 127.0.0.1:9090\nsecret: s\nrules: ['MATCH,DIRECT']\n",
-    )
-    .unwrap();
+    let text = "mode: global\nsecret: s\nrules: ['MATCH,DIRECT']\n";
+    std::fs::write(&profile, text).unwrap();
 
     let (status, answer) = check(&profile, true);
     assert_eq!(status, Some(0), "{answer}");
     assert_eq!(answer["warnings"], serde_json::json!([]));
-    let document = answer["document"].as_str().unwrap();
-    assert!(document.contains("mode: global"), "{document}");
-    assert!(
-        !document.contains("external-controller") && !document.contains("secret"),
-        "{document}"
-    );
+    assert_eq!(answer["document"], text);
     let digest = answer["digest"].as_str().unwrap();
     assert!(
         digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()),

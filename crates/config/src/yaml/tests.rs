@@ -326,13 +326,10 @@ fn emitted_yaml_uses_the_same_layout_in_each_container() {
         Map::new(),
         serde_json::from_value(serde_json::json!({"nested":[[1], {}, []]})).unwrap(),
     ];
-    let mut typed = String::new();
-    write_map_list(&mut typed, "items", &items);
     assert_eq!(
-        typed,
+        to_yaml(&serde_json::json!({"items": items})),
         "items:\n  - {}\n  - nested:\n      - - 1\n      - {}\n      - []\n"
     );
-    assert_eq!(typed, to_yaml(&serde_json::json!({"items": items})));
     assert_eq!(to_yaml(&serde_json::json!({})), "");
     assert_eq!(to_yaml(&serde_json::json!([[], [{}]])), "- []\n- - {}\n");
     assert_eq!(to_yaml(&Value::Null), "null\n");

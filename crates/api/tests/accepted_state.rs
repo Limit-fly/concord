@@ -94,6 +94,11 @@ fn conflict_state(err: &ApiError) -> Option<&str> {
     }
 }
 
+fn digest_of(text: &str) -> String {
+    let digest = Sha256::digest(text);
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 fn files_under(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for entry in std::fs::read_dir(dir).unwrap() {
@@ -160,8 +165,7 @@ async fn a_whole_profile_changed_after_its_host_wrote_it_is_not_applied() {
     let dir = tempfile::tempdir().unwrap();
     let control = core(dir.path()).await;
     let path = host_file(dir.path(), PROFILE);
-    let digest = Sha256::digest(PROFILE);
-    let sha256: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    let sha256 = digest_of(PROFILE);
     let apply = || {
         let source = json!({"source": {"whole": {"path": path, "sha256": sha256}}});
         control.config_apply(params(source))
@@ -840,21 +844,29 @@ async fn a_header_that_could_not_replace_the_old_leaves_it_and_its_orphan_goes_l
 }
 
 #[tokio::test]
-async fn the_body_keeps_the_profile_s_logins_but_no_key_the_host_owns() {
+async fn a_profile_is_saved_as_it_was_given_and_never_opens_a_controller() {
     let dir = tempfile::tempdir().unwrap();
-    let control = core(dir.path()).await;
     let profile = format!(
-        "authentication: [\"kept-user:kept-pass\"]\nexternal-controller: 127.0.0.1:9\nsecret: profile-secret\n{PROFILE}"
+        "external-controller: 127.0.0.1:9\nsecret: profile-secret\n\
+         external-controller-cors: {{allow-origins: ['http://a.test']}}\n\
+         external-ui: ui\nexternal-ui-name: board\n# a comment\n{PROFILE}"
     );
-    apply_whole(&control, dir.path(), &profile).await.unwrap();
-    control.shutdown().await;
+    let first = core(dir.path()).await;
+    let path = host_file(dir.path(), &profile);
+    let whole = params(json!({"source": {"whole": {"path": path}}}));
+    let applied = first.config_apply(whole).await.unwrap();
+    assert_eq!(applied.digest, Some(digest_of(&profile)));
+    let none = first.external_controller().borrow().clone();
+    assert_eq!((none.address.as_str(), none.secret.as_str()), ("", ""));
+    first.shutdown().await;
     let bodies = files_under(&dir.path().join("accepted"));
-    let body = String::from_utf8_lossy(&std::fs::read(&bodies[0]).unwrap()).into_owned();
-    assert!(body.contains("kept-user:kept-pass"), "{body}");
-    assert!(
-        !body.contains("profile-secret") && !body.contains("127.0.0.1:9"),
-        "{body}"
-    );
+    assert_eq!(std::fs::read_to_string(&bodies[0]).unwrap(), profile);
+
+    let next = core(dir.path()).await;
+    replay(&next).await.unwrap();
+    assert_eq!(now(&next, "G").await.as_deref(), Some("DIRECT"));
+    assert_eq!(*next.external_controller().borrow(), none);
+    next.shutdown().await;
 }
 
 #[tokio::test]

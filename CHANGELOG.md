@@ -12,6 +12,10 @@
   saved from a recipe.
 - `profile.clearEffect` is gone. Hosts that keep files in `profiles/providers/<id>` under Concord's home delete them
   themselves.
+- A host's apply is now saved in `accepted/` as the file the host gave, not rewritten, and `digest` is that of the file.
+  `external-controller`, `secret`, `external-controller-cors`, `external-ui` and `external-ui-name` were taken out of
+  the saved copy before. They still have no effect in a host's profile, but a file that has them is saved with them, so
+  take them out before the apply.
 - `ConcordIosOptions` no longer has `in_app`.
 - EasyTier is part of every build, which makes the core larger. The separate EasyTier library and
   `cargo xtask dist --easytier` are gone, and a library left beside the core is not read.

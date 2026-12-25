@@ -145,7 +145,7 @@ pub async fn check_config(
     path: String,
     context: LoadContext,
 ) -> Result<Vec<WarningView>, Failure> {
-    let (warnings, ()) = checked(scope, path, context, |_| ()).await?;
+    let (warnings, _) = checked(scope, path, context).await?;
     Ok(warnings)
 }
 
@@ -161,8 +161,7 @@ pub async fn check_document(
     path: String,
     context: LoadContext,
 ) -> Result<CheckedDocument, Failure> {
-    let host_text = |raw: &concord_config::RawConfig| apply::host_text(raw);
-    let (warnings, text) = checked(scope, path, context, host_text).await?;
+    let (warnings, text) = checked(scope, path, context).await?;
     Ok(CheckedDocument {
         warnings,
         digest: apply::profile_digest(&text),
@@ -170,18 +169,15 @@ pub async fn check_document(
     })
 }
 
-async fn checked<T: Send + 'static>(
+async fn checked(
     scope: CallerScope,
     path: String,
     context: LoadContext,
-    keep: impl FnOnce(&concord_config::RawConfig) -> T + Send + 'static,
-) -> Result<(Vec<WarningView>, T), Failure> {
+) -> Result<(Vec<WarningView>, Vec<u8>), Failure> {
     on_parse_stack(move || {
         let bytes = read_yaml(&scope, &path)?;
-        let raw = parse_raw(&bytes)?;
-        let kept = keep(&raw);
-        let (profile, _) = apply::load(raw, &context)?;
-        Ok((crate::views::warning_views(&profile), kept))
+        let (profile, _) = apply::load(parse_raw(&bytes)?, &context)?;
+        Ok((crate::views::warning_views(&profile), bytes))
     })
     .await?
 }

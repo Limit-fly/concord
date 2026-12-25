@@ -1,7 +1,6 @@
 //! A profile's template keys, such as `rule-anchor:` holding `domain: &domain {...}`, warn of
 //! nothing on each way the profile reaches the core.
 
-use std::path::Path;
 use std::sync::Arc;
 
 use concord_common::{CoreEvent, EventSink};
@@ -65,15 +64,6 @@ async fn applied(engine: &Arc<Engine>, source: ProfileSource) -> Vec<String> {
         .collect()
 }
 
-/// The text of every body a host's apply saved under `home`.
-fn saved_bodies(home: &Path) -> String {
-    let mut text = String::new();
-    for entry in std::fs::read_dir(home.join("accepted")).unwrap() {
-        text += &String::from_utf8_lossy(&std::fs::read(entry.unwrap().path()).unwrap());
-    }
-    text
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn template_keys_warn_of_nothing_on_any_way_in() {
     let home = tempfile::tempdir().unwrap();
@@ -102,8 +92,6 @@ async fn template_keys_warn_of_nothing_on_any_way_in() {
 
     let warned = applied(&engine, ProfileSource::Whole { path, sha256: None }).await;
     assert!(warned.is_empty(), "a host's apply warns: {warned:?}");
-    let saved = saved_bodies(home.path());
-    assert!(!names_a_template(&saved), "{saved}");
     let warned = applied(&engine, ProfileSource::Replay { legacy: None }).await;
     assert!(warned.is_empty(), "a replay warns: {warned:?}");
 

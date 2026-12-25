@@ -170,13 +170,14 @@ The first two carry, beside their own fields, the `selection`, `options`, `host`
 apply; `replay` carries only `platform` and `legacy`, and any other field there, even an
 empty one, makes the request invalid. While a host drives the core, an apply that is accepted, or rejected and
 replaced by the fallback, is saved before it takes effect: `<home>/accepted.json` names a body under
-`<home>/accepted/` that holds the profile as the core parsed it, the text of each module it loads by path and the
+`<home>/accepted/` that holds the profile's file as the host gave it, the text of each module it loads by path and the
 local MITM resources those name, together with the `selection`, the `options` (not `mitmTrustedCa`), the
 `tailscaleInbound` table, the controller address and CORS, and every later `config.patch` and pick. The body keeps
 what the profile itself holds, proxy passwords, `authentication`, provider credentials and the tailnet auth key among
-it, and leaves out the keys a host owns (`external-controller`, `secret`, `external-controller-cors`, `external-ui`,
-`external-ui-name`). Nothing under `host` that grants access (`secret`, `hostCredential`) and no platform trust is
-written. A pick or patch that cannot be saved, or that would put one of the core's own listeners on a port
+it. The keys a host owns (`external-controller`, `secret`, `external-controller-cors`, `external-ui`,
+`external-ui-name`) are ignored in a profile and in what is saved of it, but the body keeps them, so a host takes them
+out of the file it writes. Nothing under `host` that grants access (`secret`, `hostCredential`) and no platform trust
+is written. A pick or patch that cannot be saved, or that would put one of the core's own listeners on a port
 `tailscaleInbound` opens, is refused and changes nothing. A fallback is saved with the patches made over it and
 replays with them. What is saved goes with the config in force: after `core.init` moves the core to another home, a
 patch or pick is checked against the running config and saved with it in the home it was saved in, until an apply or
@@ -201,7 +202,7 @@ the old contract.
 The exit node is part of the config a host applies: under a host, `mesh.setExitNode` answers `unsupported` with
 capability `exit_node_live`.
 
-Under a host the result of an apply gives `digest`, the SHA-256 of the profile it saved, the same for the same profile.
+Under a host the result of an apply gives `digest`, the SHA-256 of the profile it saved, which is that of the file.
 It covers the profile's text only, not the apply's settings or the files the profile names, so a host that skips an
 apply on an equal digest also compares those.
 

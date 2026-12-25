@@ -11,16 +11,8 @@ use super::{ApplyError, BuildEnv};
 use crate::error::Failure;
 use crate::ops::{LoadContext, PROFILE_FILE_LIMIT, blocking, on_parse_stack};
 
-type Staged = Result<(RawConfig, Saves), ApplyError>;
-
-/// What of a source an apply saves once it is installed.
-enum Saves {
-    Nothing,
-    /// The text as its caller gave it, which a core that owns its profile keeps.
-    Given(Vec<u8>),
-    /// The text the parsed profile writes.
-    Parsed,
-}
+/// A profile, and the text an apply of it saves once it is installed.
+type Staged = Result<(RawConfig, Option<Vec<u8>>), ApplyError>;
 
 /// A [`ProfileSource`](crate::ProfileSource) once every file its caller names has been read.
 pub(crate) enum Source {
@@ -39,9 +31,8 @@ pub(crate) enum Source {
     },
 }
 
-/// What a profile that replaces the working one saves: the text, and each module it read by a
-/// path or why it could not. Under a host the text is the profile as parsed, without the keys a
-/// host owns.
+/// What a profile that replaces the working one saves: the text as it was given, and each module
+/// it read by a path or why it could not.
 pub(crate) type ToSave = (Vec<u8>, ModuleTexts);
 
 /// A profile as an apply read it.
@@ -52,32 +43,23 @@ pub(crate) struct Read {
     pub(crate) digest: Option<String>,
 }
 
-fn working(home: &HomeDir, path: &std::path::Path) -> Staged {
+fn working(home: &HomeDir, path: &std::path::Path, saves: bool) -> Staged {
     let read = home.read_bounded(path, PROFILE_FILE_LIMIT);
     let bytes = read.map_err(|err| ApplyError::Open {
         path: path.display().to_string(),
         source: err,
     })?;
-    Ok((concord_config::parse_raw(&bytes)?, Saves::Nothing))
+    let raw = concord_config::parse_raw(&bytes)?;
+    Ok((raw, saves.then_some(bytes)))
 }
 
 pub(crate) fn profile_digest(text: &[u8]) -> String {
     hex::encode(sha2::Sha256::digest(text))
 }
 
-/// The profile a host's apply saves: as the core parsed it, with no key a host owns.
-pub(crate) fn host_text(raw: &RawConfig) -> Vec<u8> {
-    let mut kept = raw.clone();
-    let general = kept.general_mut();
-    for key in crate::views::HOST_OWNED_KEYS {
-        general.remove(key);
-    }
-    concord_config::raw_to_yaml(&kept).into_bytes()
-}
-
 /// The profile, and what to save once it is installed. A profile that replaces the working one
 /// and does not load is a `Failure`; the built-in default may stand in for one rejected with an
-/// `ApplyError`. `host` saves the text a host's apply keeps.
+/// `ApplyError`. Under a `host` the working profile is saved too, and the text saved has a digest.
 pub(crate) async fn read_profile(
     env: &BuildEnv,
     home: &Arc<HomeDir>,
@@ -91,37 +73,22 @@ pub(crate) async fn read_profile(
         let path = home.join("config.yaml");
         let mut saved_modules = None;
         let (staged, replaces) = match source {
-            // Under a host the working profile is saved as an apply of it parsed it.
-            Source::Working => {
-                let saves = if host { Saves::Parsed } else { Saves::Nothing };
-                let staged = working(&home, &path).map(|(raw, _)| (raw, saves));
-                (staged, false)
-            }
+            Source::Working => (working(&home, &path, host), false),
             Source::Whole(raw, text) => {
-                let saves = if host {
-                    Saves::Parsed
-                } else {
-                    Saves::Given(text)
-                };
-                (raw.map(|raw| (raw, saves)).map_err(ApplyError::from), false)
+                let staged = raw.map(|raw| (raw, Some(text)));
+                (staged.map_err(ApplyError::from), false)
             }
-            Source::Replacement { raw, text } => (Ok((raw, Saves::Given(text))), true),
-            Source::Started(raw) => (Ok((raw, Saves::Nothing)), true),
+            Source::Replacement { raw, text } => (Ok((raw, Some(text))), true),
+            Source::Started(raw) => (Ok((raw, None)), true),
             Source::Saved { profile, modules } => {
                 saved_modules = Some(modules);
                 let raw = concord_config::parse_raw(&profile).map_err(ApplyError::from);
-                (raw.map(|raw| (raw, Saves::Nothing)), false)
+                (raw.map(|raw| (raw, None)), false)
             }
         };
-        let (raw, saves) = match staged {
+        let (raw, text) = match staged {
             Ok(staged) => staged,
             Err(err) => return Ok(Err(err)),
-        };
-        let text = match saves {
-            Saves::Nothing => None,
-            _ if host => Some(host_text(&raw)),
-            Saves::Given(bytes) => Some(bytes),
-            Saves::Parsed => Some(concord_config::raw_to_yaml(&raw).into_bytes()),
         };
         let digest = text.as_deref().filter(|_| host).map(profile_digest);
         let context = LoadContext {

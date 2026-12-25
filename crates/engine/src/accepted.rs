@@ -394,7 +394,7 @@ impl Header {
 /// What a host apply keeps in its body.
 #[derive(Default)]
 pub(crate) struct Content {
-    /// The profile as the core parsed it, the keys a host owns left out.
+    /// The profile as the host gave it.
     pub(crate) profile: Vec<u8>,
     /// Each module the profile names by a path, as it was read, or why it was not.
     pub(crate) modules: ModuleTexts,

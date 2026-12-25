@@ -506,44 +506,6 @@ fn named_json(items: &IndexMap<String, Map>) -> Value {
     )
 }
 
-pub fn raw_to_yaml(raw: &RawConfig) -> String {
-    let mut out = String::new();
-    for (key, value) in &raw.general {
-        if matches!(
-            key.as_str(),
-            "proxy-providers" | "rule-providers" | "sub-rules"
-        ) {
-            continue;
-        }
-        yaml::write_entry(&mut out, key, value);
-    }
-    for (key, items) in [
-        ("proxy-providers", &raw.proxy_providers),
-        ("rule-providers", &raw.rule_providers),
-    ] {
-        if !items.is_empty() {
-            yaml::write_entry(&mut out, key, &named_json(items));
-        }
-    }
-    if let Some(sub_rules) = raw.sub_rules_json() {
-        yaml::write_entry(&mut out, "sub-rules", &sub_rules);
-    }
-    yaml::write_entry(&mut out, "hosts", &Value::Object(raw.hosts.clone()));
-    for (name, section) in raw.sections() {
-        yaml::write_entry(&mut out, name, &Value::Object(section.clone()));
-    }
-    if !raw.mesh.is_empty() {
-        yaml::write_entry(&mut out, "mesh", &Value::Object(raw.mesh.clone()));
-    }
-    for (key, value) in &raw.extra {
-        yaml::write_entry(&mut out, key, value);
-    }
-    yaml::write_map_list(&mut out, "proxies", &raw.proxies);
-    yaml::write_map_list(&mut out, "proxy-groups", &raw.proxy_groups);
-    yaml::write_rules(&mut out, "rules", &raw.rules);
-    out
-}
-
 /// `RawSniffingConfig.Ports` is a string list, so a number in the file reads back as text.
 fn stringify_sniff_ports(sniffer: &mut Map) {
     let Some(Value::Object(protocols)) = sniffer.get_mut("sniff") else {
@@ -752,12 +714,10 @@ mod tests {
 
     #[test]
     fn yaml_output_parses_back_to_the_same_config() {
-        let raw = parse_raw(
-            b"mixed-port: 7890\nproxies:\n  - {name: a, type: ss, server: x, port: 1, cipher: aes-128-gcm, password: '0123'}\nproxy-groups:\n  - {name: g, type: select, proxies: [a]}\nrules:\n  - DOMAIN,a.com,g\n  - MATCH,DIRECT\nfoo: [1, 2]\n",
-        )
-        .unwrap();
-        let again = parse_raw(raw_to_yaml(&raw).as_bytes()).unwrap();
-        assert_eq!(raw.to_json(), again.to_json());
+        let text = b"mixed-port: 7890\nproxies:\n  - {name: a, type: ss, server: x, port: 1, cipher: aes-128-gcm, password: '0123'}\nproxy-groups:\n  - {name: g, type: select, proxies: [a]}\nrules:\n  - DOMAIN,a.com,g\n  - MATCH,DIRECT\nfoo: [1, 2]\n";
+        let written = read_document(text).unwrap().to_text();
+        let again = parse_raw(written.as_bytes()).unwrap();
+        assert_eq!(parse_raw(text).unwrap().to_json(), again.to_json());
     }
 
     #[test]

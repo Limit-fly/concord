@@ -11,7 +11,7 @@ use crate::rule::RuleLines;
 mod emit;
 #[cfg(test)]
 pub(crate) use emit::to_yaml;
-pub use emit::{write_entry, write_map, write_map_list, write_rules};
+pub use emit::{write_entry, write_map, write_rules};
 
 /// go-yaml's alias guard, which mihomo decodes profiles with: past 100 aliased and 1000 decoded
 /// nodes, the aliased share may not exceed 99% up to the low count, 10% from the high one.
