@@ -579,12 +579,8 @@ impl concord_common::HostResolver for NestedRejecting {
     }
 }
 
-#[tokio::test]
-async fn a_server_lookup_concord_rejected_is_not_a_peer_refusing() {
-    let mut env = crate::testing::test_env();
-    env.resolver = std::sync::Arc::new(NestedRejecting);
-    let cx = concord_common::DialCx::new(&env, concord_common::Initiator::Direct, None);
-    let shared = super::Shared {
+fn node(edit: impl FnOnce(&mut OpenVpnOpts)) -> std::sync::Arc<super::Shared> {
+    std::sync::Arc::new(super::Shared {
         info: concord_common::OutboundInfo {
             name: "vpn".into(),
             kind: concord_common::OutboundKind::OpenVpn,
@@ -594,11 +590,48 @@ async fn a_server_lookup_concord_rejected_is_not_a_peer_refusing() {
             ip_version: concord_common::IpVersion::Dual,
         },
         egress: crate::node::Egress::new("vpn", &concord_config::proxy::CommonOpts::default()),
-        config: std::sync::Arc::new(config(|opts| opts.server = "vpn.test".into())),
+        config: std::sync::Arc::new(config(edit)),
         slot: concord_common::session_slot::SessionSlot::default(),
-        tasks: concord_common::Tasks::current(Default::default(), Default::default()),
-    };
+        tasks: crate::testing::test_tasks(),
+    })
+}
+
+#[tokio::test]
+async fn a_server_lookup_concord_rejected_is_not_a_peer_refusing() {
+    let mut env = crate::testing::test_env();
+    env.resolver = std::sync::Arc::new(NestedRejecting);
+    let cx = concord_common::DialCx::new(&env, concord_common::Initiator::Direct, None);
+    let shared = node(|opts| opts.server = "vpn.test".into());
     let err = shared.tunnel(&cx).await.err().unwrap();
     assert_eq!(err.kind(), std::io::ErrorKind::ConnectionRefused, "{err}");
     assert!(!concord_common::is_refused(&err), "{err}");
+}
+
+/// How many handshakes a silent server sees from two dials that each give up.
+#[allow(clippy::disallowed_methods, reason = "the server is a loopback socket")]
+async fn handshakes(handshake_timeout: u64) -> usize {
+    let server = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let shared = node(|opts| {
+        opts.port = server.local_addr().unwrap().port();
+        opts.handshake_timeout = handshake_timeout;
+    });
+    let env = crate::testing::test_env();
+    let mut clients = std::collections::HashSet::new();
+    let mut packet = [0; 2048];
+    for _ in 0..2 {
+        let soon = tokio::time::Instant::now() + Duration::from_millis(200);
+        let cx = concord_common::DialCx::new(&env, concord_common::Initiator::Proxy, Some(soon));
+        let err = shared.tunnel(&cx).await.err().unwrap();
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut, "{err}");
+        while let Ok((_, from)) = server.try_recv_from(&mut packet) {
+            clients.insert(from);
+        }
+    }
+    clients.len()
+}
+
+#[tokio::test]
+async fn a_handshake_with_its_own_limit_outlives_the_dial_that_gave_up() {
+    assert_eq!(handshakes(30).await, 1);
+    assert_eq!(handshakes(0).await, 2);
 }

@@ -376,12 +376,8 @@ impl Control {
 
     /// Reads messages until the final PUSH_REPLY segment. AUTH_PENDING replaces the wait with
     /// its own timeout from `established`; an unfinished continuation waits at most
-    /// `continuation` past the segment that announced it.
-    async fn read_push(
-        &mut self,
-        established: Instant,
-        continuation: Duration,
-    ) -> io::Result<PushReply> {
+    /// [`REKEY_TIMEOUT`] past the segment that announced it.
+    async fn read_push(&mut self, established: Instant) -> io::Result<PushReply> {
         let mut reply: Option<PushReply> = None;
         let mut pending: Option<Instant> = None;
         let mut continued: Option<Instant> = None;
@@ -403,7 +399,7 @@ impl Control {
                         if last {
                             return Ok(reply.unwrap_or_default());
                         }
-                        continued.get_or_insert(Instant::now() + continuation);
+                        continued.get_or_insert(Instant::now() + REKEY_TIMEOUT);
                     }
                 }
             }
@@ -441,7 +437,7 @@ impl Control {
         let (material, established) = self.key_exchange(None).await?;
         self.write_tls(PUSH_REQUEST)?;
         self.flush().await?;
-        let push = self.read_push(established, REKEY_TIMEOUT).await?;
+        let push = self.read_push(established).await?;
         if push.prefixes.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,

@@ -15,7 +15,6 @@ mod tests;
 
 use std::io;
 use std::sync::Arc;
-use std::time::Duration;
 
 use async_trait::async_trait;
 use concord_common::error::context;
@@ -45,37 +44,41 @@ struct OpenVpn {
 }
 
 impl Shared {
-    /// The dial's own deadline, cut to `handshake-timeout` when the node sets one.
-    fn timeout(&self, cx: &DialCx<'_>) -> Option<Duration> {
-        match (cx.remaining(), self.config.handshake_timeout) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+    async fn establish(&self, cx: &DialCx<'_>) -> io::Result<Arc<Tunnel>> {
+        Tunnel::connect(&self.config, cx, &self.egress, &self.tasks).await
     }
 
-    async fn tunnel(&self, cx: &DialCx<'_>) -> io::Result<Arc<Tunnel>> {
-        let limit = self.timeout(cx);
-        self.slot
-            .offer(
-                cx,
-                Tunnel::usable,
-                async |cx| {
-                    bounded(
-                        limit,
-                        Tunnel::connect(&self.config, cx, &self.egress, &self.tasks),
-                    )
-                    .await
-                },
-                |tunnel| tunnel.close(),
-            )
-            .await
-            .map_err(|err| {
-                if CoreError::of(&err).is_some() {
-                    err
-                } else {
-                    context(err, "make OpenVPN handshake")
-                }
-            })
+    /// As in mihomo, a `handshake-timeout` bounds a shared handshake in place of the caller's deadline.
+    async fn tunnel(self: &Arc<Self>, cx: &DialCx<'_>) -> io::Result<Arc<Tunnel>> {
+        let made = if let Some(limit) = self.config.handshake_timeout {
+            let me = self.clone();
+            self.slot
+                .offer_detached(
+                    cx,
+                    &self.tasks,
+                    limit,
+                    Tunnel::usable,
+                    move |cx| Box::pin(async move { me.establish(cx).await }),
+                    |tunnel| tunnel.close(),
+                )
+                .await
+        } else {
+            self.slot
+                .offer(
+                    cx,
+                    Tunnel::usable,
+                    async |cx| bounded(cx.remaining(), self.establish(cx)).await,
+                    |tunnel| tunnel.close(),
+                )
+                .await
+        };
+        made.map_err(|err| {
+            if CoreError::of(&err).is_some() {
+                err
+            } else {
+                context(err, "make OpenVPN handshake")
+            }
+        })
     }
 }
 
