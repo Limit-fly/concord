@@ -48,12 +48,8 @@ fn md5_of(bytes: &[u8]) -> Hash {
     Md5::digest(bytes).into()
 }
 
-fn hex(hash: &Hash) -> String {
-    hash.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
 fn default_cache_path(url: &str) -> String {
-    format!("rules/{}", hex(&md5_of(url.as_bytes())))
+    format!("rules/{}", hex::encode(md5_of(url.as_bytes())))
 }
 
 pub(crate) struct RuleProvider {

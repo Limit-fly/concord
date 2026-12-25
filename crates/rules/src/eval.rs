@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::net::IpAddr;
 use std::sync::Arc;
 
-use concord_common::domain::lowercase;
+use concord_common::domain::{has_suffix, lowercase};
 use concord_common::{FlowMeta, InboundKind, Network, RouteState};
 use concord_config::domain::wildcard_match;
 use concord_config::filter::Matcher;
@@ -313,7 +313,7 @@ impl<'a> Ev<'a> {
         Ok(match node {
             Node::Match => true,
             Node::Domain(domain) => self.host == &**domain,
-            Node::Suffix(suffix) => has_domain_suffix(self.host, suffix),
+            Node::Suffix(suffix) => has_suffix(self.host, suffix),
             Node::Keyword(keyword) => self.host.contains(&**keyword),
             Node::Wildcard(pattern) => wildcard_match(pattern, self.host.as_bytes(), false),
             Node::Regex(matcher) => matcher.is_match(self.host),
@@ -485,15 +485,6 @@ impl Ev<'_> {
     }
 }
 
-pub(crate) fn has_domain_suffix(host: &str, suffix: &str) -> bool {
-    if host == suffix {
-        return true;
-    }
-    host.len() > suffix.len()
-        && host.ends_with(suffix)
-        && host.as_bytes().get(host.len() - suffix.len() - 1) == Some(&b'.')
-}
-
 /// The last `bits` bits of the address equal those of the rule's address.
 pub(crate) fn ip_suffix_match(rule: IpAddr, bits: u8, ip: IpAddr) -> bool {
     match (rule, ip) {
@@ -520,15 +511,6 @@ pub(crate) fn ip_suffix_match(rule: IpAddr, bits: u8, ip: IpAddr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn suffix_follows_label_boundaries() {
-        assert!(has_domain_suffix("example.com", "example.com"));
-        assert!(has_domain_suffix("a.example.com", "example.com"));
-        assert!(!has_domain_suffix("badexample.com", "example.com"));
-        assert!(!has_domain_suffix("example.com.cn", "example.com"));
-        assert!(!has_domain_suffix("", "example.com"));
-    }
 
     #[test]
     fn ip_suffix_compares_trailing_bits() {

@@ -27,7 +27,7 @@ pub(super) fn file_name(def: &RuleProviderDef, source: &[u8; 32]) -> Option<Stri
         Some(RuleFormat::Mrs) => return None,
         format => format.map_or("auto", |format| Format::from(format).name()),
     };
-    let source: String = source.iter().map(|byte| format!("{byte:02x}")).collect();
+    let source = hex::encode(source);
     let version = crate::VERSION;
     let name = format!("{source}-{behavior}-{format}-{version}-{REVISION}{SUFFIX}");
     cache_key(&name)?;

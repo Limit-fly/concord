@@ -580,8 +580,7 @@ async fn hosts_win_over_upstreams_and_literals_are_not_asked() {
             .is_err()
     );
     assert_eq!(server.hits(), 0);
-    let (value, ok) = resolver.hosts().search("alias.test", true);
-    assert!(ok && value.unwrap().domain == "pinned.test");
+    assert_eq!(resolver.hosts().alias("alias.test"), Some("pinned.test"));
 }
 
 #[tokio::test]

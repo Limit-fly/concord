@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use concord_common::addr::unmap;
 use concord_common::cidr::parse_prefix;
+use concord_common::domain::has_suffix;
 use concord_common::mesh::name_key;
 
 use crate::digest::{Digest, Peer};
@@ -93,11 +94,6 @@ fn assigned_by_tailscale(ip: IpAddr) -> bool {
 
 fn canonical(name: &str) -> String {
     name_key(name).into_owned()
-}
-
-fn under(host: &str, suffix: &str) -> bool {
-    host.strip_suffix(suffix)
-        .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
 }
 
 fn display_name(peer: &Peer) -> Arc<str> {
@@ -220,7 +216,7 @@ impl Claims {
     /// `Some(true)` when a suffix the tailnet forwards holds `host`, `Some(false)` when one it
     /// answers alone does, which is asked first as tailscale's resolver asks it.
     fn route(&self, host: &str) -> Option<bool> {
-        let held = |suffixes: &[String]| suffixes.iter().any(|suffix| under(host, suffix));
+        let held = |suffixes: &[String]| suffixes.iter().any(|suffix| has_suffix(host, suffix));
         if held(&self.local) {
             Some(false)
         } else {
@@ -298,7 +294,7 @@ impl Claims {
 
 pub fn under_any(host: &str, suffixes: &[String]) -> bool {
     let host = name_key(host);
-    suffixes.iter().any(|suffix| under(&host, suffix))
+    suffixes.iter().any(|suffix| has_suffix(&host, suffix))
 }
 
 #[cfg(test)]

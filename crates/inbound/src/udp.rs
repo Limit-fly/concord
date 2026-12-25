@@ -11,7 +11,7 @@ use concord_common::packet::SendFuture;
 use concord_common::serve::{DatagramSeal, DatagramService, HeldUdp};
 use concord_common::waiters::{Ticket, Waiters, send_future};
 use concord_common::{Address, InboundInfo, InboundKind, PacketBuf, UdpFlow, UdpPayload, UdpReply};
-use concord_platform::next_backoff;
+use concord_platform::{is_lost_datagram, next_backoff};
 use tokio::net::UdpSocket;
 use tokio::task::coop::consume_budget;
 use tokio_util::sync::CancellationToken;
@@ -188,6 +188,7 @@ pub(crate) async fn receive<T>(
                         take(packet, received);
                     }
                     Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(err) if is_lost_datagram(&err) => {}
                     Err(err) => return Err(err),
                 }
             }
@@ -438,6 +439,35 @@ mod tests {
             seen < QUEUED / 2,
             "the listener took {seen} of {QUEUED} queued datagrams in one poll"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_error_of_one_datagram_does_not_delay_the_next() {
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let client = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        for datagram in [b"lost", b"kept"] {
+            client
+                .send_to(datagram, socket.local_addr().unwrap())
+                .unwrap();
+        }
+        let start = tokio::time::Instant::now();
+        let taken = CancellationToken::new();
+        let receiving = receive(
+            &socket,
+            |packet| {
+                recv_from(&socket, packet)?;
+                match packet.as_slice() {
+                    b"lost" => Err(io::ErrorKind::ConnectionReset.into()),
+                    _ => Ok(()),
+                }
+            },
+            |packet, ()| {
+                assert_eq!(packet.as_slice(), b"kept");
+                taken.cancel();
+            },
+        );
+        taken.run_until_cancelled(receiving).await;
+        assert_eq!(start.elapsed(), Duration::ZERO);
     }
 
     struct Plain;

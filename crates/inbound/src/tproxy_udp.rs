@@ -9,7 +9,7 @@ use concord_common::addr::unmap_socket;
 use concord_common::quota::{OwnedQuotaGuard, Quota};
 use concord_common::sync::lock;
 use concord_common::{Address, InboundKind, PacketBuf, Tasks, UdpFlow, UdpPayload, UdpReply};
-use concord_platform::{FdPressure, next_backoff};
+use concord_platform::{FdPressure, is_lost_datagram, next_backoff};
 use tokio::net::UdpSocket;
 use tokio_util::sync::CancellationToken;
 
@@ -251,6 +251,7 @@ async fn read_back(table: Arc<Table>, key: Pair, owner: Weak<Reply>, held: Arc<R
                 packet.advance(len);
                 table.deliver(local, key, packet, 0);
             }
+            Err(err) if is_lost_datagram(&err) => {}
             Err(_) => {
                 delay = next_backoff(delay);
                 tokio::select! {

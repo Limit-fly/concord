@@ -61,7 +61,7 @@ fn working(home: &HomeDir, path: &std::path::Path) -> Staged {
 }
 
 pub(crate) fn profile_digest(text: &[u8]) -> String {
-    crate::accepted::hex(&sha2::Sha256::digest(text))
+    hex::encode(sha2::Sha256::digest(text))
 }
 
 /// The profile a host's apply saves: as the core parsed it, with no key a host owns.

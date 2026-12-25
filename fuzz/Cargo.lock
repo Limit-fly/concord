@@ -893,6 +893,7 @@ dependencies = [
  "concord-proxy",
  "concord-tls",
  "futures-util",
+ "hex",
  "http",
  "indexmap",
  "md-5",

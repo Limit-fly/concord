@@ -50,6 +50,17 @@ impl fmt::Display for InvalidDomain {
 
 impl std::error::Error for InvalidDomain {}
 
+/// What follows `prefix`, in any case, in an entry such as `geosite:cn,private`.
+pub fn after_prefix<'a>(entry: &'a str, prefix: &str) -> Option<&'a str> {
+    let (head, rest) = entry.split_at_checked(prefix.len())?;
+    head.eq_ignore_ascii_case(prefix).then_some(rest)
+}
+
+/// The names of a `geosite:`, `geoip:` or `rule-set:` list. mihomo drops what follows a colon.
+pub fn listed_names(rest: &str) -> impl Iterator<Item = &str> {
+    rest.split(':').next().unwrap_or_default().split(',')
+}
+
 /// Checks a pattern, or a name a pattern is matched against, without allocating. Lower-casing
 /// changes no dot, `+`, `*` or whitespace, so a name may be checked before or after it.
 pub fn check(domain: &str) -> Result<(), Fault> {

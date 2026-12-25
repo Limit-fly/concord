@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use concord_common::addr::is_lan;
 use concord_common::cidr::IpCidrSet;
-use concord_common::domain::lowercase;
-use concord_config::domain::wildcard_match;
+use concord_common::domain::{has_suffix, lowercase};
+use concord_config::domain::{after_prefix, listed_names, wildcard_match};
 use concord_config::filter::{Matcher, compile_pattern};
 use concord_config::net::IpCidr;
 use concord_config::rule::{Cond, RuleDef};
@@ -64,12 +64,7 @@ impl DomainCond {
     fn matches(&self, host: &str) -> bool {
         match self {
             DomainCond::Exact(domain) => host == domain,
-            DomainCond::Suffix(suffix) => {
-                host == suffix
-                    || host
-                        .strip_suffix(suffix.as_str())
-                        .is_some_and(|head| head.ends_with('.'))
-            }
+            DomainCond::Suffix(suffix) => has_suffix(host, suffix),
             DomainCond::Keyword(word) => host.contains(word.as_str()),
             DomainCond::Regex(re) => re.is_match(host),
             DomainCond::Wildcard(pattern) => {
@@ -121,10 +116,6 @@ impl FilterRule {
     }
 }
 
-fn split_names(rest: &str) -> impl Iterator<Item = &str> {
-    rest.split(',')
-}
-
 /// Splits `geosite:a,b`, `rule-set:a,b` and domain patterns the way
 /// `parseDomain` does.
 pub fn domain_matchers(
@@ -135,20 +126,14 @@ pub fn domain_matchers(
     let mut out: Vec<Arc<dyn DomainMatch>> = Vec::new();
     let mut set = DomainSet::new();
     for (index, entry) in entries.iter().enumerate() {
-        let lower = entry.to_lowercase();
-        let named = |prefix: &str| {
-            lower
-                .starts_with(prefix)
-                .then(|| entry.get(prefix.len()..).unwrap_or_default())
-        };
-        if let Some(rest) = named("geosite:") {
-            for name in split_names(rest) {
+        if let Some(rest) = after_prefix(entry, "geosite:") {
+            for name in listed_names(rest) {
                 out.push(env.geosite(name).map_err(|err| {
                     DnsError::rule(format!("{what}[{index}] {entry:?}: {err}"), err)
                 })?);
             }
-        } else if let Some(rest) = named("rule-set:") {
-            for name in split_names(rest) {
+        } else if let Some(rest) = after_prefix(entry, "rule-set:") {
+            for name in listed_names(rest) {
                 out.push(env.domain_rule_set(name).map_err(|err| {
                     DnsError::rule(format!("{what}[{index}] {entry:?}: {err}"), err)
                 })?);
@@ -273,6 +258,19 @@ mod tests {
     }
 
     #[test]
+    fn a_domain_list_ends_at_a_second_colon() {
+        for entry in ["geosite:cn:x", "Rule-Set:cn:x"] {
+            let err = domain_matchers(&[entry.into()], "dns.fake-ip-filter", &Env)
+                .err()
+                .unwrap();
+            assert!(
+                err.to_string().ends_with(&format!("{entry:?}: cn")),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
     fn the_fallback_filter_trusts_a_raw_mapped_lan_address() {
         let filter = GeoFallback {
             country: Arc::new(China),
@@ -296,14 +294,6 @@ mod tests {
             assert!(!skipper.should_skip("οδος"), "{kind}");
             assert!(skipper.should_skip("ΟΔΟΣ"), "{kind}");
         }
-    }
-
-    #[test]
-    fn suffix_needs_a_label_boundary() {
-        let cond = DomainCond::Suffix("example.com".into());
-        assert!(cond.matches("example.com"));
-        assert!(cond.matches("a.example.com"));
-        assert!(!cond.matches("badexample.com"));
     }
 
     #[test]

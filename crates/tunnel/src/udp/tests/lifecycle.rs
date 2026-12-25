@@ -1802,7 +1802,7 @@ async fn retired_flow_cannot_clobber_reply_after_replacement_binds() {
     // pausing BEFORE `finish_retire` runs its lock-free detach.
     let (taken_a, binding_a) = inner
         .nat
-        .take_flow_for_test(&id, Arc::as_ptr(&flow_a))
+        .take_flow(&id, Arc::as_ptr(&flow_a))
         .expect("A is in NAT table");
     assert!(Arc::ptr_eq(&taken_a, &flow_a));
     assert!(inner.nat.flows.get(&id).is_none());

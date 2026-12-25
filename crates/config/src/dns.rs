@@ -4,6 +4,7 @@ use indexmap::IndexMap;
 use percent_encoding::percent_decode_str;
 
 use crate::Map;
+use crate::domain::{after_prefix, listed_names};
 use crate::error::{ConfigError, Result};
 use crate::lenient::Ignored;
 use crate::net::IpCidr;
@@ -348,31 +349,22 @@ pub struct PolicyEntry {
 }
 
 fn policy_keys(key: &str) -> Vec<PolicyKey> {
-    let lower = key.to_lowercase();
-    let prefixed = |prefix: &str, make: fn(String) -> PolicyKey| -> Option<Vec<PolicyKey>> {
-        if !lower.starts_with(prefix) {
-            return None;
-        }
-        let body = key.get(prefix.len()..).unwrap_or_default();
-        Some(if body.contains(',') {
-            body.split(',').map(|part| make(part.to_string())).collect()
+    let (make, rest): (fn(String) -> PolicyKey, _) =
+        if let Some(rest) = after_prefix(key, "geosite:") {
+            (PolicyKey::GeoSite, rest)
+        } else if let Some(rest) = after_prefix(key, "rule-set:") {
+            (PolicyKey::RuleSet, rest)
         } else {
-            vec![make(body.to_string())]
-        })
-    };
-    if let Some(keys) = prefixed("geosite:", PolicyKey::GeoSite) {
-        return keys;
+            return key
+                .split(',')
+                .map(|pattern| PolicyKey::Domain(pattern.into()))
+                .collect();
+        };
+    if rest.contains(',') {
+        listed_names(rest).map(|name| make(name.into())).collect()
+    } else {
+        vec![make(rest.into())]
     }
-    if let Some(keys) = prefixed("rule-set:", PolicyKey::RuleSet) {
-        return keys;
-    }
-    if key.contains(',') {
-        return key
-            .split(',')
-            .map(|part| PolicyKey::Domain(part.to_string()))
-            .collect();
-    }
-    vec![PolicyKey::Domain(key.to_string())]
 }
 
 pub fn parse_policy(
@@ -837,6 +829,24 @@ mod tests {
         );
         assert_eq!(dns.nameserver_policy[5].servers.len(), 1);
         assert_eq!(dns.upstream_proxy_names().collect::<Vec<_>>(), ["proxy"]);
+    }
+
+    #[test]
+    fn a_policy_list_ends_at_a_second_colon_and_a_single_name_keeps_it() {
+        let dns = dns_with(json!({"nameserver-policy": {
+            "GeoSite:cn,private:x,y": "1.1.1.1",
+            "rule-set:a:b": "1.1.1.1"
+        }}))
+        .unwrap();
+        let keys: Vec<&PolicyKey> = dns.nameserver_policy.iter().map(|p| &p.key).collect();
+        assert_eq!(
+            keys,
+            [
+                &PolicyKey::GeoSite("cn".into()),
+                &PolicyKey::GeoSite("private".into()),
+                &PolicyKey::RuleSet("a:b".into()),
+            ]
+        );
     }
 
     #[test]

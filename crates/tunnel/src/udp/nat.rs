@@ -100,21 +100,16 @@ impl UdpNat {
         self.clock.load(Ordering::Relaxed)
     }
 
-    fn take_flow(&self, id: &FlowId, ptr: *const Flow) -> Option<(Arc<Flow>, Option<FlowBinding>)> {
+    pub(super) fn take_flow(
+        &self,
+        id: &FlowId,
+        ptr: *const Flow,
+    ) -> Option<(Arc<Flow>, Option<FlowBinding>)> {
         let mut binding = None;
         let (_, flow) = self.flows.remove_if(id, |_, cur| {
             std::ptr::eq(Arc::as_ptr(cur), ptr) && binding.replace(cur.take_for_retire()).is_none()
         })?;
         Some((flow, binding?))
-    }
-
-    #[cfg(test)]
-    pub(super) fn take_flow_for_test(
-        &self,
-        id: &FlowId,
-        ptr: *const Flow,
-    ) -> Option<(Arc<Flow>, Option<FlowBinding>)> {
-        self.take_flow(id, ptr)
     }
 
     pub(super) fn retire_flow_instance(&self, id: &FlowId, flow: &Arc<Flow>) {

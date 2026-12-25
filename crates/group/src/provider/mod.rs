@@ -94,10 +94,6 @@ fn md5(bytes: &[u8]) -> Hash {
     Md5::digest(bytes).into()
 }
 
-fn hex(hash: &Hash) -> String {
-    hash.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
 async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, ProviderError> {
@@ -193,7 +189,10 @@ impl ProxyProvider {
             },
             ProxySource::Http(http) => {
                 let path = if http.path.is_empty() {
-                    confine(&format!("proxies/{}", hex(&md5(http.url.as_bytes()))))?
+                    confine(&format!(
+                        "proxies/{}",
+                        hex::encode(md5(http.url.as_bytes()))
+                    ))?
                 } else {
                     confine(&http.path)?
                 };

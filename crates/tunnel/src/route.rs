@@ -297,9 +297,13 @@ async fn decide(
     }
 
     if let Some(host) = host_key
-        && let (Some(node), true) = runtime.dns.hosts().search(host, false)
+        && let Some(ip) = runtime
+            .dns
+            .hosts()
+            .resolve(host)
+            .and_then(|hosted| hosted.rand_ip())
     {
-        flow.dst_ip = node.rand_ip();
+        flow.dst_ip = Some(ip);
         flow.ip_resolved = true;
     }
 

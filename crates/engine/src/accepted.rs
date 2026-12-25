@@ -412,17 +412,13 @@ fn body_path(generation: &str) -> String {
     format!("{BODY_DIR}/{generation}.body")
 }
 
-pub(crate) fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
 /// Writes `content` as a new body and makes it durable; the pins name its resources where the
 /// body holds them. A body no header names yet is swept by the next commit.
 pub(crate) fn write_body(
     home: &Arc<HomeDir>,
     content: Content,
 ) -> Result<(BodyRef, Pins), Failure> {
-    let generation = hex(&rand::random::<[u8; 16]>());
+    let generation = hex::encode(rand::random::<[u8; 16]>());
     let relative = body_path(&generation);
     let Content {
         profile,
@@ -512,7 +508,7 @@ pub(crate) fn write_body(
     let body = BodyRef {
         generation,
         len: out.len,
-        sha256: hex(&out.hash.finalize()),
+        sha256: hex::encode(out.hash.finalize()),
         sections,
     };
     Ok((body, pins))
@@ -650,7 +646,7 @@ pub(crate) fn read_body(home: &Arc<HomeDir>, body: &BodyRef) -> Result<Loaded, U
     let mut hash = Sha256::new();
     io::copy(&mut (&mut file).take(size), &mut HashWriter(&mut hash))
         .map_err(|err| damaged(format!("{relative}: {err}")))?;
-    if hex(&hash.finalize()) != body.sha256 {
+    if hex::encode(hash.finalize()) != body.sha256 {
         return Err(damaged(format!(
             "{relative}: its content is not what was saved"
         )));
