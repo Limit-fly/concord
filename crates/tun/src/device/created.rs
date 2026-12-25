@@ -4,7 +4,7 @@ use std::io;
 
 use super::TunDevice;
 #[cfg(windows)]
-use super::windows::{set_windows_dns, wintun_path};
+use super::windows::{in_step, set_windows_dns, wintun_path};
 use crate::options::TunOptions;
 
 pub(super) fn identity(device: &tun_rs::AsyncDevice) -> (String, Option<u32>) {
@@ -77,6 +77,7 @@ impl TunDevice {
         {
             builder = builder
                 .device_guid_of(super::guid::of_name)
+                .wintun_log(super::windows::wintun_log)
                 .wintun_file(wintun_path(options)?);
             if options.auto_route {
                 builder = builder.metric(0);
@@ -102,6 +103,8 @@ impl TunDevice {
                 match device.add_address_v6(addr, prefix.len()) {
                     #[cfg(linux_host)]
                     Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+                    #[cfg(windows)]
+                    Err(err) => return Err(in_step("add an IPv6 address", err)),
                     other => other?,
                 }
             }

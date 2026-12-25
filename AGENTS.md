@@ -4,14 +4,19 @@ Entry point for coding agents working in Concord. Keep it small: detailed guidan
 
 ## Start Here
 
-Read these before changing code:
+Read the part your change touches, not every file:
 
-- [.agents/project.md](.agents/project.md): what Concord is, its scope, and where its boundary with the host app runs.
-- [.agents/commands.md](.agents/commands.md): build, test scope, the full gate, benchmarks, and the target directory.
-- [.agents/rules.md](.agents/rules.md): layering and ownership, how a fix is shaped, mihomo alignment, the basis
-  every tunable needs, commits.
+| Change | Read |
+| --- | --- |
+| Any code | Layering And Ownership, Shaping A Fix, Comments And Docs in [rules.md](.agents/rules.md); Test Scope in [commands.md](.agents/commands.md) |
+| Behaviour, wire format, config handling | Behaviour Against mihomo, Invalid Configuration in [rules.md](.agents/rules.md); Scope in [project.md](.agents/project.md) |
+| A size, timer, queue, buffer or limit | Tunables in [rules.md](.agents/rules.md) |
+| The API or what a host does | Boundary With The Host in [project.md](.agents/project.md) |
+| Building, the full gate, benchmarks, disk, releases | the matching section of [commands.md](.agents/commands.md) |
+| `vendor/` | Vendored Crates in [rules.md](.agents/rules.md) |
+| Committing | Commits in [rules.md](.agents/rules.md) |
 
-Read these when the task touches their area:
+Also on demand:
 
 - [.agents/architecture.md](.agents/architecture.md): crate layers, the data path, and the control plane.
 - [.agents/performance.md](.agents/performance.md): the bar against Go, the landing gate, deferring a gap, how to

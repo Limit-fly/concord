@@ -1693,6 +1693,47 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_writer_s_room_does_not_limit_the_next_session_on_the_thread() {
+        let mut cx = Context::from_waker(Waker::noop());
+        let from = SocketAddr::from(([1, 1, 1, 1], 53));
+        for (queued, recv_error) in [
+            (0, None),
+            (0, Some(io::ErrorKind::ConnectionReset)),
+            (3, None),
+        ] {
+            let (_tunnel, inner) = inner();
+            let wire = |count: u8, recv_error| {
+                Arc::new(Wire {
+                    recv_batches: true,
+                    recv_error,
+                    arriving: Mutex::new(numbered(count).into_iter().map(|p| (p, from)).collect()),
+                    ..Wire::default()
+                })
+            };
+            let limited = session(&inner, wire(queued, recv_error), Arc::default());
+            let reply = Arc::new(Adopting::default());
+            assert!(adopt(
+                &inner,
+                &limited,
+                &(reply.clone() as Arc<dyn UdpReply>)
+            ));
+            let source = lock(&reply.source).take().unwrap();
+            let _ = source.poll_replies(&mut cx, &mut Collect::new(1));
+
+            let arriving = wire(8, None);
+            let next = session(&inner, arriving.clone(), Arc::default());
+            let tracked = next.registration.tracked().clone();
+            let took = recv::take_batch(&mut cx, &inner, &next, &tracked, &mut None);
+            assert!(matches!(took, Poll::Ready(Some(_))));
+            assert_eq!(
+                lock(&arriving.arriving).len(),
+                0,
+                "after {queued} queued, error {recv_error:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn past_its_room_an_adopted_session_reads_only_a_datagram_that_fits() {
         let (_tunnel, inner) = inner();
         let wire = Arc::new(Wire {

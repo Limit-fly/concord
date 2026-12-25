@@ -115,18 +115,10 @@ workflows beside it run what is too slow or too noisy for every change, and each
 `toolchain-drift.yaml` failure means bump `rust-toolchain.toml`, and `bench-smoke.yaml`'s numbers are not read. Run
 the clippy of every platform whose code the change touches.
 
-- `cargo test --workspace` also runs xtask's source checks: `stream_policy` holds every `Stream` wrapper to its
-  declared capability policy (`rules.md`, Layering And Ownership); `vendor_patches` holds `vendor/` to the files
-  `vendor/PATCHES.md` lists, by the hashes in `vendor/UPSTREAM.sha256`; `reference_choices` holds each choice in
-  `reference-choices.md` and the files it links to its Entry Shape; `unsafe_policy` holds `allow(unsafe_code)` to the crates and files
-  `rules.md` names and every member to `[lints] workspace = true`; `doc_paths` holds every repository path the docs
-  name in backticks to a file or line that exists; `ratchets` holds file and function sizes and each crate's counts
-  of `Result<_, String>` and of code compiled only for tests to `xtask/ratchets.txt`; `fuzz_lock` holds `fuzz/Cargo.lock`, which only a `--locked` command checks, to the
-  manifests of the crates the fuzz targets link.
-  `tunables` holds every numeric or `Duration` `const` and `static` to a row with its basis in
-  `.agents/reference-choices/tunables/`, a wire or format line in `.agents/reference-choices/wire.md`, or `xtask/tunables.txt` (`rules.md`, Tunables); after adding or changing
-  one, `cargo test -p xtask tunables::tests::list_unregistered -- --ignored --nocapture` prints what is missing.
-  After a change that moves one, `cargo test -p xtask ratchets::tests::regenerate -- --ignored` rewrites the file,
+- `cargo test --workspace` also runs xtask's source checks, which `rules.md` describes where each rule lives; a
+  failure says what to do. After adding or changing a tunable,
+  `cargo test -p xtask tunables::tests::list_unregistered -- --ignored --nocapture` prints what is missing; after a
+  change that moves a ratchet, `cargo test -p xtask ratchets::tests::regenerate -- --ignored` rewrites the file,
   keeping raise notes and marking a new growth `raised from <old>: ?` for you to replace with the reason.
 - `cargo xtask test-vendor [crate…]` runs each listed crate's lib tests `--locked` on a copy in a fresh temporary
   directory, with `vendor/test-locks/<crate>/Cargo.lock` as its lockfile and the vendored crates in its graph patched

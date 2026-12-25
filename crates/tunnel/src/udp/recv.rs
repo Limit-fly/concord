@@ -283,8 +283,7 @@ impl ReplySource for Adopted {
                     }
                     room = 1;
                 }
-                batch.limit(room);
-                match session.inner.poll_recv_batch(cx, batch) {
+                match batch.limited(room, |batch| session.inner.poll_recv_batch(cx, batch)) {
                     Poll::Pending if received => return Poll::Ready(Replies::Drained),
                     Poll::Pending => return Poll::Pending,
                     Poll::Ready(Err(err)) => {
