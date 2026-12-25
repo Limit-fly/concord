@@ -108,8 +108,14 @@ Size every run to the change; none of the steps below runs the full gate.
   depends on those three crates, so `-p` names it anyway.
 - The full gate guards `main`: CI runs it on every push to `main` and on every pull request, and a failure is repaired
   by a further change.
-- In the final run, run a test that only runs on another platform (a `cfg(target_os = ...)` test, the Windows tests) on
-  a machine of that platform; on the host, run only that platform's clippy.
+- For code only another platform compiles, the final run adds `cargo check --target <triple>` for the changed crates on
+  the host. Start no virtual machine to learn that something compiles: the scheduled and hosted workflows build the
+  other platforms, and a failure there is repaired by a further change.
+- Exercise a change on one platform, the one it affects most, and name the platforms it was not tried on in the report.
+  Use every affected platform only where a fault is hard for a user to undo: lost data, traffic that bypasses the proxy
+  or takes the wrong node, a network left broken after exit, or an install that does not start. That is also when a
+  test that only runs on another platform (a `cfg(target_os = ...)` test, the Windows tests) is run on a machine of
+  that platform before a merge.
 - When a Linux container or VM gets the tree as an archive made on macOS, create it with `COPYFILE_DISABLE=1 tar` and
   extract with `tar -xm`. Otherwise the AppleDouble `._*` files break the golden tests and old mtimes make cargo reuse
   stale artifacts.

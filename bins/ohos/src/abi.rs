@@ -115,18 +115,26 @@ mod tests {
         }
     }
 
+    fn client(core: &Core) -> impl Fn(&str, Value) -> Value {
+        let (sender, inbox) = channel();
+        let hub = core.embedded.hub().clone();
+        let session = hub.open(Box::new(Tap(Mutex::new(sender))));
+        move |method, params| {
+            let call = json!({"id": 1, "method": method, "params": params});
+            assert!(hub.send(session, call.to_string().as_bytes()));
+            let reply = inbox.recv_timeout(Duration::from_secs(10)).unwrap();
+            serde_json::from_slice(&reply).unwrap()
+        }
+    }
+
+    fn hello() -> Value {
+        json!({"protocol": {"min": 1, "max": 1}, "client": {"name": "test", "version": "0"}})
+    }
+
     #[test]
     fn hello_names_harmonyos_and_the_hooks_the_host_provides() {
         let core = Core::new().unwrap();
-        let (sender, inbox) = channel();
-        let hub = core.embedded.hub();
-        let session = hub.open(Box::new(Tap(Mutex::new(sender))));
-        let hello = json!({"id": 1, "method": "core.hello", "params": {
-            "protocol": {"min": 1, "max": 1},
-            "client": {"name": "test", "version": "0"}}});
-        assert!(hub.send(session, hello.to_string().as_bytes()));
-        let reply: Value =
-            serde_json::from_slice(&inbox.recv_timeout(Duration::from_secs(10)).unwrap()).unwrap();
+        let reply = client(&core)("core.hello", hello());
         assert_eq!(
             reply["result"]["platform"]["os"],
             concord_engine::Platform::Ohos.os()
@@ -136,5 +144,29 @@ mod tests {
             reply["result"]["platform"]["capabilities"],
             json!(["tun.inherited", "host.protect"])
         );
+    }
+
+    #[test]
+    fn it_is_built_with_mitm_and_scripts() {
+        let home = tempfile::tempdir().unwrap();
+        let write = |name: &str, body: &str| std::fs::write(home.path().join(name), body).unwrap();
+        write("a.yaml", "proxies:\n  - {name: a, type: direct}\n");
+        write(
+            "a.js",
+            "function main(config) { config.proxies[0].name = 'scripted'; return config }",
+        );
+        let core = Core::new().unwrap();
+        let ask = client(&core);
+        ask("core.hello", hello());
+        ask("core.init", json!({"home": home.path()}));
+
+        let compose = json!({"source": {"path": "a.yaml"}, "script": "a.js"});
+        let preview = ask("profile.preview", json!({ "compose": compose }));
+        assert_eq!(
+            preview["result"]["proxies"][0]["name"], "scripted",
+            "{preview}"
+        );
+        let mitm = ask("mitm.validate", json!({"config": {"enable": true}}));
+        assert!(mitm["result"].is_object(), "{mitm}");
     }
 }

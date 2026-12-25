@@ -177,7 +177,8 @@ pub trait ReplyOut {
     /// How many datagrams it takes without asking their lengths.
     fn room(&mut self) -> usize;
 
-    /// Whether it holds room for one more datagram of `len` bytes.
+    /// Whether it takes one more datagram of `len` bytes now. False for every length ends the
+    /// source's turn.
     fn fits(&mut self, len: usize) -> bool;
 
     /// `from` is the address the application sent to. An error of kind `BrokenPipe` means

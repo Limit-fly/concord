@@ -463,20 +463,24 @@ Concord already takes these from the references; keep them unless the reference 
   the Tokio fallback needs a second attempt through its readiness API; the private owner clears on the first attempt.
 
 - [runtime-bound] **DIRECT UDP on a TUN queue with its own poller** (a Linux queue, an Android `VpnService`
-  descriptor): sing-tun `611d83b7` registers a spliced UDP flow's socket in
-  its engine's own epoll for reads only (`stack_go_splice.go:617`, `stack_go_io_linux.go:227-229`), sends a round's
-  datagrams once and counts what a full socket refuses as sent (`stack_go_splice.go::flushPacketUploads`). A DIRECT
-  session whose replies the driver adopted does the same on its queue's poller: the socket is watched for reads only,
-  a send goes straight to the descriptor, and what a full socket does not take is dropped and counted. A session
-  nobody adopted, and every device without a queue poller, stays on Tokio's reactor. The macOS utun driver has no
-  poller but adopts DIRECT sessions too, taking their replies with `recvmsg_x` as sing-tun `95b95fdbf4fc` does
-  (`stack_go_socket_darwin.go:93-121`), while sing-tun also registers the socket in its engine's kqueue
-  (`stack_go_poller_darwin.go:113-136`). On macOS it adopts a SOCKS5 node's own relay socket the same way and takes
-  each reply's header off where it was received, as sing-tun does for a connection with a `PacketOffload`
-  (`stack_go_splice.go:560`, `:888-889`; sing `de294b3b5cc2` `protocol/socks/packet_offload.go`). Shadowsocks and SSR,
-  whose replies have to be decrypted, keep a receiving task per session. A reply whose header does not parse is
-  dropped alone, where sing-tun closes the flow (`stack_go_splice.go:890-892`). mihomo `d46a8e8b` reads a SOCKS5
-  reply with one `ReadFrom` and decodes it in the same call (`adapter/outbound/socks5.go:234-252`); it does no batch receive.
+  descriptor): sing-tun `611d83b7` registers a spliced UDP flow's socket in its engine's own epoll for reads only
+  (`stack_go_splice.go:617`, `stack_go_io_linux.go:227-229`), sends a round's datagrams once and counts what a full
+  socket refuses as sent (`stack_go_splice.go::flushPacketUploads`). A DIRECT session whose replies the driver adopted
+  does the same on its queue's poller: the socket is watched for reads only, a send goes straight to the descriptor,
+  and what a full socket does not take is dropped and counted. A session nobody adopted, and every device without a
+  queue poller, stays on Tokio's reactor. The macOS utun driver has no poller but adopts DIRECT sessions too, taking
+  their replies with `recvmsg_x` as sing-tun `95b95fdbf4fc` does (`stack_go_socket_darwin.go:93-121`), while sing-tun
+  also registers the socket in its engine's kqueue (`stack_go_poller_darwin.go:113-136`). Where the slots left cannot
+  take the longest reply, the macOS driver ends the source's turn, writes out what is queued and takes it up again,
+  keeping that source first in line, because asking a length costs a call for every reply; a Linux or Android driver
+  asks the next datagram's length instead. sing-tun has no limit of that kind: it writes a fragmented reply out where
+  it received it, with no slots to run short of (`stack_go_splice.go:983-995`). On macOS it adopts a SOCKS5 node's own
+  relay socket the same way and takes each reply's header off where it was received, as sing-tun does for a connection
+  with a `PacketOffload` (`stack_go_splice.go:560`, `:888-889`; sing `de294b3b5cc2`
+  `protocol/socks/packet_offload.go`). Shadowsocks and SSR, whose replies have to be decrypted, keep a receiving task
+  per session. A reply whose header does not parse is dropped alone, where sing-tun closes the flow
+  (`stack_go_splice.go:890-892`). mihomo `d46a8e8b` reads a SOCKS5 reply with one `ReadFrom` and decodes it in the
+  same call (`adapter/outbound/socks5.go:234-252`); it does no batch receive.
 
 - [language-neutral] **Relay copy buffers** use a pooled 32 KiB fallback, MTU sizing and writer front/rear headroom,
   with the owner returned after the write. mihomo `common/pool/buffer_standard.go` and sing

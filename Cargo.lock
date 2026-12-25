@@ -1326,6 +1326,7 @@ dependencies = [
  "libc",
  "log",
  "serde_json",
+ "tempfile",
  "tikv-jemallocator",
  "tracing",
 ]
@@ -1477,6 +1478,7 @@ dependencies = [
  "concord-platform",
  "log",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
 ]

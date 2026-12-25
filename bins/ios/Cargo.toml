@@ -30,11 +30,14 @@ libc = { workspace = true }
 # into the other hosts' libraries in a workspace build.
 [target.'cfg(target_os = "ios")'.dependencies]
 concord-ffi = { workspace = true, features = ["listen"] }
+
+[target.'cfg(all(target_os = "ios", not(target_abi = "sim")))'.dependencies]
 tikv-jemallocator = { workspace = true }
 
 [dev-dependencies]
 concord-common = { workspace = true, features = ["io", "testing"] }
 serde_json = { workspace = true }
+tempfile = { workspace = true }
 
 [lints]
 workspace = true

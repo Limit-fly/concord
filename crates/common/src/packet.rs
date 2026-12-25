@@ -304,7 +304,7 @@ pub trait PacketSession: Send + Sync {
     /// True when [`poll_recv_batch`](Self::poll_recv_batch) takes several datagrams for
     /// the cost of one `poll_recv`. A session that says so implements
     /// [`next_recv_len`](Self::next_recv_len) too: without it, a TUN reply source reads only
-    /// while the slot pool has room for the longest reply.
+    /// while the slot pool has room for the longest reply, as every source does on macOS.
     fn recv_batches(&self) -> bool {
         false
     }

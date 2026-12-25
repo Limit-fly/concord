@@ -93,6 +93,8 @@ pub(crate) async fn handle(
     drop(runtime);
     let tap = tap.map(|tap| smart::classify(tap, &head));
     let local: BoxStream = if head.is_empty() {
+        // Empty, it can still own the room reserved for the first bytes, for as long as the relay.
+        drop(head);
         stream
     } else {
         Box::new(PeekedStream::new(head, stream))

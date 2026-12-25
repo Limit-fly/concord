@@ -71,7 +71,8 @@ while it is up, so the host sends the network's DNS servers with `network.update
 MITM and scripts run in the extension under the limits of the iOS host profile (`docs/usage.md`, MITM In An iOS Packet
 Tunnel). Build the library with `cargo build --release --target aarch64-apple-ios -p concord-ios`. It allocates with
 jemalloc, set to give freed pages back at once: those the system allocator keeps for reuse leave the extension's
-footprint, then count again when the system compresses its memory.
+footprint, then count again when the system compresses its memory. A build for the simulator keeps the system allocator,
+as jemalloc's configure does not know that target.
 
 ## Settings An Extension Cannot Carry Out
 
