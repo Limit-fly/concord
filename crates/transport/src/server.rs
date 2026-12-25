@@ -94,7 +94,7 @@ impl HttpCarriers {
 }
 
 pub(crate) enum Version<'a> {
-    Http1,
+    Http1 { upgrade: Option<&'a [u8]> },
     Http2 { content_type: Option<&'a [u8]> },
 }
 
@@ -137,17 +137,15 @@ impl HttpCarriers {
             .ws_path
             .as_deref()
             .is_some_and(|pattern| path_matches(pattern, target.path.raw()));
-        let reply = match target.version {
-            _ if !websocket => SimpleResponse::not_found(),
-            Version::Http1 => return Carrier::Stream,
-            // `StreamUpgradedWebsocketConn` cannot hijack an HTTP/2 stream.
-            Version::Http2 { .. } => SimpleResponse::error(
-                500,
-                "Internal Server Error",
-                b"invalid connection, maybe HTTP/2\n",
-            ),
-        };
-        Carrier::Reply(reply)
+        if !websocket {
+            return Carrier::Reply(SimpleResponse::not_found());
+        }
+        match target.version {
+            Version::Http1 {
+                upgrade: Some(protocol),
+            } if protocol.eq_ignore_ascii_case(b"websocket") => Carrier::Stream,
+            _ => Carrier::Reply(SimpleResponse::error(400, "Bad Request", b"Bad Request\n")),
+        }
     }
 }
 
@@ -273,7 +271,7 @@ pub(crate) async fn write_all_timed<W: AsyncWrite + Unpin>(
     .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "http1 write timed out"))?
 }
 
-/// mihomo's `StreamUpgradedWebsocketConn`: any request at the path is upgraded; one
+/// mihomo's `StreamUpgradedWebsocketConn`, for the requests `route` takes: one
 /// asking for `websocket` without `Sec-WebSocket-Key` is v2ray's HTTP upgrade and carries
 /// raw bytes after, and `Sec-WebSocket-Protocol` may carry the first bytes as Xray's early
 /// data. The caller's deadline bounds the reply.
@@ -283,8 +281,8 @@ pub(crate) async fn upgrade_parsed(
     rest: Vec<u8>,
 ) -> io::Result<BoxStream> {
     let key = header_first(headers, "Sec-WebSocket-Key").unwrap_or_default();
-    // `IsV2rayHttpUpdate` (mihomo `transport/vmess/websocket.go:545-551`).
-    let raw = header_first(headers, "Upgrade") == Some(b"websocket") && key.is_empty();
+    // `IsV2rayHttpUpdate` (mihomo `transport/vmess/websocket.go:551-553`).
+    let raw = key.is_empty();
     let mut response = String::from(
         "HTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\nUpgrade: websocket\r\n",
     );
@@ -697,7 +695,9 @@ mod tests {
                 Some(content_type) => Version::Http2 {
                     content_type: Some(content_type.as_bytes()),
                 },
-                None => Version::Http1,
+                None => Version::Http1 {
+                    upgrade: Some(b"websocket"),
+                },
             },
             method,
             path: &path,
@@ -741,12 +741,8 @@ mod tests {
         assert_eq!(answer(&all, None, "GET", "/ws"), "stream");
         assert_eq!(answer(&all, GRPC, "POST", "/gun/Tun"), "stream");
         assert_eq!(answer(&all, None, "POST", "/gun/Tun"), NOT_FOUND);
-        // No hijack over HTTP/2.
         let ws_xhttp = carriers(Some("/ws"), None, true);
-        assert_eq!(
-            answer(&ws_xhttp, GRPC, "GET", "/ws"),
-            "500 invalid connection, maybe HTTP/2\n"
-        );
+        assert_eq!(answer(&ws_xhttp, GRPC, "GET", "/ws"), "400 Bad Request\n");
         let gun_xhttp = carriers(None, Some("gun"), true);
         assert_eq!(answer(&gun_xhttp, None, "GET", "/other"), NOT_FOUND);
     }
@@ -823,17 +819,22 @@ mod tests {
 
     #[tokio::test]
     async fn a_websocket_only_listener_matches_the_unescaped_path() {
-        let (served, reply) = ws_only(b"GET /a%20b HTTP/1.1\r\nHost: x\r\n\r\n").await;
+        let (served, reply) =
+            ws_only(b"GET /a%20b HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n\r\n").await;
         assert!(served);
         assert!(
             reply.starts_with("HTTP/1.1 101 Switching Protocols\r\n"),
             "{reply}"
         );
-        let (served, reply) = ws_only(b"GET /other HTTP/1.1\r\nHost: x\r\n\r\n").await;
+        let (served, reply) =
+            ws_only(b"GET /other HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n\r\n").await;
         assert!(!served);
         assert!(reply.starts_with("HTTP/1.1 404 Not Found\r\n"), "{reply}");
-        let (stream, reply, _client) =
-            ws_only_at("/a/b", b"GET /a%2Fb HTTP/1.1\r\nHost: x\r\n\r\n").await;
+        let (stream, reply, _client) = ws_only_at(
+            "/a/b",
+            b"GET /a%2Fb HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n\r\n",
+        )
+        .await;
         assert!(stream.is_none());
         assert!(reply.starts_with("HTTP/1.1 404 Not Found\r\n"), "{reply}");
     }
@@ -868,9 +869,9 @@ mod tests {
             assert_eq!(reply, format!("HTTP/1.1 {status}{plain}{body}"));
         }
         for request in [
-            "CONNECT /a%20b HTTP/1.1\r\n\r\n",
-            "GET /a%20b HTTP/1.0\r\nTransfer-Encoding: gzip\r\n\r\n",
-            "GET http://y/a%20b HTTP/1.1\r\nHost: x\r\n\r\n",
+            "CONNECT /a%20b HTTP/1.1\r\nUpgrade: websocket\r\n\r\n",
+            "GET /a%20b HTTP/1.0\r\nUpgrade: websocket\r\nTransfer-Encoding: gzip\r\n\r\n",
+            "GET http://y/a%20b HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n\r\n",
         ] {
             assert!(ws_only(request.as_bytes()).await.0, "{request}");
         }
@@ -886,7 +887,8 @@ mod tests {
     #[tokio::test]
     async fn a_websocket_only_listener_takes_header_bytes_past_ascii() {
         let (served, reply) =
-            ws_only(b"GET /a%20b HTTP/1.1\r\nHost: x\r\nX-Raw: \xff\r\n\r\n").await;
+            ws_only(b"GET /a%20b HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nX-Raw: \xff\r\n\r\n")
+                .await;
         assert!(served);
         assert!(
             reply.starts_with("HTTP/1.1 101 Switching Protocols\r\n"),
@@ -904,7 +906,7 @@ mod tests {
                 "Upgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n",
                 Some("s3pPLMBiTxaQ9kYGzzhZRbK+xOo="),
             ),
-            ("", Some("X7sdFi1aZDLMcFz+yURsFmFjwvU=")),
+            ("Upgrade: WebSocket\r\n", None),
         ] {
             let request = format!("GET /ws HTTP/1.1\r\nHost: x\r\n{headers}\r\n");
             let (stream, reply, mut client) = ws_only_at("/ws", request.as_bytes()).await;
@@ -917,6 +919,17 @@ mod tests {
             let mut got = vec![0; expected.len()];
             stream.unwrap().read_exact(&mut got).await.unwrap();
             assert_eq!(got, expected, "{headers}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_request_that_asks_for_no_websocket_is_refused() {
+        for headers in ["", "Upgrade: h2c\r\n", "Sec-WebSocket-Key: a2V5\r\n"] {
+            let request = format!("GET /ws HTTP/1.1\r\nHost: x\r\n{headers}\r\n");
+            let (stream, reply, _client) = ws_only_at("/ws", request.as_bytes()).await;
+            assert!(stream.is_none(), "{headers}");
+            assert!(reply.starts_with("HTTP/1.1 400 Bad Request\r\n"), "{reply}");
+            assert!(reply.ends_with("\r\n\r\nBad Request\n"), "{reply}");
         }
     }
 
@@ -1030,7 +1043,8 @@ mod tests {
         assert!(!served);
         assert!(reply.contains("\r\nContent-Length: 19\r\n"), "{reply}");
         assert_eq!(reply.find("\r\n\r\n"), Some(reply.len() - 4), "{reply}");
-        let (_, reply) = ws_only(b"GET /other HTTP/1.1\r\nHost: x\r\n\r\n").await;
+        let (_, reply) =
+            ws_only(b"GET /other HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n\r\n").await;
         assert!(reply.ends_with("\r\n\r\n404 page not found\n"), "{reply}");
         assert!(reply.contains("\r\nContent-Length: 19\r\n"), "{reply}");
 
@@ -1279,7 +1293,7 @@ mod tests {
                 async move { accept(Box::new(server), &carriers, &tasks, on_stream).await },
             );
         client
-            .write_all(b"GET /ws HTTP/1.1\r\nHost: x\r\n\r\n")
+            .write_all(b"GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n\r\n")
             .await
             .unwrap();
         let start = tokio::time::Instant::now();

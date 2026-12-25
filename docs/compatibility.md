@@ -852,8 +852,7 @@ again on a timer.
 
 Shadowsocks supports `gost-plugin` in WebSocket mode, including TLS and its default per-connection smux v1 stream.
 Gost relay supports TCP, destination-bound UDP, forward mode, TLS and per-connection smux v1.
-As with mihomo, its relay server needs `nodelay: true` so CONNECT is answered before application data,
-and `mux.version: 1` when multiplexing is enabled.
+As with mihomo, its relay server needs `mux.version: 1` when multiplexing is enabled.
 
 ## Outbounds mihomo Does Not Have
 

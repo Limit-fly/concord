@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use concord_common::addr::unmap_socket;
+use concord_common::addr::{unmap, unmap_socket};
 use concord_common::{
     BoxStream, CoreError, RawSocket, SockOpts, SocketFactory, io_error, ip4p_target,
 };
@@ -350,6 +350,7 @@ impl SocketFactory for Sockets {
     }
 
     fn bind_udp(&self, peer: IpAddr, opts: &SockOpts) -> io::Result<UdpSocket> {
+        let peer = unmap(peer);
         self.check_pressure()?;
         let socket = Socket::new(domain_of(peer), Type::DGRAM, Some(Protocol::UDP))?;
         self.route(&socket, opts, peer)?;
@@ -361,7 +362,7 @@ impl SocketFactory for Sockets {
             IpAddr::V4(_) => SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
             IpAddr::V6(_) => SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0),
         };
-        socket.bind(&any.into())?;
+        bind_within_family(&socket, any)?;
         socket.set_nonblocking(true)?;
         UdpSocket::from_std(socket.into())
     }
@@ -731,8 +732,15 @@ mod tests {
             .bind_udp("203.0.113.1".parse().unwrap(), &SockOpts::default())
             .unwrap();
         assert!(v4.local_addr().unwrap().is_ipv4());
+        let mapped = factory
+            .bind_udp("::ffff:203.0.113.1".parse().unwrap(), &SockOpts::default())
+            .unwrap();
+        assert!(mapped.local_addr().unwrap().is_ipv4());
         if let Ok(v6) = factory.bind_udp("2001:db8::1".parse().unwrap(), &SockOpts::default()) {
             assert!(v6.local_addr().unwrap().is_ipv6());
+            // Dual-stack, its port could be one an IPv4 client already sends from, and its
+            // datagrams to that client's name would come back here.
+            assert!(socket2::SockRef::from(&v6).only_v6().unwrap());
         }
         assert!(!lock(&platform.protected).is_empty());
     }

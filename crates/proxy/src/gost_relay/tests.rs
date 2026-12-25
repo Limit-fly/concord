@@ -45,6 +45,14 @@ fn gost_relay_connect_and_forward_requests_match_mihomo() {
     assert_eq!(v6[7], 4);
 }
 
+async fn answer(near: tokio::io::DuplexStream) -> io::Result<[u8; 2]> {
+    let mut data = [0; 2];
+    wire::response_first(Box::new(near))
+        .read_exact(&mut data)
+        .await?;
+    Ok(data)
+}
+
 #[tokio::test]
 async fn gost_relay_response_consumes_features_without_eating_payload_and_rejects_status() {
     for (status, text) in [
@@ -58,10 +66,10 @@ async fn gost_relay_response_consumes_features_without_eating_payload_and_reject
         (8, "internal server error"),
         (255, "unknown"),
     ] {
-        let (mut near, mut far) = duplex(16);
+        let (near, mut far) = duplex(16);
         far.write_all(&[1, status, 0, 0]).await.unwrap();
         assert!(
-            wire::response(&mut near)
+            answer(near)
                 .await
                 .unwrap_err()
                 .to_string()
@@ -69,9 +77,9 @@ async fn gost_relay_response_consumes_features_without_eating_payload_and_reject
         );
     }
     for (status, refused) in [(1, false), (2, false), (3, true), (7, true), (8, false)] {
-        let (mut near, mut far) = duplex(16);
+        let (near, mut far) = duplex(16);
         far.write_all(&[1, status, 0, 0]).await.unwrap();
-        let err = wire::response(&mut near).await.unwrap_err();
+        let err = answer(near).await.unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         assert_eq!(
             matches!(CoreError::of(&err), Some(CoreError::TargetRefused(_))),
@@ -80,33 +88,28 @@ async fn gost_relay_response_consumes_features_without_eating_payload_and_reject
         );
     }
     for version in [0, 2, 255] {
-        let (mut near, mut far) = duplex(16);
+        let (near, mut far) = duplex(16);
         far.write_all(&[version, 0, 0, 0]).await.unwrap();
-        assert!(wire::response(&mut near).await.is_err());
+        assert!(answer(near).await.is_err());
     }
-    let (mut near, mut far) = duplex(16);
+    let (near, mut far) = duplex(16);
     far.write_all(&[1, 0, 0, 3, 1, 2, 3, b'o', b'k'])
         .await
         .unwrap();
-    wire::response(&mut near).await.unwrap();
-    let mut data = [0; 2];
-    near.read_exact(&mut data).await.unwrap();
-    assert_eq!(&data, b"ok");
-    let (mut large_near, mut large_far) = duplex(256);
+    assert_eq!(&answer(near).await.unwrap(), b"ok");
+    let (large_near, mut large_far) = duplex(256);
     let writer = tokio::spawn(async move {
         large_far.write_all(&[1, 0, 255, 255]).await.unwrap();
         large_far.write_all(&vec![7; 65535]).await.unwrap();
         large_far.write_all(b"ok").await.unwrap();
     });
-    wire::response(&mut large_near).await.unwrap();
-    large_near.read_exact(&mut data).await.unwrap();
-    assert_eq!(&data, b"ok");
+    assert_eq!(&answer(large_near).await.unwrap(), b"ok");
     writer.await.unwrap();
-    let (mut near, mut far) = duplex(16);
+    let (near, mut far) = duplex(16);
     far.write_all(&[1, 0, 0, 3, 1]).await.unwrap();
     drop(far);
     assert_eq!(
-        wire::response(&mut near).await.unwrap_err().kind(),
+        answer(near).await.unwrap_err().kind(),
         io::ErrorKind::UnexpectedEof
     );
 }
@@ -148,7 +151,8 @@ fn gost_relay_udp_lengths_and_destination_binding_match_mihomo() {
 
 #[tokio::test]
 async fn gost_relay_outbound_handshakes_before_payload_and_binds_udp_through_dialer_proxy() {
-    for (forward, udp, mux, tls) in [
+    // `late` is GOST's default: its response leaves with the target's first bytes.
+    let cases = [
         (false, false, false, false),
         (true, false, false, false),
         (false, true, false, false),
@@ -157,7 +161,11 @@ async fn gost_relay_outbound_handshakes_before_payload_and_binds_udp_through_dia
         (true, true, true, false),
         (false, false, true, true),
         (true, true, true, true),
-    ] {
+    ];
+    for (late, (forward, udp, mux, tls)) in [false, true]
+        .into_iter()
+        .flat_map(|late| cases.map(|case| (late, case)))
+    {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let target = Address::new("127.0.0.1", 53);
@@ -182,13 +190,9 @@ async fn gost_relay_outbound_handshakes_before_payload_and_binds_udp_through_dia
             let mut request = vec![0; want.len()];
             io.read_exact(&mut request).await.unwrap();
             assert_eq!(request, want);
-            if mux {
-                write_smux_header(&mut io, 6).await;
+            if !late {
+                write_response(&mut io, mux).await;
             }
-            for byte in [1, 0, 0, 2, 0xaa, 0xbb] {
-                io.write_all(&[byte]).await.unwrap();
-            }
-            io.flush().await.unwrap();
             if mux {
                 read_smux_header(&mut io, if udp { 4 } else { 2 }).await;
             }
@@ -202,6 +206,9 @@ async fn gost_relay_outbound_handshakes_before_payload_and_binds_udp_through_dia
                     b"hi".to_vec()
                 }
             );
+            if late {
+                write_response(&mut io, mux).await;
+            }
             if mux {
                 write_smux_header(&mut io, data.len()).await;
             }
@@ -224,10 +231,8 @@ async fn gost_relay_outbound_handshakes_before_payload_and_binds_udp_through_dia
         let env = test_env_with(Arc::new(LoopbackHop::default()));
         let cx = DialCx::new(&env, Initiator::App, None);
         if udp {
-            let session = outbound
-                .associate(&cx, &Address::new("localhost", 53))
-                .await
-                .unwrap();
+            let hint = Address::new("localhost", 53);
+            let session = opened(outbound.associate(&cx, &hint)).await;
             let mut packet = PacketBuf::with_headroom(session.headroom());
             packet.extend_from_slice(b"hi");
             send_packet(session.as_ref(), &mut packet, &target)
@@ -237,7 +242,7 @@ async fn gost_relay_outbound_handshakes_before_payload_and_binds_udp_through_dia
             assert_eq!(from, target);
             assert_eq!(received.as_slice(), b"hi");
         } else {
-            let mut stream = outbound.connect(&cx, &target).await.unwrap();
+            let mut stream = opened(outbound.connect(&cx, &target)).await;
             stream.write_all(b"hi").await.unwrap();
             let mut received = [0; 2];
             stream.read_exact(&mut received).await.unwrap();
@@ -245,6 +250,23 @@ async fn gost_relay_outbound_handshakes_before_payload_and_binds_udp_through_dia
         }
         crate::testing::settled(server).await;
     }
+}
+
+async fn opened<T>(open: impl Future<Output = io::Result<T>>) -> T {
+    tokio::time::timeout(std::time::Duration::from_secs(5), open)
+        .await
+        .expect("opening waits for the relay's response")
+        .unwrap()
+}
+
+async fn write_response(io: &mut Box<dyn TestIo>, mux: bool) {
+    if mux {
+        write_smux_header(io, 6).await;
+    }
+    for byte in [1, 0, 0, 2, 0xaa, 0xbb] {
+        io.write_all(&[byte]).await.unwrap();
+    }
+    io.flush().await.unwrap();
 }
 
 trait TestIo: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}

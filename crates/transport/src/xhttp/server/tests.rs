@@ -440,7 +440,7 @@ async fn xhttp_coexists_with_ws_on_h1_and_grpc_on_h2() {
     let (mut ws_client, ws_srv) = duplex(1 << 16);
     let c = tokio::spawn(async move {
         ws_client
-            .write_all(b"GET /ws HTTP/1.1\r\nHost: x\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")
+            .write_all(b"GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")
             .await
             .unwrap();
         read_h1_response(&mut ws_client).await.0

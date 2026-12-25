@@ -467,7 +467,7 @@ async fn a_shadow_tls_handshake_that_comes_back_to_its_listener_goes_no_further(
     rig.engine.shutdown().await;
 }
 
-fn client_hello(sni: &str) -> Vec<u8> {
+pub(super) fn client_hello(sni: &str) -> Vec<u8> {
     let name = sni.as_bytes();
     let u16_of = |n: usize| u16::try_from(n).unwrap().to_be_bytes();
     let mut extension = vec![0, 0];

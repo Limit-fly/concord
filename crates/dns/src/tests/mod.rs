@@ -110,6 +110,32 @@ async fn a_doq_upstream_answers_over_one_connection() {
 }
 
 #[tokio::test]
+async fn an_ipv4_mapped_upstream_literal_answers_over_udp_and_quic() {
+    let udp = serve_udp(answer_with(Ipv4Addr::new(10, 0, 0, 11)), Duration::ZERO).await;
+    let quic = serve_quic(answer_with(Ipv4Addr::new(10, 0, 0, 12))).await;
+    for (url, want) in [
+        (
+            format!("udp://[::ffff:127.0.0.1]:{}", udp.addr.port()),
+            "10.0.0.11",
+        ),
+        (
+            format!(
+                "quic://[::ffff:127.0.0.1]:{}#skip-cert-verify=true",
+                quic.addr.port()
+            ),
+            "10.0.0.12",
+        ),
+    ] {
+        let (resolver, _) = build(&config(std::slice::from_ref(&url)));
+        assert_eq!(
+            lookup_v4(&resolver, "mapped.test").await.unwrap(),
+            vec![ip(want)],
+            "{url}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_doh_upstream_with_h3_true_speaks_http3() {
     let server = serve_h3(answer_with(Ipv4Addr::new(10, 0, 0, 8))).await;
     let url = format!(

@@ -1657,6 +1657,57 @@ async fn a_sniffed_name_is_what_rules_see() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_name_with_capitals_meets_the_rules_in_lower_case() {
+    let (port, seen) = upstream_socks_to(Some(tcp_echo().await.port())).await;
+    let rig = Rig::new();
+    rig.apply(&format!(
+        "proxies:\n  - {{name: up, type: socks5, server: 127.0.0.1, port: {port}}}\n\
+         sniffer:\n  enable: true\n  parse-pure-ip: true\n  sniff:\n    TLS:\n      ports: [443]\n      override-destination: false\n\
+         rule-providers:\n  set: {{type: inline, behavior: domain, payload: ['+.set.test']}}\n\
+         rules:\n  - DOMAIN,exact.test,up\n  - DOMAIN-SUFFIX,suffix.test,up\n  - DOMAIN-KEYWORD,keyword,up\n  - DOMAIN-WILDCARD,wild*.test,up\n  - DOMAIN-REGEX,^Regex\\.Test$,up\n  - RULE-SET,set,up\n  - MATCH,REJECT\n",
+    ))
+    .await
+    .unwrap();
+    rig.engine.start_listeners().await;
+
+    let names = [
+        "Exact.Test",
+        "a.SUFFIX.test",
+        "KeyWord.test",
+        "WildCard.test",
+        "REGEX.test",
+        "a.Set.test",
+    ];
+    let mut wanted: Vec<String> = names.iter().map(|name| format!("{name}:80")).collect();
+    let mut open = Vec::new();
+    for target in &wanted {
+        let mut stream = TcpStream::connect(("127.0.0.1", rig.mixed)).await.unwrap();
+        stream
+            .write_all(format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n").as_bytes())
+            .await
+            .unwrap();
+        open.push(stream);
+    }
+    // By its sniffed SNI alone.
+    let target: SocketAddr = "192.0.2.1:443".parse().unwrap();
+    let mut stream = socks_connect(rig.mixed, target).await.unwrap();
+    stream
+        .write_all(&inbounds::client_hello("Exact.Test"))
+        .await
+        .unwrap();
+    wanted.push(target.to_string());
+
+    let missed = || {
+        let seen = lock(&seen);
+        let missed = wanted.iter().filter(|target| !seen.contains(target));
+        missed.cloned().collect::<Vec<_>>()
+    };
+    eventually(|| missed().is_empty()).await;
+    assert_eq!(missed(), Vec::<String>::new());
+    rig.engine.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn many_flows_leave_nothing_behind() {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let echo = listener.local_addr().unwrap();

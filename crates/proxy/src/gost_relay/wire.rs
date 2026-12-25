@@ -1,7 +1,10 @@
 use std::io;
+use std::pin::Pin;
+use std::task::{Context, Poll, ready};
 
-use concord_common::{Address, CoreError, PacketBuf};
-use tokio::io::{AsyncRead, AsyncReadExt};
+use concord_common::layered::{HeadRead, ReadLayer};
+use concord_common::{Address, BoxStream, CoreError, PacketBuf};
+use tokio::io::{AsyncRead, ReadBuf};
 
 use crate::addr_codec::SOCKS;
 use crate::dgram::{Decoded, Decoder, Encoder};
@@ -64,10 +67,66 @@ pub(super) fn request(
     Ok(out)
 }
 
-pub(super) async fn response(io: &mut (impl AsyncRead + Unpin)) -> io::Result<()> {
-    let mut head = [0; 4];
-    io.read_exact(&mut head).await?;
-    let [version, status, hi, lo] = head;
+/// The CONNECT response, read with the first payload: GOST sends it along with the target's
+/// first bytes unless `nodelay` is set, so waiting for it would stall a client that speaks
+/// first.
+pub(super) enum Response {
+    Head { buf: [u8; 4], have: usize },
+    Skip(usize),
+    Done,
+}
+
+pub(super) fn response_first(stream: BoxStream) -> BoxStream {
+    let head = Response::Head {
+        buf: [0; 4],
+        have: 0,
+    };
+    Box::new(HeadRead::new(stream, head))
+}
+
+impl ReadLayer for Response {
+    fn poll_read<R: AsyncRead + Unpin + ?Sized>(
+        &mut self,
+        inner: &mut R,
+        cx: &mut Context<'_>,
+        out: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let mut discard = [0; 256];
+        loop {
+            let want = match self {
+                Response::Head { buf, have } => buf.get_mut(*have..).unwrap_or_default(),
+                Response::Skip(left) => {
+                    let count = (*left).min(discard.len());
+                    discard.get_mut(..count).unwrap_or_default()
+                }
+                Response::Done => return Pin::new(&mut *inner).poll_read(cx, out),
+            };
+            let mut read = ReadBuf::new(want);
+            ready!(Pin::new(&mut *inner).poll_read(cx, &mut read))?;
+            let count = read.filled().len();
+            if count == 0 {
+                return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
+            }
+            let left = match self {
+                Response::Head { buf, have } => {
+                    *have += count;
+                    if *have < buf.len() {
+                        continue;
+                    }
+                    features_len(*buf)?
+                }
+                Response::Skip(left) => *left - count,
+                Response::Done => 0,
+            };
+            *self = match left {
+                0 => Response::Done,
+                left => Response::Skip(left),
+            };
+        }
+    }
+}
+
+fn features_len([version, status, hi, lo]: [u8; 4]) -> io::Result<usize> {
     if version != VERSION {
         return Err(invalid(format!("gost relay bad version: {version}")));
     }
@@ -84,17 +143,7 @@ pub(super) async fn response(io: &mut (impl AsyncRead + Unpin)) -> io::Result<()
         }
         return Err(invalid(message));
     }
-    let mut remaining = usize::from(u16::from_be_bytes([hi, lo]));
-    let mut discard = [0; 256];
-    while remaining != 0 {
-        let count = remaining.min(discard.len());
-        let chunk = discard
-            .get_mut(..count)
-            .ok_or_else(|| invalid("relay feature buffer"))?;
-        io.read_exact(chunk).await?;
-        remaining -= count;
-    }
-    Ok(())
+    Ok(usize::from(u16::from_be_bytes([hi, lo])))
 }
 
 fn status_text(status: u8) -> &'static str {

@@ -253,9 +253,11 @@ impl Resolver {
         self.clear_groups();
     }
 
+    /// Queries still in flight went out on the old network, so no later one may join them.
     pub fn reset_connections(&self) {
         self.system.flush();
         self.reset_clients();
+        self.forget_flights();
     }
 
     pub fn reset_connections_and_clear_cache(&self) {
@@ -270,6 +272,15 @@ impl Resolver {
         }
         if let Some(own) = &self.own {
             own.clear_groups();
+        }
+    }
+
+    fn forget_flights(&self) {
+        for group in self.groups() {
+            group.forget_flights();
+        }
+        if let Some(own) = &self.own {
+            own.forget_flights();
         }
     }
 

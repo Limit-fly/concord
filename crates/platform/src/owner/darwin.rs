@@ -152,6 +152,39 @@ fn read_pcblist(network: Network) -> Option<Vec<u8>> {
 }
 
 fn path_of(pid: u32) -> Option<String> {
+    pid_path(pid).or_else(|| exec_path(&read_procargs(pid)?))
+}
+
+/// `KERN_PROCARGS2` starts with the argument count and the path the process was started by,
+/// which stays readable once the executable is replaced or removed, as an update does.
+fn exec_path(procargs: &[u8]) -> Option<String> {
+    let path = procargs.get(size_of::<libc::c_int>()..)?;
+    let path = path.split(|byte| *byte == 0).next()?;
+    (!path.is_empty())
+        .then(|| String::from_utf8(path.to_vec()).ok())
+        .flatten()
+}
+
+fn read_procargs(pid: u32) -> Option<Vec<u8>> {
+    let mut mib = [
+        libc::CTL_KERN,
+        libc::KERN_PROCARGS2,
+        libc::c_int::try_from(pid).ok()?,
+    ];
+    let mut sysctl = |buf: *mut libc::c_void, len: &mut usize| {
+        // SAFETY: `mib` holds the 3 names passed, and `buf` is null or writable for `len` bytes.
+        let rc = unsafe { libc::sysctl(mib.as_mut_ptr(), 3, buf, len, std::ptr::null_mut(), 0) };
+        (rc == 0).then_some(())
+    };
+    let mut len = 0usize;
+    sysctl(std::ptr::null_mut(), &mut len)?;
+    let mut buf = vec![0u8; len];
+    sysctl(buf.as_mut_ptr().cast(), &mut len)?;
+    buf.truncate(len);
+    Some(buf)
+}
+
+fn pid_path(pid: u32) -> Option<String> {
     let mut buf = vec![0u8; PATH_MAX];
     // SAFETY: `buf` is writable for the PATH_MAX bytes passed.
     let written =
@@ -521,6 +554,31 @@ mod tests {
         assert_eq!(parse_fdinfo(&udp, Network::Tcp), None);
         let icmp = fdinfo(SOCKINFO_IN, libc::IPPROTO_ICMP);
         assert_eq!(parse_fdinfo(&icmp, Network::Udp), None);
+    }
+
+    #[test]
+    fn a_process_whose_executable_is_gone_keeps_its_path() {
+        let _spawn = concord_common::sync::lock(&crate::SPAWN_GUARD);
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().canonicalize().unwrap().join("sleeper");
+        std::fs::copy("/bin/sleep", &exe).unwrap();
+        let mut child = std::process::Command::new(&exe).arg("30").spawn().unwrap();
+        std::fs::remove_file(&exe).unwrap();
+        let (by_pid, found) = (pid_path(child.id()), path_of(child.id()));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(by_pid, None);
+        assert_eq!(found.as_deref(), exe.to_str());
+    }
+
+    #[test]
+    fn procargs_give_the_path_after_the_argument_count() {
+        let args = |path: &[u8]| [&2i32.to_ne_bytes()[..], path, b"\0\0\0argv0\0"].concat();
+        assert_eq!(exec_path(&args(b"/bin/a b")).as_deref(), Some("/bin/a b"));
+        assert_eq!(exec_path(&args(b"")), None);
+        for short in [&[][..], &[1, 0, 0], &[1, 0, 0, 0]] {
+            assert_eq!(exec_path(short), None);
+        }
     }
 
     #[test]

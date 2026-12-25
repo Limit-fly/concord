@@ -432,8 +432,8 @@ fn hysteria2(f: Fields<'_>) -> String {
     }
     let mut host = host_port(f);
     let ports = f.str("ports");
-    if !ports.is_empty() && !f.str("server").contains(':') {
-        host = format!("{}:{ports}", f.str("server"));
+    if !ports.is_empty() {
+        host = format!("{}:{ports}", bracketed(&f.str("server")));
     }
     let password = f.str("password");
     let user = (!password.is_empty()).then(|| user_text(&password, None));

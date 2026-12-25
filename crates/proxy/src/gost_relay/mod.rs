@@ -32,8 +32,7 @@ impl GostRelay {
         let request = wire::request(target, udp, &self.opts.username, &self.opts.password)?;
         stream.write_all(&request).await?;
         stream.flush().await?;
-        wire::response(&mut stream).await?;
-        Ok(stream)
+        Ok(wire::response_first(stream))
     }
 }
 

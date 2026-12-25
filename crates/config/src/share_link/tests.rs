@@ -234,6 +234,17 @@ fn trojan_and_quic_links_read_back() {
         ],
     );
     check(
+        json!({"name": "hy2-v6", "type": "hysteria2", "server": "2001:db8::1", "port": 443,
+            "ports": "443,20000-30000", "password": "p@ss:w/%"}),
+        "",
+        &[
+            ("server", "2001:db8::1"),
+            ("port", "443"),
+            ("ports", "443,20000-30000"),
+            ("password", "p@ss:w/%"),
+        ],
+    );
+    check(
         json!({"name": "tuic", "type": "tuic", "server": "h.example", "port": 443, "uuid": "u-3",
             "password": "pw", "congestion-controller": "bbr", "udp-relay-mode": "quic", "alpn": ["h3"]}),
         "",
@@ -458,6 +469,33 @@ fn hysteria2_port_hopping_links() {
     assert_eq!(proxies[0]["port"], "443");
     assert_eq!(proxies[0]["ports"], "443,20000-30000");
     assert_eq!(proxies[0]["password"], "pw");
+    for (link, server, port, ports) in [
+        (
+            "hysteria2://pw@[2001:db8::1]:20000-30000/?sni=s#v6",
+            "2001:db8::1",
+            "20000",
+            "20000-30000",
+        ),
+        (
+            "hy2://pw@[2001:db8::1]:443,20000-30000#v6",
+            "2001:db8::1",
+            "443",
+            "443,20000-30000",
+        ),
+    ] {
+        let read = decode_link(link);
+        assert_eq!(read[0]["server"], server, "{link}");
+        assert_eq!(read[0]["port"], port, "{link}");
+        assert_eq!(read[0]["ports"], ports, "{link}");
+    }
+    for (link, port) in [
+        ("hysteria2://pw@[2001:db8::1]:8443#v6", "8443"),
+        ("hysteria2://pw@[2001:db8::1]#v6", "443"),
+    ] {
+        let read = decode_link(link);
+        assert_eq!(read[0]["port"], port, "{link}");
+        assert!(read[0].get("ports").is_none(), "{link}");
+    }
 }
 
 #[test]
@@ -658,9 +696,9 @@ fn protocol_line_decoders_cover_realm_tuic_socks_ss_and_mieru_variants() {
         })
     );
     let hy2_escaped = decode_link("hysteria2://p%40ss@h.example:443#esc");
-    assert_eq!(hy2_escaped[0]["password"], "p%40ss");
+    assert_eq!(hy2_escaped[0]["password"], "p@ss");
     let hy2_canonical = decode_link("hysteria2://p%61ss:w%3a1@h.example:443#canon");
-    assert_eq!(hy2_canonical[0]["password"], "pass:w%3A1");
+    assert_eq!(hy2_canonical[0]["password"], "pass:w:1");
     assert!(decode_link("hysteria2://p%zz@h.example:443#bad").is_empty());
 
     let tuic = decode_link("tuic://tok@t.example:443?disable_sni=1#tv4");

@@ -319,6 +319,10 @@ impl Group {
         state.cache.clear();
     }
 
+    pub(crate) fn forget_flights(&self) {
+        lock(&self.state).flights.clear();
+    }
+
     fn cached(&self, query: &hickory_proto::op::Query) -> Option<Entry> {
         msg::with_cache_key(query, |key| lock(&self.state).cache.get(key))
     }
