@@ -18,7 +18,7 @@ impl Browser {
     pub(crate) fn spawn(&self, stream: Tls13Stream, host: String) {
         let tasks = self.tasks.clone();
         let user_agent = self.user_agent;
-        tasks.clone().spawn_detached(async move {
+        tasks.clone().spawn(async move {
             let _ = browse(user_agent, &tasks, stream, host).await;
         });
     }

@@ -9,6 +9,7 @@ pub mod h2io;
 pub mod h3io;
 mod http1;
 mod http_obfs;
+pub mod mux_cool;
 mod outgoing;
 mod read_byte;
 mod request_target;

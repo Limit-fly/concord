@@ -1,5 +1,7 @@
 use std::net::Ipv4Addr;
 
+use concord_common::domain::has_suffix;
+
 /// EasyTier's magic DNS zone when `tld-dns-zone` is unset.
 const DEFAULT_ZONE: &str = "et.net";
 
@@ -29,7 +31,7 @@ fn names(hostname: &str, zone: &str) -> Vec<String> {
         return Vec::new();
     }
     let mut out = vec![hostname.clone()];
-    if hostname != zone && !hostname.ends_with(&format!(".{zone}")) {
+    if !has_suffix(&hostname, zone) {
         out.push(format!("{hostname}.{zone}"));
     }
     out
@@ -38,7 +40,7 @@ fn names(hostname: &str, zone: &str) -> Vec<String> {
 /// Whether `host` belongs to the overlay zone, so a miss must not fall through to public DNS.
 pub(super) fn in_zone(host: &str, zone: &str) -> bool {
     let host = normalize(host);
-    !host.is_empty() && (host == zone || host.ends_with(&format!(".{zone}")))
+    !host.is_empty() && has_suffix(&host, zone)
 }
 
 pub(super) fn lookup(host: &str, zone: &str, nodes: &[OverlayNode]) -> Option<Ipv4Addr> {

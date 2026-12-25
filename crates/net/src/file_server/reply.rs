@@ -2,23 +2,13 @@ use std::io;
 use std::time::SystemTime;
 
 use bytes::{Bytes, BytesMut};
+use concord_common::http_date::http_date;
 use http::header::{self, HeaderName};
 use http::{HeaderMap, HeaderValue, StatusCode};
-use time::OffsetDateTime;
-use time::format_description::FormatItem;
-use time::macros::format_description;
 use tokio::io::AsyncReadExt;
 
 /// The buffer Go's `io.CopyN` moves a file through.
 const CHUNK: usize = 32 * 1024;
-
-pub(super) const HTTP_DATE: &[FormatItem<'static>] = format_description!(
-    "[weekday repr:short], [day] [month repr:short] [year] [hour]:[minute]:[second] GMT"
-);
-
-pub fn http_date(time: SystemTime) -> Option<String> {
-    OffsetDateTime::from(time).format(HTTP_DATE).ok()
-}
 
 /// A response as a handler decides it, before a transport frames it.
 pub struct Reply {
@@ -93,8 +83,8 @@ impl Reply {
     }
 
     pub(super) fn last_modified(self, modified: Option<SystemTime>) -> Self {
-        match modified.and_then(http_date) {
-            Some(date) => self.header(header::LAST_MODIFIED, &date),
+        match modified {
+            Some(at) => self.header(header::LAST_MODIFIED, &http_date(at)),
             None => self,
         }
     }

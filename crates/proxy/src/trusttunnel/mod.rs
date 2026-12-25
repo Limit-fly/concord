@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use concord_common::dial::POOL_DIALS;
+use concord_common::dial::{POOL_DIALS, enter_dial};
 use concord_common::{
     Address, BoxStream, CoreError, DialCx, H2WindowLimit, Outbound, OutboundInfo, PacketSession,
     Tasks, Underlay,
@@ -23,7 +23,7 @@ use self::session::Session;
 use self::wire::{FromServer, Requests, ToServer};
 use crate::ctx::{BuildCtx, BuildError};
 use crate::dgram::StreamSession;
-use crate::link::{pool_chain, simple_link};
+use crate::link::simple_link;
 use crate::node::{Egress, Link};
 use crate::quic::{LinkTransport, QuicLink, controller, node_crypto};
 use crate::util::bounded;
@@ -62,7 +62,7 @@ impl Dialer {
         cx: &DialCx<'_>,
         streams: Arc<AtomicUsize>,
     ) -> io::Result<Arc<Session>> {
-        let dialing = pool_chain(self.egress().name())?;
+        let dialing = enter_dial(&POOL_DIALS, self.egress().name())?;
         let session = match &self.carrier {
             Carrier::H2(link, windows) => {
                 let tls = POOL_DIALS.scope(dialing, link.open_tls_whole(cx)).await?;

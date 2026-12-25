@@ -25,8 +25,8 @@ use time::macros::format_description;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 use content_type::{SNIFF_LEN, by_extension, sniff};
-pub use reply::{Body, Reply, http_date};
-use reply::{FileBody, HTTP_DATE};
+use reply::FileBody;
+pub use reply::{Body, Reply};
 
 const INDEX: &str = "/index.html";
 
@@ -406,6 +406,9 @@ enum Cond {
     False,
 }
 
+const HTTP_DATE: &[FormatItem<'static>] = format_description!(
+    "[weekday repr:short], [day] [month repr:short] [year] [hour]:[minute]:[second] GMT"
+);
 const RFC850: &[FormatItem<'static>] = format_description!(
     "[weekday repr:long], [day]-[month repr:short]-[year] [hour]:[minute]:[second] GMT"
 );
@@ -815,11 +818,6 @@ mod tests {
         assert_eq!(parse_time("Sunday, 06-Nov-94 08:49:37 GMT"), Some(at));
         assert_eq!(parse_time("Sun Nov  6 08:49:37 1994"), Some(at));
         assert_eq!(parse_time("yesterday"), None);
-        let time = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(784_111_777);
-        assert_eq!(
-            http_date(time).as_deref(),
-            Some("Sun, 06 Nov 1994 08:49:37 GMT")
-        );
     }
 
     #[cfg(unix)]

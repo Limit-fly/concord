@@ -195,7 +195,7 @@ fn spawn_io(operation: Operation, stop: &CancellationToken, tasks: &Tasks) {
 
 pub(super) fn finish_write(sending: ReusableBoxFuture<'static, Sent>, client: Arc<Client>) {
     let tasks = client.tasks.clone();
-    tasks.spawn_detached(drive(Task::Finish { sending, client }));
+    tasks.spawn(drive(Task::Finish { sending, client }));
 }
 
 fn h3_operations(

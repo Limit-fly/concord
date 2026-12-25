@@ -94,7 +94,7 @@ impl SessionRole for Arc<PacketUnderlay> {
 
     fn reply_detached(&self, datagram: Vec<u8>) {
         let wire = self.clone();
-        self.tasks.spawn_detached(async move {
+        self.tasks.spawn(async move {
             let _ = wire.transmit(&datagram).await;
         });
     }

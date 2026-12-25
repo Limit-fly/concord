@@ -75,6 +75,8 @@ jobs:
           for crate in concord-common concord-engine concord-mitm; do
             cargo clippy -p "$crate" --no-default-features --all-targets --locked -- -D warnings
           done
+          # Its `server` feature is not a default one, so the loop above, held to those, leaves it out.
+          cargo clippy -p concord-proxy --all-targets --locked -- -D warnings
 
       - name: Check documentation
         run: cargo doc --workspace --no-deps --locked

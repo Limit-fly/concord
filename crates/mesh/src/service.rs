@@ -569,7 +569,7 @@ impl MeshControl for Mesh {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let inner = self.inner.clone();
         let tasks = self.tasks.clone();
-        self.tasks.spawn_detached(async move {
+        self.tasks.spawn(async move {
             let _serial = serial;
             let res = launch
                 .control(&tasks, crate::control::set_exit_node(&trimmed))
@@ -591,7 +591,7 @@ impl MeshControl for Mesh {
         slot.set_inbound(None);
         let (tx, rx) = tokio::sync::oneshot::channel();
         let tasks = self.tasks.clone();
-        self.tasks.spawn_detached(async move {
+        self.tasks.spawn(async move {
             let _right = right;
             let res = launch.logout(&tasks).await;
             if res.is_ok() {

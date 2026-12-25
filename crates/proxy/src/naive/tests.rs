@@ -418,10 +418,7 @@ fn recorded_tunnels() -> Vec<Recorded> {
                 flags: u8::from_str_radix(value(line, "flags=0x").as_str(), 16).unwrap(),
                 exclusive: value(line, "excl=") == "true",
                 weight: value(line, "weight=").parse().unwrap(),
-                block: (0..block.len())
-                    .step_by(2)
-                    .map(|at| u8::from_str_radix(&block[at..at + 2], 16).unwrap())
-                    .collect(),
+                block: hex::decode(block).unwrap(),
                 fields: Vec::new(),
                 end: Vec::new(),
             });

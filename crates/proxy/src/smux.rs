@@ -3,10 +3,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use concord_common::dial::MUX_DIALS;
+use concord_common::dial::{MUX_DIALS, enter_dial};
 use concord_common::{
-    Address, BoxStream, CoreError, DialCx, Network, Outbound, OutboundInfo, PacketSession, Tasks,
-    UdpIp,
+    Address, BoxStream, DialCx, Network, Outbound, OutboundInfo, PacketSession, Tasks, UdpIp,
 };
 use concord_config::proxy::SmuxOpts;
 use concord_transport::{
@@ -95,13 +94,7 @@ fn dial_through(inner: Arc<dyn Outbound>) -> MuxDialFn {
     Arc::new(move |target: Address| {
         let inner = inner.clone();
         Box::pin(async move {
-            let node = &inner.info().name;
-            let mut dialing = MUX_DIALS.try_with(Clone::clone).unwrap_or_default();
-            // By instance: two nodes of different providers may share a name.
-            if dialing.iter().any(|seen| Arc::ptr_eq(seen, node)) {
-                return Err(CoreError::DialerLoop(node.to_string()).into());
-            }
-            dialing.push(node.clone());
+            let dialing = enter_dial(&MUX_DIALS, &inner.info().name)?;
             let scope = current_dial_scope().unwrap_or_default();
             let cx = scope.cx()?;
             MUX_DIALS.scope(dialing, inner.connect(&cx, &target)).await
@@ -155,7 +148,7 @@ mod tests {
     use std::sync::OnceLock;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use concord_common::{Initiator, OutboundKind};
+    use concord_common::{CoreError, Initiator, OutboundKind};
 
     use super::*;
     use crate::reject::Reject;

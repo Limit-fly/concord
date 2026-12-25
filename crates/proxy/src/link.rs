@@ -1,8 +1,7 @@
-use std::io;
 use std::sync::Arc;
 
 use concord_common::Address;
-use concord_common::dial::POOL_DIALS;
+use concord_common::dial::{POOL_DIALS, enter_dial};
 use concord_config::proxy::{
     GrpcOpts, H2Opts, HttpOpts, ProxyDef, ShadowTlsLayer, ShadowTlsOpts, TlsOpts, Transport,
     WsOpts, XhttpDownload as XhttpDownloadOpts, XhttpOpts, XhttpReuse,
@@ -34,14 +33,6 @@ pub(crate) struct LinkSpec<'a> {
     pub(crate) tls: &'a TlsOpts,
     pub(crate) transport: &'a Transport,
     pub(crate) flavor: Flavor,
-}
-
-/// Whether this task is inside a pool dial for `node`: a pool that holds a lock across
-/// its dial is entered again only by a loop.
-pub(crate) fn pool_dialing(node: &Arc<str>) -> bool {
-    POOL_DIALS
-        .try_with(|dialing| dialing.iter().any(|seen| Arc::ptr_eq(seen, node)))
-        .unwrap_or(false)
 }
 
 fn http_obfs_options(opts: &HttpOpts) -> HttpOptions {
@@ -443,21 +434,12 @@ fn dial_server(egress: Egress, server: Address) -> DialFn {
     Arc::new(move || {
         let (egress, server) = (egress.clone(), server.clone());
         Box::pin(async move {
-            let dialing = pool_chain(egress.name())?;
+            let dialing = enter_dial(&POOL_DIALS, egress.name())?;
             let scope = current_dial_scope().unwrap_or_default();
             let cx = scope.cx()?;
             POOL_DIALS.scope(dialing, egress.dial(&cx, &server)).await
         })
     })
-}
-
-pub(crate) fn pool_chain(node: &Arc<str>) -> io::Result<Vec<Arc<str>>> {
-    if pool_dialing(node) {
-        return Err(concord_common::CoreError::DialerLoop(node.to_string()).into());
-    }
-    let mut chain = POOL_DIALS.try_with(Clone::clone).unwrap_or_default();
-    chain.push(node.clone());
-    Ok(chain)
 }
 
 fn request_host(explicit: &str, server_name: &str, server: &str) -> String {

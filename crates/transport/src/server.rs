@@ -13,6 +13,7 @@ use aws_lc_rs::digest;
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use bytes::{Buf, Bytes};
+use concord_common::http_date::http_date;
 use concord_common::serve::HANDSHAKE_TIMEOUT;
 use concord_common::{BoxStream, PeekedStream, Tasks};
 use h2::server::SendResponse;
@@ -25,7 +26,6 @@ use tokio_util::sync::CancellationToken;
 use crate::gun::{gun_framed, service_path};
 use crate::h2io::{H2Body, Incoming};
 use crate::http1::{HeadReader, RequestPath, SimpleResponse, invalid, percent_decode};
-use crate::simple_obfs_server::rfc1123_utc;
 use crate::ws::WsStream;
 use crate::xhttp::XhttpServer;
 use crate::xhttp::server::h1::{HeadRead, serve_h1};
@@ -344,7 +344,7 @@ fn decode_early_data(value: &[u8]) -> Option<Vec<u8>> {
 /// As net/http and quic-go (`http3/response_writer.go:100-105`) date a response that has none.
 pub fn stamp_date(headers: &mut HeaderMap) {
     if !headers.contains_key(http::header::DATE)
-        && let Ok(now) = HeaderValue::try_from(rfc1123_utc(SystemTime::now()))
+        && let Ok(now) = HeaderValue::try_from(http_date(SystemTime::now()))
     {
         headers.insert(http::header::DATE, now);
     }

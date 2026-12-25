@@ -2,11 +2,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use concord_common::Address;
+use concord_common::dial::{POOL_DIALS, enter_dial};
 use concord_config::proxy::TlsOpts;
 use concord_quic::{ObfsSpec, transport_config};
 use concord_transport::{QuicDialFn, current_dial_scope};
 
-use super::{POOL_DIALS, pool_chain};
 use crate::ctx::{BuildCtx, BuildError};
 use crate::node::Egress;
 use crate::quic::{LinkTransport, QuicLink, quic_crypto};
@@ -60,7 +60,7 @@ pub(super) fn dial(
     Ok(Arc::new(move || {
         let link = link.clone();
         Box::pin(async move {
-            let chain = pool_chain(link.egress.name())?;
+            let chain = enter_dial(&POOL_DIALS, link.egress.name())?;
             let scope = current_dial_scope().unwrap_or_default();
             let cx = scope.cx()?;
             POOL_DIALS

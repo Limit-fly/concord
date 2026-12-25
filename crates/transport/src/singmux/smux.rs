@@ -346,7 +346,7 @@ impl Drop for SmuxSession {
         let id = FIRST_STREAM_ID;
         let deadline = tokio::time::Instant::now() + DRAIN_TIMEOUT;
         let writer = scopeguard::guard(self.core.writer.clone(), |writer| writer.close());
-        self.core.tasks.spawn_detached(async move {
+        self.core.tasks.spawn(async move {
             let _ = tokio::time::timeout_at(deadline, async {
                 if let Some(task) = task {
                     let _ = task.await;

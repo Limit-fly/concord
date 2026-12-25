@@ -45,6 +45,8 @@ pub mod flow;
 #[cfg(feature = "fuzzing")]
 pub mod fuzzing;
 #[cfg(feature = "io")]
+pub mod http_date;
+#[cfg(feature = "io")]
 pub mod intercept;
 #[cfg(feature = "io")]
 pub mod layered;

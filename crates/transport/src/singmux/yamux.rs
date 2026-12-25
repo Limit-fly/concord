@@ -269,7 +269,7 @@ impl Core {
         expired: fn(&Arc<Core>, &Arc<Entry>),
     ) {
         let (core, entry) = (self.clone(), Arc::downgrade(entry));
-        self.tasks.spawn_detached(async move {
+        self.tasks.spawn(async move {
             if tokio::time::timeout_at(deadline, settled).await.is_err()
                 && let Some(entry) = entry.upgrade()
             {

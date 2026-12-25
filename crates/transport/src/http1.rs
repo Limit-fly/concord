@@ -340,12 +340,11 @@ pub(crate) fn percent_decode(input: &(impl AsRef<[u8]> + ?Sized)) -> io::Result<
     let mut idx = 0;
     while let Some(&byte) = bytes.get(idx) {
         if byte == b'%' {
-            let hi = bytes.get(idx + 1).and_then(|b| hex_val(*b));
-            let lo = bytes.get(idx + 2).and_then(|b| hex_val(*b));
-            let (Some(hi), Some(lo)) = (hi, lo) else {
+            let digit = |at| char::from(*bytes.get(at)?).to_digit(16);
+            let (Some(hi), Some(lo)) = (digit(idx + 1), digit(idx + 2)) else {
                 return Err(invalid("invalid URL escape"));
             };
-            out.push((hi << 4) | lo);
+            out.push((hi << 4 | lo) as u8);
             idx += 3;
         } else {
             out.push(byte);
@@ -353,15 +352,6 @@ pub(crate) fn percent_decode(input: &(impl AsRef<[u8]> + ?Sized)) -> io::Result<
         }
     }
     Ok(out)
-}
-
-fn hex_val(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
 }
 
 fn push_escaped(out: &mut String, byte: u8) {

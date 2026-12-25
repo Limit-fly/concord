@@ -383,7 +383,7 @@ impl TailnetSlot {
             return;
         };
         let weak = Arc::downgrade(&self.0);
-        self.0.tasks.spawn_detached(async move {
+        self.0.tasks.spawn(async move {
             let _permit = permit;
             if let Some(slot) = weak.upgrade().map(TailnetSlot)
                 && let Ok((cur, launch)) = slot.controllable()

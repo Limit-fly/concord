@@ -372,7 +372,7 @@ async fn shutdown_stops_the_proxy_tasks_and_waits_for_their_teardown() {
     let tasks = engine.env.proxy_tasks.tasks();
     let torn_down = Arc::new(AtomicBool::new(false));
     tasks.spawn(std::future::pending());
-    tasks.spawn_detached(std::future::pending());
+    tasks.spawn(std::future::pending());
     tasks.spawn_to_end({
         let (tasks, torn_down) = (tasks.clone(), torn_down.clone());
         async move {

@@ -2,6 +2,10 @@ use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::task::LocalKey;
+
+use crate::CoreError;
+
 /// One step in the resolution path inherited by nested dials.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum DnsHop {
@@ -16,6 +20,26 @@ tokio::task_local! {
     pub static MUX_DIALS: Vec<Arc<str>>;
     /// The DNS path across a node’s own lookups.
     pub static THROUGH: Arc<[DnsHop]>;
+}
+
+type Dialing = LocalKey<Vec<Arc<str>>>;
+
+/// Fails when this task is already inside a dial for `node`. By instance: two nodes of different
+/// providers may share a name.
+pub fn refuse_loop(chain: &'static Dialing, node: &Arc<str>) -> Result<(), CoreError> {
+    let entered = chain.try_with(|dialing| dialing.iter().any(|seen| Arc::ptr_eq(seen, node)));
+    if entered.unwrap_or(false) {
+        return Err(CoreError::DialerLoop(node.to_string()));
+    }
+    Ok(())
+}
+
+/// What `chain` is to hold inside a dial for `node`.
+pub fn enter_dial(chain: &'static Dialing, node: &Arc<str>) -> Result<Vec<Arc<str>>, CoreError> {
+    refuse_loop(chain, node)?;
+    let mut dialing = chain.try_with(Clone::clone).unwrap_or_default();
+    dialing.push(node.clone());
+    Ok(dialing)
 }
 
 /// Capture before publishing a shared dial. Any waiter can poll it, including the first poll.
