@@ -169,7 +169,7 @@ async fn per_exchange(body: usize, rules: serde_json::Value) -> Counts {
         .extend(rules.as_object().unwrap().clone());
     let raw: RawConfig = serde_json::from_value(section).unwrap();
     let def = concord_config::mitm::MitmDef::read(&raw);
-    let limits = concord_mitm::resolve_limits(def.limits).unwrap();
+    let limits = concord_mitm::resolve_limits(def.limits, None).unwrap().0;
     let target = PrepareTarget::from_def(
         def,
         limits,

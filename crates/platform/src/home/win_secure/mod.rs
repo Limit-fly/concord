@@ -1,5 +1,7 @@
 mod acl;
 mod remove;
+#[cfg(any(test, feature = "testing"))]
+mod testing;
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -654,28 +656,10 @@ impl Guard {
         Some(Self::new(id.user_sid, id.default_owner_sid, owner_sid))
     }
 
-    #[cfg(any(test, feature = "testing"))]
-    pub(super) fn for_testing(owner_sid: Option<&str>) -> io::Result<Self> {
-        let id = query_process_identity()?;
-        let owner_sid = match owner_sid {
-            Some(raw) => match parse_owner_sid(raw) {
-                Some(parsed) => OwnerSidConfig::Valid(parsed),
-                None => return Err(permission_denied("invalid Windows owner SID")),
-            },
-            None => OwnerSidConfig::Unset,
-        };
-        Ok(Self::new(id.user_sid, id.default_owner_sid, owner_sid))
-    }
-
     /// For a private file: this process's user and the user it serves.
     fn private_descriptor(&self) -> io::Result<PrivateDescriptor> {
         let served = self.expected_owner().or(self.root_owner.as_deref());
         PrivateDescriptor::new(std::iter::once(self.process_user.as_str()).chain(served))
-    }
-
-    #[cfg(feature = "testing")]
-    pub(super) fn current_process_sid() -> io::Result<String> {
-        Ok(query_process_identity()?.user_sid)
     }
 
     pub(super) fn validate_root(&mut self, root: &Path) -> io::Result<()> {

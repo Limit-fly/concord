@@ -7,19 +7,41 @@ use std::time::Duration;
 
 use concord_common::sync::lock;
 use concord_common::{CoreError, LookupIps};
+use concord_config::proxy::wireguard_dns;
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
 use hickory_proto::rr::RecordType;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::{Instant, timeout};
 
-use super::config::{DnsServer, DnsTransport};
-use crate::stack::dns::{Answer, parse, query};
-use crate::stack::{Congestion, Stack};
+use super::dns::{Answer, parse, query};
+use super::{Congestion, Stack};
 
 const QUERY_TIMEOUT: Duration = Duration::from_secs(5);
 const SECOND_ANSWER_GRACE: Duration = Duration::from_millis(100);
 const MAX_CACHE: usize = 4096;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum DnsTransport {
+    Udp,
+    Tcp,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DnsServer {
+    pub(crate) addr: SocketAddr,
+    pub(crate) transport: DnsTransport,
+}
+
+pub(crate) fn dns_server(text: &str) -> Option<DnsServer> {
+    let (addr, tcp) = wireguard_dns(text)?;
+    let transport = if tcp {
+        DnsTransport::Tcp
+    } else {
+        DnsTransport::Udp
+    };
+    Some(DnsServer { addr, transport })
+}
 
 struct Cached {
     until: Instant,
@@ -33,10 +55,6 @@ pub(crate) struct RemoteDns {
     cache: Mutex<HashMap<String, Cached>>,
 }
 
-async fn establish(conn: &mut crate::stack::TcpConn) -> io::Result<()> {
-    poll_fn(|cx| conn.poll_established(cx)).await
-}
-
 async fn over_tcp(
     stack: &Arc<Stack>,
     server: &DnsServer,
@@ -45,8 +63,7 @@ async fn over_tcp(
     congestion: Congestion,
 ) -> io::Result<Answer> {
     let (id, wire) = query(host, rtype)?;
-    let mut conn = stack.connect_tcp(server.addr, congestion)?;
-    establish(&mut conn).await?;
+    let mut conn = stack.connect(server.addr, congestion, None).await?;
     over_stream(&mut conn, id, &wire).await
 }
 
@@ -278,5 +295,30 @@ impl RemoteDns {
             .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
         self.store(&key, &ips, ttl);
         Ok(ips)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dns_servers_accept_plain_forms_only() {
+        assert_eq!(
+            dns_server("1.1.1.1"),
+            Some(DnsServer {
+                addr: "1.1.1.1:53".parse().unwrap(),
+                transport: DnsTransport::Udp
+            })
+        );
+        assert_eq!(
+            dns_server("tcp://8.8.8.8:5353").map(|s| (s.addr, s.transport)),
+            Some(("8.8.8.8:5353".parse().unwrap(), DnsTransport::Tcp))
+        );
+        assert_eq!(
+            dns_server("[2606:4700::1111]:53").map(|s| s.addr),
+            Some("[2606:4700::1111]:53".parse().unwrap())
+        );
+        assert!(dns_server("https://dns.example/dns-query").is_none());
     }
 }

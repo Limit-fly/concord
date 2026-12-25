@@ -11,6 +11,8 @@ mod plain;
 mod reclaim;
 #[cfg(unix)]
 mod secure;
+#[cfg(all(windows, feature = "testing"))]
+mod testing;
 #[cfg(any(windows, test))]
 mod win_policy;
 #[cfg(windows)]
@@ -304,23 +306,9 @@ impl HomeDir {
         Self::from_backend(root, |root| Backend::Unix(secure::Root::open(root, owner)))
     }
 
-    #[cfg(all(windows, feature = "testing"))]
-    pub fn with_windows_guard(
-        root: impl Into<PathBuf>,
-        owner_sid: Option<&str>,
-    ) -> io::Result<Self> {
-        let guard = win_secure::Guard::for_testing(owner_sid)?;
-        Ok(Self::from_backend(root, |_| Backend::Windows(guard)))
-    }
-
     #[cfg(windows)]
     pub fn unprivileged(root: impl Into<PathBuf>) -> Self {
         Self::from_backend(root, |_| Backend::Plain)
-    }
-
-    #[cfg(all(windows, feature = "testing"))]
-    pub fn current_windows_sid() -> io::Result<String> {
-        win_secure::Guard::current_process_sid()
     }
 
     pub fn root(&self) -> &Path {

@@ -12,7 +12,6 @@ mod underlay;
 #[cfg(test)]
 mod tests;
 
-use std::future::poll_fn;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
@@ -121,16 +120,11 @@ impl Outbound for EasyTier {
             ),
         };
         addressed(&node, cx).await?;
-        let mut conn = node
+        let target = SocketAddr::from((ip, port));
+        let conn = node
             .stack
-            .connect_tcp(SocketAddr::from((ip, port)), Congestion::default())?;
-        let established = poll_fn(|cx| conn.poll_established(cx));
-        match cx.remaining() {
-            Some(wait) => timeout(wait, established).await.map_err(|_| {
-                io::Error::new(io::ErrorKind::TimedOut, "easytier connect timed out")
-            })??,
-            None => established.await?,
-        }
+            .connect(target, Congestion::default(), cx.remaining())
+            .await?;
         Ok(Box::new(IpStream::new(conn, node)))
     }
 

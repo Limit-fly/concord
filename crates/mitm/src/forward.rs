@@ -23,7 +23,7 @@ use crate::headers::{
 use crate::heads::Heads;
 use crate::limits::{BODY_WAIT, PRESSURE_NO_BODIES, REQUEST_REWRITE_LIMIT};
 use crate::pattern::Pattern;
-use crate::rewrite::{Rewrite, RewriteInput, finalize_outbound_headers, rewrite_body};
+use crate::rewrite::{Rewrite, RewriteEnv, RewriteInput, finalize_outbound_headers, rewrite_body};
 #[cfg(test)]
 use crate::rewrite::{RewriteOutcome, apply_rules, run_work_off_runtime};
 use crate::rules::{BodyRewrite, HeaderRewrite, LocalBody, RequestScan, ResponsePlan};
@@ -157,8 +157,6 @@ impl Session {
                 });
                 limited.boxed_unsync()
             });
-        }
-        if rewrites {
             let length = out.body.length();
             let limit = REQUEST_REWRITE_LIMIT as i64;
             let record = (&target.cap, PHASE_REQUEST);
@@ -239,10 +237,13 @@ impl Session {
             limit,
             rules,
             coding,
-            jq: self.core.shared.jq.clone(),
         };
-        let tasks = &self.core.tasks;
-        match rewrite_body(headers, body, input, tasks, DEFAULT_SCRIPT_TIMEOUT).await? {
+        let env = RewriteEnv {
+            jq: &self.core.shared.jq,
+            room: &self.core.shared.room,
+            tasks: &self.core.tasks,
+        };
+        match rewrite_body(headers, body, input, env, DEFAULT_SCRIPT_TIMEOUT).await? {
             Rewrite::Changed => {
                 note_body(cap, phase, notes);
                 Ok(true)
@@ -269,7 +270,7 @@ impl Session {
         let target = usize::try_from(want).unwrap_or(usize::MAX);
         if lease.accounted() > 0 {
             // Queueing while holding some can leave the head of the queue waiting for us.
-            lease.ensure(target).then_some(()).ok_or(Shortage::Bodies)
+            lease.cover(target)
         } else if target == 0 {
             Ok(())
         } else {

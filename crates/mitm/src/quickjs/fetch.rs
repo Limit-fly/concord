@@ -15,9 +15,10 @@ use rustls_pki_types::ServerName;
 use tokio_rustls::TlsConnector;
 use url::Url;
 
-use crate::body::{BodyState, Coding, ResumedBody, collect_body, from_incoming};
+use crate::body::{Coding, ResumedBody, collect_body, from_incoming};
 use crate::body_pool::{BodyLease, BodyPool};
 use crate::script::ScriptDial;
+use crate::shortage::Shortage;
 
 const MAX_REDIRECTS: usize = 20;
 
@@ -235,21 +236,22 @@ impl Client {
         let read = collect_body(source, self.max_body, coding)
             .await
             .map_err(|err| err.to_string())?;
-        let BodyState::Whole { content, lease, .. } = read else {
-            let limit = self.max_body.max(0);
-            return Err(format!(
-                "the response exceeds its {limit}-byte limit or the MITM memory budget is full"
-            ));
-        };
-        let body = content.into_plain(&mut headers);
+        let whole = read.map_err(|(_, why)| match why {
+            Shortage::Encoding => why.to_string(),
+            _ => format!(
+                "the response exceeds its {}-byte limit or the MITM memory budget is full",
+                self.max_body.max(0)
+            ),
+        })?;
         if coding == Coding::Gzip {
+            headers.remove(CONTENT_ENCODING);
             headers.remove(CONTENT_LENGTH);
         }
         Ok(Fetched {
             status: parts.status.as_u16(),
             headers: group(&headers),
-            body,
-            lease,
+            body: whole.content.decoded(),
+            lease: whole.lease,
         })
     }
 }

@@ -290,17 +290,11 @@ pub(super) fn build_input(invocation: &ScriptInvocation) -> Result<String, Scrip
     serde_json::to_string(&payload).map_err(|err| ScriptError(err.to_string()))
 }
 
-/// The one body the prelude shows: the response's to a response script, else the request's.
 fn input_body(
     invocation: &ScriptInvocation,
     pool: &Arc<BodyPool>,
 ) -> Result<Option<Body>, ScriptError> {
-    let body = if invocation.kind == "http-response" {
-        invocation.response.as_ref().and_then(|it| it.body.as_ref())
-    } else {
-        invocation.request.as_ref().and_then(|it| it.body.as_ref())
-    };
-    body.map(|data| {
+    let read = |data: &Bytes| {
         let binary = match invocation.body_mode {
             ScriptBodyMode::Text => false,
             ScriptBodyMode::Binary => true,
@@ -308,8 +302,8 @@ fn input_body(
         };
         let lease = BodyLease::empty(pool.clone());
         Body::new(data.clone(), binary, lease)
-    })
-    .transpose()
+    };
+    invocation.body().map(read).transpose()
 }
 
 pub(super) struct Compiled {

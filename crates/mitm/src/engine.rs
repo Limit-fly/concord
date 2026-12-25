@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use async_trait::async_trait;
+use bytes::Bytes;
 use concord_common::intercept::{ConnInterceptor, InterceptFlow, Offer, UpstreamDialer};
 use concord_common::mesh::Refused;
 use concord_common::sync::lock;
@@ -28,7 +29,7 @@ use crate::config::Config;
 use crate::cron::LocalClock;
 use crate::leave::{Authorization, Section};
 use crate::limits::{
-    JqGate, PRESSURE_NO_SCRIPTS, PRESSURE_RELAY, Pressure, ScriptPermit, ScriptPool,
+    JqGate, Limits, PRESSURE_NO_SCRIPTS, PRESSURE_RELAY, Pressure, ScriptPermit, ScriptPool,
 };
 use crate::script::{Script, ScriptHost, ScriptInvocation, ScriptResult};
 use crate::session::{Scheme, Session};
@@ -74,6 +75,23 @@ pub(crate) struct Shared {
     pub room: Arc<Room>,
     /// Cross-reload dynamic byte budget shared across winding-down and active engines.
     pub bodies: Arc<BodyPool>,
+}
+
+impl Shared {
+    /// Runs already under way keep what they hold.
+    pub(crate) fn apply_limits(&self, limits: &Limits) {
+        self.authority.set_cache_size(limits.certificate_cache);
+        self.captures.limit(
+            limits.capture_entries,
+            limits.capture_bytes,
+            limits.max_body_size,
+        );
+        self.script_pool
+            .configure(limits.script_memory as usize, limits.script_concurrency);
+        self.jq.slots.set_limit(limits.script_concurrency);
+        self.bodies
+            .set_limit(usize::try_from(limits.body_buffer).unwrap_or(1));
+    }
 }
 
 #[derive(Default)]
@@ -322,14 +340,14 @@ impl Core {
         };
         self.check_script_pressure(script.kind)
             .map_err(Unrun::Short)?;
-        let body = invocation.body_bytes();
+        invocation.kind = script.kind.name().to_string();
+        let body = invocation.body().map_or(0, Bytes::len);
         let left = self.shared.room.left();
         let Some(heap) = shortage::script_heap(left, body, slot.memory_limit()) else {
             return Err(Unrun::Short(Shortage::Memory));
         };
         invocation.name.clone_from(&script.name);
         invocation.path.clone_from(&script.path);
-        invocation.kind = script.kind.name().to_string();
         invocation.argument.clone_from(&script.argument);
         invocation.body_mode = script.body_mode;
         invocation.full_header = script.full_header;
@@ -371,22 +389,6 @@ impl MitmEngine {
         trust: Arc<TrustStore>,
         tasks: concord_common::Tasks,
     ) -> MitmEngine {
-        shared
-            .authority
-            .set_cache_size(config.limits.certificate_cache);
-        shared.captures.limit(
-            config.limits.capture_entries,
-            config.limits.capture_bytes,
-            config.limits.max_body_size,
-        );
-        let limits = config.limits;
-        shared
-            .script_pool
-            .configure(limits.script_memory as usize, limits.script_concurrency);
-        shared.jq.slots.set_limit(limits.script_concurrency);
-        shared
-            .bodies
-            .set_limit(usize::try_from(limits.body_buffer).unwrap_or(1));
         let core = Arc::new(Core {
             section: Section::of(config.decrypt_tls, &config.ca_fingerprint),
             config,

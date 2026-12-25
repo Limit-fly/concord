@@ -167,7 +167,6 @@ impl Decision {
         }
     }
 
-    /// Moves the decision to the route a smart group takes next.
     pub(crate) fn reroute(&mut self, outbounds: &Outbounds, route: Route) {
         self.direct = outbounds.counts_direct(route.leaf.as_ref());
         self.carried = OnceLock::new();

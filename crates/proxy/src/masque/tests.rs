@@ -6,6 +6,7 @@
 )]
 
 mod fixture;
+mod names;
 mod review;
 
 use std::io;

@@ -184,15 +184,6 @@ pub fn parse_packet(packet: &[u8]) -> Result<Parsed<'_>, DropReason> {
     }
 }
 
-/// Like `parse_packet` but treats every fragment as a drop.
-#[cfg(any(test, feature = "testing"))]
-pub fn parse_ip(packet: &[u8]) -> Result<IpView<'_>, DropReason> {
-    match parse_packet(packet)? {
-        Parsed::Packet(view) => Ok(view),
-        Parsed::Fragment(_) => Err(DropReason::Fragment),
-    }
-}
-
 fn parse_v4(packet: &[u8]) -> Result<Parsed<'_>, DropReason> {
     let first = *packet.first().ok_or(DropReason::Malformed)?;
     let ihl = usize::from(first & 0x0f) * 4;
@@ -782,6 +773,7 @@ fn emit_tcp_headers(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::parse_ip;
 
     fn udp_packet(src: &str, dst: &str, payload: &[u8]) -> Vec<u8> {
         let mut buf = vec![0u8; 8192];

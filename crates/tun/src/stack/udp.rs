@@ -248,7 +248,8 @@ mod tests {
     use std::task::Waker;
 
     use super::*;
-    use concord_netstack::wire::{parse_ip, parse_udp};
+    use concord_netstack::testing::parse_ip;
+    use concord_netstack::wire::parse_udp;
 
     fn table(slots: usize) -> (UdpTable, Arc<TxPool>) {
         table_within(slots, 16_384)

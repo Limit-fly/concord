@@ -26,6 +26,8 @@ pub(crate) enum Shortage {
     Bodies,
     Sessions,
     Size,
+    Encoding,
+    Depth,
     Turn,
     Time,
     Failed,
@@ -39,6 +41,8 @@ impl fmt::Display for Shortage {
             Shortage::Pressure => "memory is short",
             Shortage::Bodies => "the bodies being worked on fill the buffer",
             Shortage::Size => "the body is too large to work on, or in an encoding not read here",
+            Shortage::Encoding => "the body does not decode as its Content-Encoding says",
+            Shortage::Depth => "what it gave is nested too deep",
             Shortage::Rewrite => "a rewrite of the body before it was left undone",
             Shortage::Turn => "it got no turn in time",
             Shortage::Time => "it did not finish in time",
@@ -89,7 +93,7 @@ impl Room {
 
     /// Where the host sets no memory limit, a body over a size limit is the user's own setting.
     pub(crate) fn minor(&self, why: Shortage) -> bool {
-        self.below.is_none() && matches!(why, Shortage::Size | Shortage::Rewrite)
+        self.below.is_none() && why == Shortage::Size
     }
 
     pub(crate) fn left(&self) -> Option<u64> {

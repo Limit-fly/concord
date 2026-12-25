@@ -1,4 +1,3 @@
-use std::future::poll_fn;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
@@ -339,12 +338,11 @@ fn resolve_domain_for_dial(
 }
 
 async fn open_tcp(tunnel: &Tunnel, deadline: Instant, target: SocketAddr) -> io::Result<TcpConn> {
-    let mut conn = tunnel.stack.connect_tcp(target, Congestion::default())?;
     let left = remaining(deadline)?;
-    tokio::time::timeout(left, poll_fn(|c| conn.poll_established(c)))
+    let stack = &tunnel.stack;
+    stack
+        .connect(target, Congestion::default(), Some(left))
         .await
-        .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
-    Ok(conn)
 }
 
 #[async_trait]
@@ -604,6 +602,7 @@ impl SessionTunnel<UdpIp> for TailscaleUdp {
 
 #[cfg(test)]
 mod tests {
+    use std::future::poll_fn;
     use std::path::PathBuf;
     use std::sync::Mutex;
     use std::time::Duration;

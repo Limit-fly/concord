@@ -297,15 +297,12 @@ impl Inner {
         }
     }
 
-    /// The runtime to set a connection up in and the token to register it under. The token is
-    /// read first: a `close_all` after a new runtime is in force then ends what still set up in
-    /// the old one.
+    /// The token is read first, or a flow set up in a replaced runtime outlives the `close_all`.
     pub(crate) fn enter(&self, kind: InboundKind) -> Option<(Arc<Runtime>, CancellationToken)> {
         let closing = self.table.closing();
         Some((self.runtime_for(kind)?, closing))
     }
 
-    /// As `enter`, for the core's own connections.
     pub(crate) fn enter_own(&self) -> io::Result<(Arc<Runtime>, CancellationToken)> {
         self.enter(InboundKind::Inner)
             .ok_or_else(|| concord_common::io_error("the core is not running"))

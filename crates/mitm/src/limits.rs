@@ -5,7 +5,6 @@ use std::time::Duration;
 use concord_common::H2WindowLimit;
 
 use crate::body_pool::{BodyPermit, BodyPool};
-use crate::shortage::Room;
 
 pub(crate) const DEFAULT_SCRIPT_CONCURRENCY: i64 = 4;
 pub(crate) const DEFAULT_MAX_BODY_SIZE: i64 = 10 << 20;
@@ -83,7 +82,7 @@ impl std::fmt::Display for Lowered {
 }
 
 impl HostCeilings {
-    pub fn hold(&self, mut raw: RawLimits) -> (RawLimits, Vec<Lowered>) {
+    fn hold(&self, mut raw: RawLimits) -> (RawLimits, Vec<Lowered>) {
         let most = &self.limits;
         let count = |value: usize| i64::try_from(value).unwrap_or(i64::MAX);
         let mut lowered = Vec::new();
@@ -130,13 +129,6 @@ impl HostCeilings {
         }
         (raw, lowered)
     }
-
-    pub fn resolve(&self, raw: RawLimits) -> Result<(Limits, Vec<Lowered>), LimitError> {
-        let (raw, lowered) = self.hold(raw);
-        let mut limits = resolve_limits(raw)?;
-        limits.script_body = limits.script_body.min(self.limits.script_body);
-        Ok((limits, lowered))
-    }
 }
 
 impl Limits {
@@ -164,8 +156,22 @@ fn check_usize_bound(field: &'static str, value: i64) -> Result<usize, LimitErro
     })
 }
 
-/// The limits in force for those written, each default standing in for one left out.
-pub fn resolve_limits(raw: RawLimits) -> Result<Limits, LimitError> {
+/// The limits in force for those written, and the ones a host's `ceilings` lowered. One left out
+/// is the host's, or the default where it has none.
+pub fn resolve_limits(
+    raw: RawLimits,
+    ceilings: Option<&HostCeilings>,
+) -> Result<(Limits, Vec<Lowered>), LimitError> {
+    let Some(host) = ceilings else {
+        return Ok((resolve_written(raw)?, Vec::new()));
+    };
+    let (raw, lowered) = host.hold(raw);
+    let mut limits = resolve_written(raw)?;
+    limits.script_body = limits.script_body.min(host.limits.script_body);
+    Ok((limits, lowered))
+}
+
+fn resolve_written(raw: RawLimits) -> Result<Limits, LimitError> {
     let base = Limits::defaults();
     let pick = |value: i64, default: i64| if value <= 0 { default } else { value };
 
@@ -265,7 +271,6 @@ pub(crate) struct JqGate {
     pub slots: Arc<BodyPool>,
     pub memory: Arc<BodyPool>,
     quota: usize,
-    pub room: Arc<Room>,
 }
 
 /// Held by a `jq` thread until it exits.
@@ -276,13 +281,12 @@ pub(crate) struct JqPermit {
 
 impl JqGate {
     pub fn new(concurrency: usize, quota: usize) -> Self {
-        Self::sharing(BodyPool::new(concurrency), quota, Room::new(None))
+        Self::sharing(BodyPool::new(concurrency), quota)
     }
 
-    pub fn sharing(slots: Arc<BodyPool>, quota: usize, room: Arc<Room>) -> Self {
+    pub fn sharing(slots: Arc<BodyPool>, quota: usize) -> Self {
         Self {
             slots,
-            room,
             memory: BodyPool::new(quota),
             quota,
         }

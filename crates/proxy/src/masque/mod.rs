@@ -1,11 +1,10 @@
 mod body;
 mod capsule;
 mod config;
-mod connect;
 mod datagram;
 mod h2;
 mod h3;
-mod session;
+mod l4;
 mod tls;
 mod tunnel;
 
@@ -15,18 +14,17 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use concord_common::{
-    Address, BoxStream, CoreError, DialCx, HostResolver, Initiator, LookupIps, Outbound,
-    OutboundInfo, OutboundKind, PacketSession,
+    Address, BoxStream, DialCx, Outbound, OutboundInfo, OutboundKind, PacketSession, UdpIp,
 };
 use concord_config::proxy::{MasqueOpts, ProxyDef};
-use concord_net::dial_found;
 
 use self::config::Config;
-use self::connect::Connector;
 use self::tunnel::Tunnel;
 use crate::ctx::{BuildCtx, BuildError};
 use crate::node::{Egress, info};
 use crate::session_slot::SessionSlot;
+use crate::stack::net::{self, StackTunnel as _};
+use crate::stack::remote_dns::RemoteDns;
 use crate::util::bounded;
 
 struct Shared {
@@ -35,7 +33,7 @@ struct Shared {
     config: Config,
     ip: SessionSlot<Tunnel>,
     l4: SessionSlot<h3::Client>,
-    dns: crate::wireguard::dns::RemoteDns,
+    l4_dns: RemoteDns,
 }
 
 struct Masque {
@@ -75,37 +73,8 @@ impl Shared {
     }
 }
 
-impl Tunnel {
-    async fn lookup(
-        &self,
-        shared: &Shared,
-        resolver: &dyn HostResolver,
-        host: &str,
-        initiator: Initiator,
-    ) -> io::Result<LookupIps> {
-        if shared.config.dns.is_empty() {
-            resolver
-                .lookup(host, shared.egress.version(), initiator)
-                .await
-        } else {
-            self.dns
-                .lookup(&self.stack, host, shared.config.congestion)
-                .await
-        }
-    }
-
-    async fn resolve(
-        &self,
-        shared: &Shared,
-        resolver: &dyn HostResolver,
-        host: &str,
-        initiator: Initiator,
-    ) -> io::Result<std::net::IpAddr> {
-        self.lookup(shared, resolver, host, initiator)
-            .await?
-            .first(shared.egress.version())
-            .ok_or_else(|| CoreError::IpNotFound(host.to_string()).into())
-    }
+fn udp_disabled() -> io::Error {
+    io::Error::new(io::ErrorKind::Unsupported, "MASQUE UDP is disabled")
 }
 
 #[async_trait]
@@ -120,17 +89,10 @@ impl Outbound for Masque {
 
     async fn connect(&self, cx: &DialCx<'_>, dst: &Address) -> io::Result<BoxStream> {
         let shared = &self.shared;
-        let connector = Connector::new(shared, cx).await?;
-        let open = |target| connector.open(shared, cx, target);
-        match dst {
-            Address::Socket(addr) if matches!(&connector, Connector::L4(_)) => {
-                bounded(cx.remaining(), open(*addr)).await
-            }
-            Address::Socket(addr) => open(*addr).await,
-            Address::Domain(host, _) => {
-                let found = connector.lookup(shared, cx, host).await?;
-                dial_found(cx, found, dst, shared.egress.version(), open).await
-            }
+        if shared.config.network == "h3-l4proxy" {
+            shared.l4_connect(cx, dst).await
+        } else {
+            net::connect(shared.tunnel(cx).await?, cx, dst).await
         }
     }
 
@@ -140,22 +102,20 @@ impl Outbound for Masque {
         hint: &Address,
     ) -> io::Result<Arc<dyn PacketSession>> {
         if !self.shared.info.udp {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "MASQUE UDP is disabled",
-            ));
+            return Err(udp_disabled());
         }
-        let tunnel = self.shared.tunnel(cx).await?;
-        let session = session::open(
-            tunnel,
-            self.shared.clone(),
-            cx.env.session_resolver().clone(),
-            cx.initiator,
-        )?;
-        if let Address::Domain(host, _) = hint {
-            session.seed(host).await?;
+        net::associate(self.shared.tunnel(cx).await?, cx, hint).await
+    }
+
+    async fn resolve_udp(&self, cx: &DialCx<'_>, host: &str) -> Option<io::Result<UdpIp>> {
+        let shared = &self.shared;
+        if shared.config.dns.is_empty() {
+            return None;
         }
-        Ok(Arc::new(session))
+        if !shared.info.udp {
+            return Some(Err(udp_disabled()));
+        }
+        Some(net::resolve_udp(shared.tunnel(cx), cx, host).await)
     }
 
     fn reset_sessions(&self) {
@@ -191,7 +151,7 @@ pub(crate) fn build(
                 opts.port,
                 udp,
             ),
-            dns: crate::wireguard::dns::RemoteDns::new(config.dns.clone(), true),
+            l4_dns: RemoteDns::new(config.dns.clone(), true),
             egress,
             config,
             ip: SessionSlot::default(),

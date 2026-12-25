@@ -330,7 +330,7 @@ pub(crate) fn target_from_def(
     def: concord_config::mitm::MitmDef,
     trust: Arc<TrustStore>,
 ) -> crate::PrepareTarget {
-    let limits = crate::resolve_limits(def.limits).unwrap();
+    let limits = crate::resolve_limits(def.limits, None).unwrap().0;
     crate::PrepareTarget::from_def(
         def,
         limits,
@@ -369,10 +369,7 @@ impl Rig {
     }
 
     fn limits(&self, raw: crate::RawLimits) -> Result<crate::Limits, crate::LimitError> {
-        match self.ceilings {
-            Some(ceilings) => ceilings.resolve(raw).map(|(limits, _)| limits),
-            None => crate::resolve_limits(raw),
-        }
+        crate::resolve_limits(raw, self.ceilings.as_ref()).map(|(limits, _)| limits)
     }
 
     pub async fn config_def(&self, def: concord_config::mitm::MitmDef) -> Vec<String> {

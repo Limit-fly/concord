@@ -585,7 +585,7 @@ impl Tunnel {
     /// Awaits `Stopped::drop` confirmation (DirectRx close/return and TCP shutdown) up to
     /// `deadline` after the stop has fired.
     pub(super) async fn wait_driver_stopped_until(&self, deadline: tokio::time::Instant) -> bool {
-        self.driver.wait_finished_until(deadline).await
+        self.driver.wait_finished(deadline).await
     }
 
     #[cfg(test)]

@@ -807,7 +807,8 @@ per value, grouped by name in the order each name's values came, `$response.trai
 `headers` and `trailers` in either form.
 A script reads a body up to `limits.max-body-size` unless its line sets `max-size`, which may reach up to
 `limits.body-buffer`, the memory all bodies share; `max-size=-1` takes all of it, where Surge sets no limit. A body
-over its script's limit passes on as it came, the script unrun. A script reads a gzip or deflate body decoded. If it
+over its script's limit passes on as it came, the script unrun. A script reads a gzip or deflate body decoded, deflate
+with or without its zlib wrapper; a body that does not decode passes on as it came, the script unrun. If the script
 leaves the body as it is, returning none or the same bytes, the message goes on compressed as it came; a body it
 changes goes on uncompressed. A body a script returns that the message goes on with, an answer's included, counts against
 `limits.body-buffer` until it is sent; when there is no room for it the run counts as failed, so the message goes on as it came and a

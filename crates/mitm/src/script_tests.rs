@@ -864,6 +864,103 @@ async fn a_body_decoded_for_a_script_that_fails_goes_on_as_it_came() {
 }
 
 #[tokio::test]
+async fn a_body_that_does_not_decode_goes_on_as_it_came_and_a_bare_deflate_is_read() {
+    let mut bare = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+    std::io::Write::write_all(&mut bare, b"an ad").unwrap();
+    let bare = bare.finish().unwrap();
+    let cut = gzipped(b"an ad");
+    let bodies = [
+        ("gzip", cut[..cut.len() - 4].to_vec()),
+        ("deflate", [&bare[..], b"more"].concat()),
+        ("deflate", bare),
+    ];
+    let handler: Handler = {
+        let bodies = bodies.clone();
+        Arc::new(move |seen| {
+            let (coding, body) = &bodies[seen.path[2..].parse::<usize>().unwrap()];
+            Reply {
+                status: 200,
+                headers: vec![("Content-Encoding".into(), (*coding).into())],
+                body: body.clone(),
+            }
+        })
+    };
+    let server = start_server(true, &["http/1.1"], handler).await;
+    let clean = sync_program(|invocation| {
+        let read = invocation.response.as_ref().unwrap().body.as_ref().unwrap();
+        assert_eq!(read.as_ref(), b"an ad");
+        Ok(ScriptResult {
+            body: Some(b"an xx".to_vec()),
+            ..ScriptResult::default()
+        })
+    });
+    let rig = scripted_on(&server, vec![("clean", clean)]);
+    let mut section = config(json!([
+        r"S = type=http-response,pattern=^https://example\.test/s,requires-body=1,script-path=clean.js",
+    ]));
+    section["body-rewrite"] = json!([r"http-response ^https://example\.test/r ad xx"]);
+    assert!(rig.config(section).await.is_empty());
+    rig.mitm.set_capture(true);
+    for by in ["r", "s"] {
+        for (at, (coding, wire)) in bodies.iter().enumerate() {
+            let mut client = rig.client().await;
+            let answer = client.get(&format!("/{by}{at}")).await;
+            let kind = if at == 2 {
+                assert_eq!(answer.body, b"an xx", "{by}{at}");
+                assert!(!answer.headers.contains_key("content-encoding"));
+                false
+            } else {
+                assert_eq!(&answer.body, wire, "{by}{at}");
+                assert_eq!(answer.header("content-encoding"), *coding);
+                assert_eq!(answer.header("content-length"), wire.len().to_string());
+                true
+            };
+            assert_eq!(last_skipped(&rig).len() == 1, kind, "{by}{at}");
+        }
+    }
+}
+
+/// What the newest captured exchange says was left undone.
+fn last_skipped(rig: &Rig) -> Vec<String> {
+    let query = concord_common::exchange_query::ExchangeQuery::default();
+    let newest = rig
+        .mitm
+        .query(&query)
+        .exchanges
+        .iter()
+        .map(|it| it.id)
+        .max();
+    let exchange = rig.mitm.exchange(newest.unwrap()).unwrap();
+    exchange
+        .actions
+        .into_iter()
+        .filter(|action| action.kind == "skipped")
+        .map(|action| action.detail)
+        .collect()
+}
+
+#[tokio::test]
+async fn a_script_held_up_by_an_undone_rewrite_is_listed_without_a_memory_limit() {
+    let unreached = sync_program(|_| panic!("it reads a body whose rewrite was left undone"));
+    let (_server, rig) = scripted(vec![("held", unreached)]).await;
+    let mut section = config(json!([
+        r"S = type=http-response,pattern=^https://example\.test/,requires-body=1,script-path=held.js",
+    ]));
+    section["limits"] = json!({"max-body-size": 1024});
+    section["body-rewrite"] = json!([r"http-response ^https://example\.test/ z zzzzzzzz"]);
+    assert!(rig.config(section).await.is_empty());
+    rig.mitm.set_capture(true);
+    let mut client = rig.client().await;
+    let sent = "z".repeat(512);
+    let request = client.request("POST", "/p", &[], &sent);
+    let answer = client.send(request).await.unwrap();
+    assert_eq!(answer.text(), format!("example.test|/p||{sent}"));
+    let skipped = last_skipped(&rig);
+    assert_eq!(skipped.len(), 1, "{skipped:?}");
+    assert!(skipped[0].contains("script S"), "{skipped:?}");
+}
+
+#[tokio::test]
 async fn a_body_encoded_twice_over_two_fields_passes_untouched_and_takes_no_budget() {
     let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     std::io::Write::write_all(&mut gz, &[b'a'; 400]).unwrap();
@@ -1150,6 +1247,32 @@ async fn a_response_script_head_leaves_the_length_to_the_answer() {
     let head = client.send(request).await.unwrap();
     assert_eq!(head.header("x-added"), "1");
     assert_eq!(head.header("content-length"), "10");
+}
+
+#[tokio::test]
+async fn a_body_a_script_gives_an_answer_to_head_leaves_its_encoding() {
+    let gives = sync_program(|_| {
+        Ok(ScriptResult {
+            body: Some(b"unsent".to_vec()),
+            ..ScriptResult::default()
+        })
+    });
+    let handler: Handler = Arc::new(|_| Reply {
+        status: 200,
+        headers: vec![("Content-Encoding".into(), "gzip".into())],
+        body: gzipped(b"0123456789"),
+    });
+    let server = start_server(true, &["http/1.1"], handler).await;
+    let rig = scripted_on(&server, vec![("gives", gives)]);
+    rig.config(config(json!([
+        r"R = type=http-response,pattern=^https://example\.test/,requires-body=1,script-path=gives.js",
+    ])))
+    .await;
+    let mut client = rig.client().await;
+    let request = client.request("HEAD", "/p", &[], "");
+    let head = client.send(request).await.unwrap();
+    assert_eq!(head.header("content-encoding"), "gzip");
+    assert!(!head.headers.contains_key("content-length"));
 }
 
 #[tokio::test]
@@ -3049,7 +3172,7 @@ async fn mitm_starts_on_its_default_limits_and_rejects_invalid_ones() {
     .unwrap();
     let tasks = concord_common::Tasks::current(Default::default(), Default::default());
     let def = MitmDef::read(&raw);
-    let limits = crate::resolve_limits(def.limits).unwrap();
+    let limits = crate::resolve_limits(def.limits, None).unwrap().0;
     let prepared = mitm
         .prepare(
             crate::PrepareTarget::from_def(
@@ -3093,7 +3216,7 @@ async fn mitm_starts_on_its_default_limits_and_rejects_invalid_ones() {
     }))
     .unwrap();
     assert!(
-        crate::resolve_limits(MitmDef::read(&bad).limits).is_err(),
+        crate::resolve_limits(MitmDef::read(&bad).limits, None).is_err(),
         "a script pool below one byte a slot must be rejected"
     );
     assert_eq!(

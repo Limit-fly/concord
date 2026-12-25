@@ -166,6 +166,26 @@ async fn rules_and_scripts_that_read_no_body_run_with_no_memory_left() {
 }
 
 #[tokio::test]
+async fn a_memory_limit_without_ceilings_holds_a_rewrite_too() {
+    let server = start_server(true, &["http/1.1"], echo()).await;
+    let rig = with_ca(rig_within(server.addr, None, None, Some(FULL)));
+    let section = decrypting(json!({
+        "body-rewrite": [r"http-response ^https://example\.test/r example other"],
+    }));
+    assert!(rig.config(section).await.is_empty());
+    let mut client = rig.client().await;
+    let (warnings, guard) = capture_warnings();
+    assert_eq!(client.get("/r").await.text(), "example.test|/r||");
+    drop(guard);
+    let warnings = lock(&warnings);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].contains("more memory than is left"),
+        "{warnings:?}"
+    );
+}
+
+#[tokio::test]
 async fn pressure_that_pauses_the_work_names_it_too() {
     let small = small(ROOMY).await;
     assert!(small.rig.config(on_bodies()).await.is_empty());

@@ -750,9 +750,12 @@ async fn jq_slots_shared_across_production_reloads_and_enforces_tightened_limit(
             gen1_rules,
             1024,
             crate::body_pool::BodyLease::empty(pool),
+            crate::rewrite::RewriteEnv {
+                jq: &engine1.core.shared.jq,
+                room: &engine1.core.shared.room,
+                tasks: &tasks,
+            },
             Duration::from_millis(1),
-            engine1.core.shared.jq.clone(),
-            &tasks,
         ),
     )
     .await

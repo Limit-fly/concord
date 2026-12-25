@@ -5,12 +5,12 @@ use bytes::Bytes;
 use http::header::{CONTENT_ENCODING, TRAILER};
 use http::{HeaderMap, HeaderValue};
 
-use crate::body::{BodyState, Coding, Content, ExchangeBody, ResumedBody};
+use crate::body::{BodyState, Coding, Content, ExchangeBody, ResumedBody, WholeBody};
 use crate::body_pool::{BodyLease, reserve_charged};
 use crate::exchange::set_length;
 use crate::limits::{BODY_WAIT, JqGate};
 use crate::rules::{BodyRewrite, RuleRewrite};
-use crate::shortage::{BODY_COPIES, Shortage, fits};
+use crate::shortage::{BODY_COPIES, Room, Shortage, fits};
 
 /// A rewrite's lease as seen by a buffer that is grown while `held` bytes of other
 /// buffers stay alive.
@@ -113,7 +113,7 @@ pub(crate) fn apply_rules(
                 };
                 let held = match content {
                     Content::Plain(_) => 0,
-                    Content::Encoded { decoded, .. } => decoded.capacity(),
+                    Content::Encoded { decoded, .. } => decoded.len(),
                 };
                 (text, held)
             }
@@ -147,7 +147,13 @@ pub(crate) struct RewriteInput {
     pub limit: i64,
     pub rules: Vec<Arc<BodyRewrite>>,
     pub coding: Coding,
-    pub jq: JqGate,
+}
+
+/// What a rewrite is admitted by and where it runs.
+pub(crate) struct RewriteEnv<'a> {
+    pub jq: &'a JqGate,
+    pub room: &'a Room,
+    pub tasks: &'a concord_common::Tasks,
 }
 
 /// Makes `headers` say how `body` goes out. A body read to its end declares by name exactly the
@@ -180,21 +186,17 @@ pub(crate) async fn rewrite_body(
     headers: &mut HeaderMap,
     body: &mut ExchangeBody,
     input: RewriteInput,
-    tasks: &concord_common::Tasks,
+    env: RewriteEnv<'_>,
     budget: std::time::Duration,
 ) -> io::Result<Rewrite> {
-    body.read_whole(input.coding, input.limit).await?;
-    let (content, trailers, length, lease) = match body.take_state() {
-        BodyState::Whole {
-            content,
-            trailers,
-            length,
-            lease,
-        } => (content, trailers, length, lease),
-        state => {
-            body.state = state;
-            return Ok(Rewrite::Undone(body.shortage()));
-        }
+    let WholeBody {
+        content,
+        trailers,
+        length,
+        lease,
+    } = match body.read_whole(input.coding, input.limit).await? {
+        Ok(whole) => whole,
+        Err(why) => return Ok(Rewrite::Undone(why)),
     };
     let wire = content.wire().clone();
     let trailers = trailers.filter(|t| !t.is_empty());
@@ -203,16 +205,8 @@ pub(crate) async fn rewrite_body(
     let max_bytes = usize::try_from(input.limit).unwrap_or(0);
     // A run that outlives its budget keeps its share of the quota until it returns; `lease`
     // goes on covering the wire bytes that are sent in its place.
-    let done = run_work_off_runtime(
-        content,
-        input.rules,
-        max_bytes,
-        lease.clone(),
-        budget,
-        input.jq,
-        tasks,
-    )
-    .await;
+    let done =
+        run_work_off_runtime(content, input.rules, max_bytes, lease.clone(), env, budget).await;
     match done {
         Ok((RewriteOutcome::Rewritten(data), grown)) => {
             if was_encoded {
@@ -223,12 +217,12 @@ pub(crate) async fn rewrite_body(
             Ok(Rewrite::Changed)
         }
         Ok((RewriteOutcome::Unchanged(content), grown)) => {
-            body.state = BodyState::Whole {
+            body.state = BodyState::Whole(WholeBody {
                 content,
                 trailers,
                 length,
                 lease: grown,
-            };
+            });
             Ok(Rewrite::Kept)
         }
         Err(why) => {
@@ -249,9 +243,8 @@ pub(crate) async fn run_work_off_runtime(
     rules: Vec<Arc<BodyRewrite>>,
     max_bytes: usize,
     lease: BodyLease,
+    env: RewriteEnv<'_>,
     budget: std::time::Duration,
-    jq: JqGate,
-    tasks: &concord_common::Tasks,
 ) -> Result<(RewriteOutcome, BodyLease), Shortage> {
     let jq_tree = if rules.iter().any(|rule| rule.uses_jq()) {
         Some(crate::jq::tree_estimate(content.bytes()).await)
@@ -259,12 +252,11 @@ pub(crate) async fn run_work_off_runtime(
         None
     };
     let copies = content.bytes().len().saturating_mul(BODY_COPIES);
-    let room = jq.room.clone();
     let work = move || apply_rules(content, &rules, max_bytes, lease);
     let result = if let Some(tree) = jq_tree {
         let wait = budget.min(BODY_WAIT);
-        let jq_permit = jq.enter(tree, wait).await.ok_or(Shortage::Turn)?;
-        if !fits(room.left(), copies.saturating_add(tree)) {
+        let jq_permit = env.jq.enter(tree, wait).await.ok_or(Shortage::Turn)?;
+        if !fits(env.room.left(), copies.saturating_add(tree)) {
             return Err(Shortage::Memory);
         }
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -285,10 +277,10 @@ pub(crate) async fn run_work_off_runtime(
             Err(_) => Err("a jq body rewrite ended unexpectedly".to_string()),
         })
     } else {
-        if !fits(room.left(), copies) {
+        if !fits(env.room.left(), copies) {
             return Err(Shortage::Memory);
         }
-        let task = tasks.spawn_blocking(work);
+        let task = env.tasks.spawn_blocking(work);
         tokio::time::timeout(budget, task)
             .await
             .map(|r| r.map_err(|err| format!("a body rewrite failed: {err}")))

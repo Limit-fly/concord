@@ -240,8 +240,8 @@ async fn run_task(
     };
     if !registered {
         tracing::info!(
-            "[MITM] script {} is still running and skips this run",
-            script.name
+            "[MITM] {} is still running and skips this run",
+            script.label()
         );
         return Err(ScriptError("the script is still running".to_string()));
     }
@@ -249,7 +249,7 @@ async fn run_task(
         tasks: tasks.clone(),
         index,
     };
-    tracing::info!("[MITM] running script {}", script.name);
+    tracing::info!("[MITM] running {}", script.label());
     let mut invocation = ScriptInvocation::base(Arc::new(TaskDial { core: core.clone() }));
     if script.kind == ScriptKind::Cron {
         invocation.cronexp.clone_from(&script.cronexp);
@@ -261,7 +261,7 @@ async fn run_task(
         .map(|(result, _)| result)
         .map_err(ScriptError::from);
     if let Err(err) = &result {
-        tracing::warn!("[MITM] script {}: {err}", script.name);
+        tracing::warn!("[MITM] {}: {err}", script.label());
     }
     result
 }

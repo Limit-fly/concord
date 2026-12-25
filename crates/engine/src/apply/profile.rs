@@ -191,11 +191,7 @@ fn limits_within(
     profile: &mut Profile,
     ceilings: Option<concord_mitm::HostCeilings>,
 ) -> Result<concord_mitm::Limits, ConfigError> {
-    let Some(ceilings) = ceilings else {
-        return limits_of(profile);
-    };
-    let (limits, lowered) = ceilings
-        .resolve(profile.mitm.limits)
+    let (limits, lowered) = concord_mitm::resolve_limits(profile.mitm.limits, ceilings.as_ref())
         .map_err(|err| ConfigError::new(err.to_string()))?;
     if profile.mitm.enable {
         for limit in lowered {
@@ -207,11 +203,6 @@ fn limits_within(
         }
     }
     Ok(limits)
-}
-
-fn limits_of(profile: &Profile) -> Result<concord_mitm::Limits, ConfigError> {
-    concord_mitm::resolve_limits(profile.mitm.limits)
-        .map_err(|err| ConfigError::new(err.to_string()))
 }
 
 pub(crate) async fn save_profile(home: &Arc<HomeDir>, bytes: Vec<u8>) -> Result<(), Failure> {

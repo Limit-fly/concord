@@ -168,7 +168,6 @@ impl UdpReply for SealedReply {
     }
 }
 
-/// Hands `take` every datagram `recv` reads off `socket`, and backs off while the socket fails.
 pub(crate) async fn receive<T>(
     socket: &UdpSocket,
     mut recv: impl FnMut(&mut PacketBuf) -> io::Result<T>,

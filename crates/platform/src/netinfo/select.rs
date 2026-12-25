@@ -20,8 +20,7 @@ pub fn pick<'a>(candidates: &'a [Candidate], excluded: &[String]) -> Option<&'a 
         .min_by_key(|candidate| (candidate.scoped, candidate.metric))
 }
 
-/// As `pick` among the IPv4 default routes, and among the IPv6 ones only when no IPv4 one
-/// qualifies: an IPv4 socket cannot leave by an interface that has only IPv6.
+/// An IPv4 socket cannot leave by an interface that has only IPv6.
 #[cfg(any(windows, test))]
 pub fn pick_v4_first<'a>(
     v4: &'a [Candidate],

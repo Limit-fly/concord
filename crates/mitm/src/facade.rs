@@ -271,9 +271,8 @@ impl Mitm {
             .or_else(|| quickjs.clone().map(|js| js as Arc<dyn ScriptRuntime>));
         #[cfg(not(feature = "script"))]
         let runtime = env.runtime;
-        let room = Room::new(env.memory);
         let jq = match ceilings {
-            Some(_) => JqGate::sharing(script_pool.slots(), JQ_MEMORY, room.clone()),
+            Some(_) => JqGate::sharing(script_pool.slots(), JQ_MEMORY),
             None => JqGate::new(defaults.script_concurrency, JQ_MEMORY),
         };
         let pressure = Arc::new(Pressure::default());
@@ -288,7 +287,7 @@ impl Mitm {
             events: env.events,
             script_pool,
             jq,
-            room,
+            room: Room::new(env.memory),
             upstream_windows: ceilings.map(|ceilings| ceilings.upstream_windows),
             bodies: crate::body_pool::BodyPool::new(
                 usize::try_from(defaults.body_buffer).unwrap_or(1),
@@ -497,6 +496,7 @@ impl Mitm {
                     return CommitOutcome { errors, all_errors };
                 }
                 state.applied = Some(applied);
+                self.shared.apply_limits(&config.limits);
                 let engine = Arc::new(MitmEngine::new(config, self.shared.clone(), trust, tasks));
                 self.current.store(Some(engine.clone()));
                 if let Some(previous) = &previous {

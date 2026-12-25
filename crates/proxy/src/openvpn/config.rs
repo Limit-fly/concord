@@ -12,7 +12,7 @@ use super::keys::{Digest, options_string, peer_info};
 use super::wrap::{STATIC_KEY_LEN, StaticKey, Wrap};
 use crate::ctx::BuildError;
 use crate::stack::Congestion;
-use crate::wireguard::config::{DnsServer, dns_server};
+use crate::stack::remote_dns::{DnsServer, dns_server};
 
 const DEFAULT_MTU: usize = 1500;
 const MIN_MTU: usize = 1280;

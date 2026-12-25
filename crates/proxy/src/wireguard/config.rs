@@ -1,4 +1,4 @@
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -6,12 +6,13 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use concord_common::Address;
-use concord_config::proxy::{WgPeer, WireGuardOpts, wireguard_dns};
+use concord_config::proxy::{WgPeer, WireGuardOpts};
 use ipnetwork::{IpNetwork, Ipv4Network, Ipv6Network};
 
 use super::amnezia::Settings;
 use crate::ctx::BuildError;
 use crate::stack::Congestion;
+use crate::stack::remote_dns::{DnsServer, dns_server};
 
 const DEFAULT_MTU: usize = 1408;
 const MAX_MTU: usize = 65_495;
@@ -30,18 +31,6 @@ impl PeerConfig {
     pub(super) fn address(&self) -> Address {
         Address::new(&self.server, self.port)
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum DnsTransport {
-    Udp,
-    Tcp,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct DnsServer {
-    pub(crate) addr: SocketAddr,
-    pub(crate) transport: DnsTransport,
 }
 
 pub(super) struct WgConfig {
@@ -126,16 +115,6 @@ fn peer(index: usize, raw: &WgPeer, addrs: &[IpNetwork]) -> Result<PeerConfig, B
         reserved,
         allowed_ips,
     })
-}
-
-pub(crate) fn dns_server(text: &str) -> Option<DnsServer> {
-    let (addr, tcp) = wireguard_dns(text)?;
-    let transport = if tcp {
-        DnsTransport::Tcp
-    } else {
-        DnsTransport::Udp
-    };
-    Some(DnsServer { addr, transport })
 }
 
 pub(super) fn parse(
@@ -288,26 +267,6 @@ mod tests {
         let mut bad = opts();
         bad.ip.clear();
         assert!(parse(&bad, None).is_err());
-    }
-
-    #[test]
-    fn dns_servers_accept_plain_forms_only() {
-        assert_eq!(
-            dns_server("1.1.1.1"),
-            Some(DnsServer {
-                addr: "1.1.1.1:53".parse().unwrap(),
-                transport: DnsTransport::Udp
-            })
-        );
-        assert_eq!(
-            dns_server("tcp://8.8.8.8:5353").map(|s| (s.addr, s.transport)),
-            Some(("8.8.8.8:5353".parse().unwrap(), DnsTransport::Tcp))
-        );
-        assert_eq!(
-            dns_server("[2606:4700::1111]:53").map(|s| s.addr),
-            Some("[2606:4700::1111]:53".parse().unwrap())
-        );
-        assert!(dns_server("https://dns.example/dns-query").is_none());
     }
 
     #[test]

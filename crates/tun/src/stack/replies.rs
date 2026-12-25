@@ -336,7 +336,8 @@ impl SlotOut<'_> {
 mod tests {
     use std::sync::atomic::AtomicUsize;
 
-    use concord_netstack::wire::{parse_ip, parse_udp};
+    use concord_netstack::testing::parse_ip;
+    use concord_netstack::wire::parse_udp;
 
     use super::*;
     use crate::stack::udp::UdpTable;

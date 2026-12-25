@@ -117,11 +117,13 @@ pub struct ScriptInvocation {
 }
 
 impl ScriptInvocation {
-    /// The body the script is given to work on.
-    pub(crate) fn body_bytes(&self) -> usize {
-        let request = self.request.as_ref().and_then(|it| it.body.as_ref());
-        let response = self.response.as_ref().and_then(|it| it.body.as_ref());
-        request.or(response).map_or(0, |body| body.len())
+    /// The one body the prelude shows: the response's to a response script, else the request's.
+    pub(crate) fn body(&self) -> Option<&Bytes> {
+        if self.kind == ScriptKind::HttpResponse.name() {
+            self.response.as_ref()?.body.as_ref()
+        } else {
+            self.request.as_ref()?.body.as_ref()
+        }
     }
 
     pub fn base(dial: Arc<dyn ScriptDial>) -> ScriptInvocation {
@@ -345,6 +347,14 @@ impl std::fmt::Debug for Script {
 }
 
 impl Script {
+    /// The script as a log line names it, with the module it comes from.
+    pub(crate) fn label(&self) -> String {
+        match &self.module {
+            Some(module) => format!("script {} of {module}", self.name),
+            None => format!("script {}", self.name),
+        }
+    }
+
     pub(crate) fn pattern(&self) -> Option<&Pattern> {
         self.pattern.as_ref()
     }

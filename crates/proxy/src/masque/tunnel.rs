@@ -14,12 +14,11 @@ use super::body::{Body, Sent};
 use super::config::Config;
 use super::h3::{Client, Driver};
 use super::{capsule, datagram};
+use crate::stack::net::{StackTunnel, TunnelNet};
 use crate::stack::{Stack, StackConfig, StackDriver, StackRecv, StackSend};
-use crate::wireguard::dns::RemoteDns;
 
 pub(super) struct Tunnel {
-    pub(super) stack: Arc<Stack>,
-    pub(super) dns: RemoteDns,
+    net: TunnelNet,
     stop: CancellationToken,
     _driver: StackDriver,
     _send: JoinHandle<()>,
@@ -32,10 +31,17 @@ impl Drop for Tunnel {
     }
 }
 
-impl Tunnel {
-    pub(super) fn usable(&self) -> bool {
+impl StackTunnel for Tunnel {
+    fn net(&self) -> &TunnelNet {
+        &self.net
+    }
+
+    fn usable(&self) -> bool {
         !self.stop.is_cancelled()
     }
+}
+
+impl Tunnel {
     pub(super) fn close(&self) {
         self.stop.cancel();
     }
@@ -63,7 +69,6 @@ impl Tunnel {
             config.tcp_buffers,
             tasks,
         );
-        let stack = wired.stack;
         let (read, mut write) = body.into_split();
         if h3.is_some() {
             capsule::send(&mut write, 3, &capsule::routes()).await?;
@@ -76,10 +81,11 @@ impl Tunnel {
         };
         let (send, recv) = (spawn_io(send, &stop, tasks), spawn_io(recv, &stop, tasks));
         Ok(Arc::new(Self {
-            stack,
-            dns: RemoteDns::new(
-                config.dns.clone(),
-                config.addrs.iter().any(|ip| ip.is_ipv6()),
+            net: TunnelNet::new(
+                wired.stack,
+                &config.dns,
+                config.link.egress.version(),
+                config.congestion,
             ),
             stop,
             _driver: wired.driver,

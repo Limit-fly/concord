@@ -18,8 +18,9 @@ use std::time::Duration;
 
 use concord_common::sync::lock;
 use concord_common::{OwnedTcp, Stream as _, Tasks};
+use concord_netstack::testing::parse_ip;
 use concord_netstack::wire::{
-    FLAG_ACK, FLAG_SYN, L4Checksum, TcpHeader, TcpOptions, emit_tcp, parse_ip, parse_tcp,
+    FLAG_ACK, FLAG_SYN, L4Checksum, TcpHeader, TcpOptions, emit_tcp, parse_tcp,
 };
 use concord_proxy::stack::Congestion;
 use concord_tsnet::{Host, rx_ring_testing};

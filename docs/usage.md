@@ -210,7 +210,7 @@ Tunnel). Any field set to a positive value under `mitm.limits` overrides the def
 | `max-sessions` | `0` (unbounded) | Maximum concurrent decrypted TLS sessions |
 
 A script or body rewrite that a limit, memory pressure, its place in the queue or its time leaves undone passes the
-message on as it came. The log names the script or the module of the rewrite and why, once a minute at most for each,
+message on as it came, as does a body that does not decode as its `Content-Encoding` says. The log names the script or the module of the rewrite and why, once a minute at most for each,
 with how many more there were; the exchange lists it in a capture as `skipped`. A body over `max-body-size`, or in an
 encoding Concord does not decode, is only an `info` line and not in the capture, except on iOS.
 

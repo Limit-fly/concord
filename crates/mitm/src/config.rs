@@ -11,7 +11,7 @@ pub use concord_proto::types::{
 };
 
 use crate::hostlist::{HostList, hosts_view};
-use crate::limits::{HostCeilings, Limits, Lowered, script_slot_bytes};
+use crate::limits::{HostCeilings, LimitError, Limits, Lowered, resolve_limits, script_slot_bytes};
 use crate::rules::{
     FileRecord, PreparedResources, ResourceDir, Rules, compile_body_rewrite,
     compile_header_rewrite, compile_map_local, compile_url_rewrite,
@@ -407,10 +407,8 @@ impl Config {
     }
 }
 
-/// Single candidate preparation object carrying resolved limits, single-read resources, compiled
-/// section artifacts, and validation diagnostics. Both `validate` and `apply` consume from this
-/// same object so their limit resolution, resource reads, and QuickJS compile slot limits cannot
-/// diverge.
+/// A section compiled from one read of its resources, and what checking it reports. An apply
+/// brings the limits it resolved with the rest of the profile; `validate` resolves its own.
 pub(crate) struct PreparedCandidate {
     pub(crate) compiled: CompiledSection,
     pub(crate) validation: Validation,
@@ -422,11 +420,10 @@ impl PreparedCandidate {
         env: &ParseEnv,
         inline_files: &std::collections::HashMap<String, Vec<u8>>,
     ) -> Self {
-        let (resolved, lowered) = match env.ceilings.map(|host| host.resolve(def.limits)) {
-            None => (crate::limits::resolve_limits(def.limits), Vec::new()),
-            Some(Ok((limits, lowered))) => (Ok(limits), lowered),
-            Some(Err(err)) => (Err(err), Vec::new()),
-        };
+        let (resolved, lowered) = resolve_limits(def.limits, env.ceilings.as_ref()).map_or_else(
+            |err| (Err(err), Vec::new()),
+            |(limits, lowered)| (Ok(limits), lowered),
+        );
         let pins = crate::rules::Pins::default();
         let prepared = PreparedResources::read(&def, &env.resources, inline_files, &pins);
         let mut candidate = Self::prepare_with_resolved(def, resolved, env, &prepared);
@@ -444,7 +441,7 @@ impl PreparedCandidate {
 
     pub(crate) fn prepare_with_resolved(
         def: MitmDef,
-        resolved: Result<Limits, crate::limits::LimitError>,
+        resolved: Result<Limits, LimitError>,
         env: &ParseEnv,
         prepared: &PreparedResources,
     ) -> Self {

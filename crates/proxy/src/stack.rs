@@ -6,6 +6,8 @@ mod direct;
 pub mod dns;
 mod egress;
 mod inbound;
+pub(crate) mod net;
+pub(crate) mod remote_dns;
 mod session;
 mod stream;
 use buffers::tcp_config;
@@ -17,6 +19,7 @@ pub use egress::{GSO_MAX_SEGMENTS, OUTBOUND_QUEUE, Outbound, StackRecv, TAILSCAL
 pub use inbound::Retired;
 pub use session::{SessionTunnel, StackSession};
 use std::collections::{HashMap, VecDeque};
+use std::future::poll_fn;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
@@ -38,7 +41,7 @@ use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::time::{Instant, sleep_until};
 use tokio_util::sync::CancellationToken;
 
-use crate::util::lock;
+use crate::util::{bounded, lock};
 
 pub use concord_netstack::{Congestion, INLINE_RX_SUPPORTED, NetStream};
 
@@ -295,11 +298,7 @@ impl StackDriver {
         *self.done.borrow()
     }
 
-    pub async fn wait_finished(&self, timeout: Duration) -> bool {
-        self.wait_finished_until(Instant::now() + timeout).await
-    }
-
-    pub async fn wait_finished_until(&self, deadline: Instant) -> bool {
+    pub async fn wait_finished(&self, deadline: Instant) -> bool {
         let mut done = self.done.clone();
         tokio::time::timeout_at(deadline, done.wait_for(|done| *done))
             .await
@@ -333,14 +332,6 @@ impl StackSend {
     /// Queues `packet` for the stack without waiting; a full queue drops it.
     pub(crate) fn offer(&self, packet: Packet) {
         let _ = self.tx.try_send(packet);
-    }
-}
-
-#[cfg(test)]
-impl StackSend {
-    pub(crate) fn channel(capacity: usize) -> (Self, mpsc::Receiver<Packet>) {
-        let (tx, rx) = mpsc::channel(capacity);
-        (Self { tx }, rx)
     }
 }
 
@@ -457,6 +448,10 @@ impl Stack {
         lock(&self.inner).v4 = addr.map(IpAddr::V4);
     }
 
+    fn has_ipv6(&self) -> bool {
+        lock(&self.inner).v6.is_some()
+    }
+
     pub(crate) fn active(&self) -> usize {
         self.active.load(Ordering::Relaxed)
     }
@@ -481,6 +476,18 @@ impl Stack {
 
     fn poke(&self) {
         self.wake.notify_one();
+    }
+
+    /// [`Self::connect_tcp`], failing with `TimedOut` when `remote` has not answered in `wait`.
+    pub async fn connect(
+        self: &Arc<Self>,
+        remote: SocketAddr,
+        congestion: Congestion,
+        wait: Option<Duration>,
+    ) -> io::Result<TcpConn> {
+        let mut conn = self.connect_tcp(remote, congestion)?;
+        bounded(wait, poll_fn(|cx| conn.poll_established(cx))).await?;
+        Ok(conn)
     }
 
     pub fn connect_tcp(

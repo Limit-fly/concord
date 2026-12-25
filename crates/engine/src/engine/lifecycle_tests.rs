@@ -1322,7 +1322,9 @@ async fn mitm_old_gen_download_finishing_inside_a_setup_never_reaches_the_new_pr
         .await
         .unwrap()
         .unwrap();
-    let limits_b = concord_mitm::resolve_limits(profile_b.mitm.limits).unwrap();
+    let limits_b = concord_mitm::resolve_limits(profile_b.mitm.limits, None)
+        .unwrap()
+        .0;
     let term_b = engine.mitm().snapshot_active().unwrap();
     let trust_b = engine.mitm().current_mitm().unwrap().current_trust();
     let prep_b = engine
@@ -2101,7 +2103,9 @@ rules:
             .await
             .unwrap()
             .unwrap();
-    let limits = concord_mitm::resolve_limits(profile.mitm.limits).unwrap();
+    let limits = concord_mitm::resolve_limits(profile.mitm.limits, None)
+        .unwrap()
+        .0;
     let staged = engine
         .mitm()
         .prepare_apply(

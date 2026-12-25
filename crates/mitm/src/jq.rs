@@ -121,7 +121,7 @@ impl Jq {
                 let mut shallow = Shallow {
                     out: &mut out,
                     depth: JsonDepth::default(),
-                    refused: Shortage::Failed,
+                    refused: Shortage::Depth,
                 };
                 if write!(shallow, "{value}").is_err() {
                     return JqOutcome::Overflow(shallow.refused);
@@ -215,7 +215,7 @@ pub(crate) async fn tree_estimate(body: &[u8]) -> usize {
 struct Shallow<'a, 'b> {
     out: &'a mut BoundedText<'b>,
     depth: JsonDepth,
-    /// Why a write was refused, which `fmt::Error` cannot say. Nesting too deep is a failure.
+    /// Why a write was refused, which `fmt::Error` cannot say.
     refused: Shortage,
 }
 
@@ -681,7 +681,7 @@ mod tests {
         let want = format!("{}0{}", "[".repeat(deepest), "]".repeat(deepest));
         assert_eq!(rewrite(&nest(deepest), "null"), rewritten(&want));
         for levels in [MAX_PARSE_DEPTH, 10_000] {
-            let refused = JqOutcome::Overflow(Shortage::Failed);
+            let refused = JqOutcome::Overflow(Shortage::Depth);
             assert_eq!(rewrite(&nest(levels), "null"), refused);
         }
         assert_eq!(

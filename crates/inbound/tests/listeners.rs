@@ -273,11 +273,22 @@ async fn a_source_under_skip_auth_prefixes_connects_without_credentials() {
     wait_for(|| fake.flow_count() == 1).await;
 }
 
+struct NoTproxy;
+
+impl Transparent for NoTproxy {
+    fn original_dst(&self, _: &TcpStream) -> io::Result<SocketAddr> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    fn make_transparent(&self, _: &Socket, _: bool) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
 #[tokio::test]
-async fn redir_and_tproxy_without_platform_support_are_reported() {
-    let listeners = listeners();
+async fn a_tproxy_port_the_platform_cannot_serve_is_reported_and_the_others_open() {
+    let listeners = listeners_on(Arc::new(NoTproxy));
     let spec = ListenSpec {
-        redir_port: Some(0),
         tproxy_port: Some(0),
         mixed_port: Some(0),
         ..Default::default()
@@ -289,12 +300,11 @@ async fn redir_and_tproxy_without_platform_support_are_reported() {
             Tasks::current(Default::default(), Default::default()),
         )
         .await;
-    let failed: Vec<_> = errors.iter().map(|error| error.id.clone()).collect();
-    assert_eq!(
-        failed,
-        [ListenerKind::Redir, ListenerKind::TProxy].map(ListenerId::Global)
-    );
-    assert_eq!(errors[0].source.kind(), io::ErrorKind::Unsupported);
+    let [error] = errors.as_slice() else {
+        panic!("{errors:?}");
+    };
+    assert_eq!(error.id, ListenerId::Global(ListenerKind::TProxy));
+    assert_eq!(error.source.kind(), io::ErrorKind::Unsupported);
     assert_eq!(listeners.bound().await.len(), 1);
 }
 

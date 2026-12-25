@@ -231,9 +231,7 @@ impl Plan {
     }
 }
 
-/// What `strict-route` asks of the Windows firewall, as sing-tun builds it: the tunnel's own
-/// traffic and the core's are let through, IPv6 is shut when the tunnel has no IPv6 address,
-/// and port-53 traffic that is not the tunnel's is blocked so no other adapter leaks a query.
+/// Port-53 traffic outside the tunnel is blocked too, so no other adapter leaks a query.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StrictRoute {
     pub if_index: u32,

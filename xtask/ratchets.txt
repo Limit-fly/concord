@@ -30,9 +30,9 @@ test-only crates/mitm 61
 test-only crates/net 1
 test-only crates/netstack 7
 test-only crates/platform 2
-test-only crates/proxy 24
+test-only crates/proxy 23
 test-only crates/rules 15
 test-only crates/tls 15
 test-only crates/transport 12
-test-only crates/tun 6
-test-only crates/tunnel 14
+test-only crates/tun 1
+test-only crates/tunnel 13

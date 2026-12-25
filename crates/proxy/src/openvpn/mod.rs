@@ -5,7 +5,6 @@ mod keys;
 mod link;
 mod push;
 mod reliable;
-mod session;
 mod tls;
 mod tunnel;
 mod wire;
@@ -14,27 +13,24 @@ mod wrap;
 #[cfg(test)]
 mod tests;
 
-use std::future::poll_fn;
 use std::io;
-use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use concord_common::error::context;
 use concord_common::{
-    Address, BoxStream, CoreError, DialCx, HostResolver, Initiator, LookupIps, Outbound,
-    OutboundInfo, OutboundKind, PacketSession, Tasks, UdpIp,
+    Address, BoxStream, CoreError, DialCx, Outbound, OutboundInfo, OutboundKind, PacketSession,
+    Tasks, UdpIp,
 };
 use concord_config::proxy::{OpenVpnOpts, ProxyDef};
-use concord_net::dial_found;
 
 use self::config::Config;
 use self::tunnel::Tunnel;
 use crate::ctx::{BuildCtx, BuildError};
 use crate::node::Egress;
 use crate::session_slot::SessionSlot;
-use crate::stack::IpStream;
+use crate::stack::net::{self, StackTunnel as _};
 use crate::util::bounded;
 
 pub(crate) struct Shared {
@@ -75,45 +71,12 @@ impl Shared {
             )
             .await
             .map_err(|err| {
-                if concord_common::CoreError::of(&err).is_some() {
+                if CoreError::of(&err).is_some() {
                     err
                 } else {
                     context(err, "make OpenVPN handshake")
                 }
             })
-    }
-}
-
-impl Tunnel {
-    async fn lookup(
-        &self,
-        shared: &Shared,
-        resolver: &dyn HostResolver,
-        host: &str,
-        initiator: Initiator,
-    ) -> io::Result<LookupIps> {
-        if shared.config.dns.is_empty() {
-            resolver
-                .lookup(host, shared.egress.version(), initiator)
-                .await
-        } else {
-            self.dns
-                .lookup(&self.stack, host, shared.config.congestion)
-                .await
-        }
-    }
-
-    async fn resolve(
-        &self,
-        shared: &Shared,
-        resolver: &dyn HostResolver,
-        host: &str,
-        initiator: Initiator,
-    ) -> io::Result<IpAddr> {
-        self.lookup(shared, resolver, host, initiator)
-            .await?
-            .first(shared.egress.version())
-            .ok_or_else(|| CoreError::IpNotFound(host.to_string()).into())
     }
 }
 
@@ -128,26 +91,7 @@ impl Outbound for OpenVpn {
     }
 
     async fn connect(&self, cx: &DialCx<'_>, dst: &Address) -> io::Result<BoxStream> {
-        let shared = &self.shared;
-        let tunnel = shared.tunnel(cx).await?;
-        let open = |target: SocketAddr| {
-            let tunnel = &tunnel;
-            async move {
-                let mut conn = tunnel.stack.connect_tcp(target, shared.config.congestion)?;
-                bounded(cx.remaining(), poll_fn(|cx| conn.poll_established(cx))).await?;
-                Ok(conn)
-            }
-        };
-        let conn = match dst {
-            Address::Socket(addr) => open(*addr).await?,
-            Address::Domain(host, _) => {
-                let found = tunnel
-                    .lookup(shared, &*cx.env.resolver, host, cx.initiator)
-                    .await?;
-                dial_found(cx, found, dst, shared.egress.version(), open).await?
-            }
-        };
-        Ok(Box::new(IpStream::new(conn, tunnel)))
+        net::connect(self.shared.tunnel(cx).await?, cx, dst).await
     }
 
     async fn associate(
@@ -155,36 +99,14 @@ impl Outbound for OpenVpn {
         cx: &DialCx<'_>,
         hint: &Address,
     ) -> io::Result<Arc<dyn PacketSession>> {
-        let tunnel = self.shared.tunnel(cx).await?;
-        let session = session::open(
-            tunnel,
-            self.shared.clone(),
-            cx.env.session_resolver().clone(),
-            cx.initiator,
-        )?;
-        if let Address::Domain(host, _) = hint {
-            session.seed(host).await?;
-        }
-        Ok(Arc::new(session))
+        net::associate(self.shared.tunnel(cx).await?, cx, hint).await
     }
 
     async fn resolve_udp(&self, cx: &DialCx<'_>, host: &str) -> Option<io::Result<UdpIp>> {
-        let shared = &self.shared;
-        if shared.config.dns.is_empty() {
+        if self.shared.config.dns.is_empty() {
             return None;
         }
-        let resolved = async {
-            let tunnel = shared.tunnel(cx).await?;
-            tunnel
-                .resolve(shared, &*cx.env.resolver, host, cx.initiator)
-                .await
-        };
-        Some(
-            resolved
-                .await
-                .map(Into::into)
-                .map_err(|err| context(err, "can't resolve ip")),
-        )
+        Some(net::resolve_udp(self.shared.tunnel(cx), cx, host).await)
     }
 
     fn reset_sessions(&self) {

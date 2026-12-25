@@ -11,7 +11,7 @@ use ipnetwork::IpNetwork;
 use crate::ctx::{BuildCtx, BuildError};
 use crate::node::Egress;
 use crate::quic::{Crypto, LinkTransport, QuicLink};
-use crate::wireguard::config::{DnsServer, dns_server};
+use crate::stack::remote_dns::{DnsServer, DnsTransport, dns_server};
 
 const INITIAL_PACKET_SIZE: u16 = 1242;
 const INITIAL_WINDOW: u64 = 32 * INITIAL_PACKET_SIZE as u64;
@@ -158,7 +158,7 @@ fn remote_dns(opts: &MasqueOpts, l4: bool) -> Result<Vec<DnsServer>, BuildError>
     if l4
         && dns
             .iter()
-            .any(|server| server.transport != crate::wireguard::config::DnsTransport::Tcp)
+            .any(|server| server.transport != DnsTransport::Tcp)
     {
         return Err(BuildError::unsupported(
             "MASQUE L4 remote DNS requires tcp:// servers",

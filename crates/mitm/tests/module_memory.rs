@@ -112,7 +112,7 @@ async fn adding_a_module_and_replacing_it_many_times_keeps_its_memory_bounded() 
         let tasks = tasks.clone();
         async move {
             let def = concord_config::mitm::MitmDef::read(&raw);
-            let limits = concord_mitm::resolve_limits(def.limits).unwrap();
+            let limits = concord_mitm::resolve_limits(def.limits, None).unwrap().0;
             let prepared = mitm
                 .prepare(
                     concord_mitm::PrepareTarget::from_def(

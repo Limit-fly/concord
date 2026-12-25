@@ -186,7 +186,6 @@ impl Drop for Registration {
 
 /// Every connection of the process and its traffic. It outlives configs.
 pub struct ConnTable {
-    /// By `seq`.
     open: DashMap<u64, Arc<ConnRecord>>,
     all: Totals,
     proxied: Totals,
@@ -202,7 +201,6 @@ pub struct ConnTable {
     tasks: Tasks,
 }
 
-/// What a dial that a `close_all` overtook fails with.
 pub(crate) fn closed_while_dialing() -> io::Error {
     io::Error::new(
         io::ErrorKind::ConnectionAborted,
@@ -229,13 +227,10 @@ impl ConnTable {
         })
     }
 
-    /// Cancelled by the next `close_all`. A flow reads it before it starts to set up, routes and
-    /// dials under it, and registers with it.
     pub fn closing(&self) -> CancellationToken {
         CancellationToken::clone(&self.closing.load())
     }
 
-    /// Registers a connection set up under `closing`, unless a `close_all` ran since.
     pub fn register_under(
         self: &Arc<Self>,
         record: Arc<ConnRecord>,
@@ -249,9 +244,8 @@ impl ConnTable {
             .then_some(registration)
     }
 
-    /// Lists a connection set up under `closing` and says whether it stays open: `closing` is
-    /// looked at again once it is listed, as a `close_all` that did not find it there had
-    /// cancelled `closing` before it looked.
+    /// `closing` is looked at once the connection is listed: a `close_all` that did not find it
+    /// there had cancelled `closing` first.
     pub fn list_under(&self, tracked: &Arc<Tracked>, closing: &CancellationToken) -> bool {
         self.list(tracked);
         let open = !closing.is_cancelled();
@@ -1273,13 +1267,11 @@ mod tests {
         assert!(table.open.is_empty());
         assert_eq!(table.id_of(failed_seq), None);
 
-        // A `close_all` that ran before the connection was listed.
         let closing = table.closing();
         table.close_all();
         assert!(table.register_under(record(false), &closing).is_none());
         assert!(table.open.is_empty());
 
-        // `drop` landing after `list` inserts into `open`, before `is_closed()`.
         let in_list = table.prepare(record(false), 0);
         let in_list_tracked = in_list.tracked().clone();
         let in_list_seq = in_list_tracked.record.seq;
