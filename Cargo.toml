@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/common",
     "crates/config",
+    "crates/compose",
     "crates/rules",
     "crates/platform",
     "crates/dylib",
@@ -52,6 +53,7 @@ repository = "https://github.com/concord-net/concord"
 [workspace.dependencies]
 concord-common = { path = "crates/common", default-features = false }
 concord-config = { path = "crates/config" }
+concord-compose = { path = "crates/compose", default-features = false }
 concord-rules = { path = "crates/rules" }
 concord-dylib = { path = "crates/dylib" }
 concord-tsnet = { path = "crates/tsnet" }

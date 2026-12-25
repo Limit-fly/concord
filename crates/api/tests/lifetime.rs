@@ -191,6 +191,7 @@ async fn a_refused_reload_from_the_last_lifetime_leaves_the_next_one_as_it_is() 
     std::fs::write(&profile, "rules:\n  - MATCH,DIRECT\n").unwrap();
     let whole = ConfigApplyParams {
         source: ApplySource::Whole {
+            sha256: None,
             path: profile.to_str().unwrap().to_string(),
             setup: ApplySetup::default(),
         },
@@ -268,6 +269,7 @@ async fn an_apply_goes_ahead_of_a_reload_still_waiting_for_its_profile() {
     std::fs::write(&profile, "rules:\n  - MATCH,DIRECT\n").unwrap();
     let whole = ConfigApplyParams {
         source: ApplySource::Whole {
+            sha256: None,
             path: profile.to_str().unwrap().to_string(),
             setup: ApplySetup::default(),
         },

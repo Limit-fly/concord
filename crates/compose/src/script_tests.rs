@@ -11,12 +11,16 @@ use serde_json::{Value as Json, json};
 
 use super::*;
 
+fn quiet() -> Console {
+    Box::new(|_, _| {})
+}
+
 fn evaluate(script: &str, config: &str) -> Result<String, String> {
     evaluate_within(script, config, Budget::for_input(config.len()))
 }
 
 fn evaluate_within(script: &str, config: &str, budget: Budget) -> Result<String, String> {
-    super::run("test", script.as_bytes(), config, budget)
+    super::run(script.as_bytes(), config, budget, quiet())
         .map(|out| out.unwrap_or_else(|| config.to_string()))
         .map_err(|error| error.to_string())
 }
@@ -219,7 +223,7 @@ fn memory_follows_the_size_of_the_profile() {
 fn a_host_holds_the_heap_below_what_the_profile_would_get() {
     let run = |mib: usize| {
         let script = format!("function main() {{ new ArrayBuffer({mib} << 20); return {{}} }}");
-        run_profile_script("test", script.as_bytes(), "{}", Some(16 * MIB))
+        run_profile_script(script.as_bytes(), "{}", Some(16 * MIB), quiet())
     };
     assert_eq!(run(8).unwrap().as_deref(), Some("{}"));
     let error = run(20).unwrap_err();
@@ -334,8 +338,8 @@ fn names_memory_when_all_that_was_thrown_is_null() {
 }
 
 fn extension_fixture() -> Json {
-    let script = include_str!("../../tests/fixtures/profile_script.js");
-    let config = include_str!("../../tests/fixtures/profile_config.json");
+    let script = include_str!("../tests/fixtures/profile_script.js");
+    let config = include_str!("../tests/fixtures/profile_config.json");
 
     serde_json::from_str(&evaluate(script, config).unwrap()).unwrap()
 }
@@ -390,10 +394,10 @@ fn the_extension_merges_dns_instead_of_replacing_it() {
 #[test]
 fn says_nothing_came_back_when_main_only_changed_its_argument() {
     let result = run_profile_script(
-        "test",
         b"function main(config) { config.mode = 'global' }",
         r#"{"mode":"rule"}"#,
         None,
+        quiet(),
     );
 
     assert_eq!(result.unwrap(), None);

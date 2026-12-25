@@ -182,7 +182,7 @@ for its area or, for a tunable, for its crate; a new file is linked here, which 
   - [runtime](reference-choices/deliberate/runtime.md): relay, sockets, UDP sessions, platform and process limits
 - Tunables, by crate, with [the rules and notes for the tables](reference-choices/tunables/notes.md):
   [android](reference-choices/tunables/android.md), [api](reference-choices/tunables/api.md),
-  [common](reference-choices/tunables/common.md), [config](reference-choices/tunables/config.md),
+  [common](reference-choices/tunables/common.md), [compose](reference-choices/tunables/compose.md), [config](reference-choices/tunables/config.md),
   [controller](reference-choices/tunables/controller.md), [desktop](reference-choices/tunables/desktop.md),
   [dns](reference-choices/tunables/dns.md), [engine](reference-choices/tunables/engine.md),
   [group](reference-choices/tunables/group.md), [inbound](reference-choices/tunables/inbound.md), [ios](reference-choices/tunables/ios.md),

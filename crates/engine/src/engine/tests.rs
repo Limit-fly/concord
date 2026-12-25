@@ -1251,6 +1251,7 @@ async fn elevated_engine_callers_reject_hard_links_and_symlink_parents() {
             &engine,
             &home,
             ProfileSource::Whole {
+                sha256: None,
                 path: ext_cfg.to_string_lossy().into_owned(),
             }
         )
@@ -1263,6 +1264,7 @@ async fn elevated_engine_callers_reject_hard_links_and_symlink_parents() {
             &engine,
             &home,
             ProfileSource::Whole {
+                sha256: None,
                 path: dir
                     .path()
                     .join("config.yaml")
@@ -2362,6 +2364,7 @@ async fn a_host_apply_still_reading_its_file_holds_up_no_shutdown() {
     let apply = tokio::spawn({
         let engine = engine.clone();
         let source = ProfileSource::Whole {
+            sha256: None,
             path: fifo.to_str().unwrap().to_string(),
         };
         async move {

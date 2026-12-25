@@ -166,19 +166,13 @@ fn profile_raw(
     path: &str,
     bytes: &[u8],
     staged: bool,
-    #[cfg_attr(
-        not(feature = "script"),
-        expect(unused_variables, reason = "it bounds only a script")
-    )]
     heap: Option<usize>,
 ) -> Result<(concord_config::RawConfig, bool), Failure> {
     use crate::compose::{Document, Reads, document_of};
     let file = Path::new(path);
     let reads = Reads {
         scope,
-        #[cfg(feature = "script")]
         keep: None,
-        #[cfg(feature = "script")]
         heap,
     };
     let dir = file.parent().unwrap_or(Path::new(""));

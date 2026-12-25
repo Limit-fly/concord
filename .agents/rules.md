@@ -4,8 +4,8 @@
 
 - `xtask/src/layers.rs` is the source of truth for which workspace crate may depend on which, exactly (an unused
   entry fails too), and for each crate's release `opt-level`. A new crate gets an entry; a new edge is a design
-  decision, not a fix for a compile error. `concord-config` and `concord-rules` must not reach tokio, and nothing
-  depends on a binary.
+  decision, not a fix for a compile error. `concord-config`, `concord-compose` and `concord-rules` must not reach
+  tokio, and nothing depends on a binary.
 - Cycles are broken by traits in `concord-common` (or the lower crate) that the engine injects: `FlowHandler` hands
   inbound flows to the tunnel, `SocketFactory`, `HostResolver` and `NodeDialer` reach sockets, DNS and named nodes
   from `proxy`, `dns::UpstreamDialer` lets DNS dial through the tunnel, `download::Fetcher` lets providers download through

@@ -8,6 +8,7 @@ pub mod basic;
 pub mod budget;
 pub mod cidr;
 pub mod clock;
+pub mod console;
 pub mod domain;
 pub mod exchange_query;
 pub mod meta;

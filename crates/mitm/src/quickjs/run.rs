@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use concord_common::ScriptNotification;
+use concord_common::console::console_line;
 use concord_config::mitm::ScriptBodyMode;
 use concord_config::mitm::text::canonical_header;
 use concord_tls::TrustStore;
@@ -36,7 +37,6 @@ pub(super) const POLYFILL: &str = include_str!("polyfill.js");
 pub(super) const PRELUDE: &str = include_str!("prelude.js");
 pub(super) const QUANTUMULT: &str = include_str!("quantumult.js");
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
-const MAX_LOG_LINE: usize = 4096;
 const MAX_REQUESTS: usize = 20;
 const MAX_TIMERS: usize = 64;
 const MAX_TIMER_DELAY: Duration = Duration::from_secs(24 * 3600);
@@ -539,21 +539,6 @@ fn install(
     };
     native.set("http", Func::from(send))?;
     ctx.globals().set("__native", native)
-}
-
-/// QuickJS hands over each lone surrogate as three bytes that are not UTF-8; the surrogate becomes
-/// one U+FFFD, and one scalar value of the cut.
-pub(super) fn console_line(bytes: &[u8]) -> String {
-    let mut chars = bytes.utf8_chunks().flat_map(|chunk| {
-        let lead = chunk.invalid().first().filter(|byte| *byte & 0xC0 != 0x80);
-        let lone = lead.map(|_| char::REPLACEMENT_CHARACTER);
-        chunk.valid().chars().chain(lone)
-    });
-    let mut line: String = chars.by_ref().take(MAX_LOG_LINE).collect();
-    if chars.next().is_some() {
-        line.push('…');
-    }
-    line
 }
 
 fn emit_notification(setup: &Setup, title: String, subtitle: String, body: String, url: String) {

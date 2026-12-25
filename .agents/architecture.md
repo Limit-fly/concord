@@ -24,7 +24,7 @@ The exact edges are in `xtask/src/layers.rs`. From the bottom up:
 | Layer | Crates | Role |
 |---|---|---|
 | Base | `common` | Addresses, flow metadata, `Stream`, `Outbound`, `PacketSession`, events, errors, and the injected traits (`FlowHandler`, `SocketFactory`, `HostResolver`, `NodeDialer`, `EventSink`, `intercept`) |
-| Pure | `config`, `rules` | Profile parsing and validation; the rule compiler and route program. No tokio |
+| Pure | `config`, `compose`, `rules` | Profile parsing and validation; making a profile from a source, a script and a patch, in the core or in a host that brings its own files; the rule compiler and route program. No tokio |
 | OS | `platform` | The `Platform` trait a host implements (`protect`, process lookup, default interface) and native system calls (sockopts, splice, tproxy, rlimits, owned mmap buffers) |
 | Sockets and crypto | `net`, `tls`, `netstack` | Socket factory, dialing, loopback guard, the relay; rustls and BoringSSL backends, fingerprints, REALITY, ECH; the user-space TCP/IP stack shared by TUN and WireGuard |
 | Links | `transport`, `quic`, `proxy` | ws, gRPC, h2, xhttp, obfs, ShadowTLS, sing-mux; QUIC for the outbounds and DNS: the quinn runtime on the engine's tasks, QUIC over a `PacketSession`, socket obfuscation and port hopping, congestion controllers, shared connections and streams; the outbound protocols and how a node's link is composed; behind `server`, the protocol servers a listener runs |

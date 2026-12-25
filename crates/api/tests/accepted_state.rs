@@ -9,6 +9,7 @@ use concord_platform::NativePlatform;
 use concord_proto::types::*;
 use concord_proto::{ApiError, ErrorData};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 const PROFILE: &str = "\
 proxy-groups:
@@ -117,6 +118,32 @@ async fn a_whole_profile_is_what_the_next_core_replays() {
     replay(&next).await.unwrap();
     assert_eq!(now(&next, "G").await.as_deref(), Some("DIRECT"));
     next.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_whole_profile_changed_after_its_host_wrote_it_is_not_applied() {
+    let dir = tempfile::tempdir().unwrap();
+    let control = core(dir.path()).await;
+    let path = host_file(dir.path(), PROFILE);
+    let digest = Sha256::digest(PROFILE);
+    let sha256: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    let apply = || {
+        let source = json!({"source": {"whole": {"path": path, "sha256": sha256}}});
+        control.config_apply(params(source))
+    };
+    apply().await.unwrap();
+    let saved = std::fs::read(dir.path().join(HEADER)).unwrap();
+
+    std::fs::write(&path, PROFILE.replace("[DIRECT, REJECT]", "[REJECT]")).unwrap();
+    let refused = apply().await.unwrap_err();
+    assert_eq!(
+        conflict_state(&refused),
+        Some("profile_changed"),
+        "{refused:?}"
+    );
+    assert_eq!(now(&control, "G").await.as_deref(), Some("DIRECT"));
+    assert_eq!(std::fs::read(dir.path().join(HEADER)).unwrap(), saved);
+    control.shutdown().await;
 }
 
 #[tokio::test]

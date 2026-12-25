@@ -82,6 +82,7 @@ impl Rig {
 
     async fn whole(&self, name: &str) -> Result<ConfigApplyResult, ApiError> {
         let source = ApplySource::Whole {
+            sha256: None,
             path: self.path(name),
             setup: ApplySetup::default(),
         };
@@ -482,6 +483,7 @@ async fn a_core_on_its_own_listens_where_the_config_in_force_says() {
     let elsewhere = rig.home.join("elsewhere.yaml");
     std::fs::write(&elsewhere, listening(free_port())).unwrap();
     let source = ApplySource::Whole {
+        sha256: None,
         path: elsewhere.to_str().unwrap().to_string(),
         setup: ApplySetup::default(),
     };
@@ -662,6 +664,7 @@ async fn an_elevated_host_checks_a_recipe_where_it_reads_it() {
         let check = concord_engine::ops::check_config(scope, path.clone(), Default::default());
         assert_eq!(check.await.is_ok(), reads, "{name}");
         let source = ApplySource::Whole {
+            sha256: None,
             path,
             setup: ApplySetup::default(),
         };
@@ -779,6 +782,7 @@ async fn a_whole_profile_on_its_own_is_kept_as_it_was_written() {
     );
     let whole = |path: &std::path::Path| ConfigApplyParams {
         source: ApplySource::Whole {
+            sha256: None,
             path: path.to_str().unwrap().to_string(),
             setup: ApplySetup::default(),
         },
@@ -806,6 +810,7 @@ async fn a_recipe_applied_whole_from_a_relative_path_reads_its_files_from_there(
     let recipe = rig.home.join("recipe.yaml");
     let relative = format!("{up}{}", recipe.strip_prefix("/").unwrap().display());
     let source = ApplySource::Whole {
+        sha256: None,
         path: relative,
         setup: ApplySetup::default(),
     };

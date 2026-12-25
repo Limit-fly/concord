@@ -604,6 +604,7 @@ pub fn api_error(failure: Failure, blame: Blame) -> ApiError {
         Failure::NoSavedApply { damaged: Some(_) } => {
             ApiError::conflict("accepted_damaged", message)
         }
+        Failure::ProfileChanged { .. } => ApiError::conflict("profile_changed", message),
         Failure::ProviderUpdate { .. } => ApiError::rejected(message, false),
         Failure::RuleSet(err) => ApiError::rejected_because(err.code(), message),
         Failure::Compose(err) => compose_rejected(&err, false),

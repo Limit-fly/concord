@@ -145,7 +145,11 @@ impl Control {
     ) -> Result<ConfigApplyResult, ApiError> {
         let ticket = self.life_ticket()?;
         let (source, setup) = match params.source {
-            ApplySource::Whole { path, setup } => (ProfileSource::Whole { path }, setup),
+            ApplySource::Whole {
+                path,
+                sha256,
+                setup,
+            } => (ProfileSource::Whole { path, sha256 }, setup),
             ApplySource::Compose { compose, setup } => {
                 let recipe = super::compose::recipe_of(compose)?;
                 (ProfileSource::Recipe(recipe), setup)

@@ -127,9 +127,9 @@ impl Engine {
                     .await?
             }
             ProfileSource::Compose(update) => (Requested::Update(update), None),
-            ProfileSource::Whole { path } => {
+            ProfileSource::Whole { path, sha256 } => {
                 self.lifetime.still(ticket)?;
-                self.whole(path).await?
+                self.whole(path, sha256).await?
             }
         })
     }
@@ -235,7 +235,11 @@ impl Engine {
 
     /// A profile read whole from `path`. Unless the home confines it, a relative path is read
     /// from the working directory, and the recipe it holds is kept with paths from there.
-    async fn whole(&self, path: String) -> Result<(Requested, Option<Arc<HomeDir>>), Failure> {
+    async fn whole(
+        &self,
+        path: String,
+        sha256: Option<String>,
+    ) -> Result<(Requested, Option<Arc<HomeDir>>), Failure> {
         let (home, read) = self
             .read_in_home(move |home| {
                 let at = match home.is_elevated() {
@@ -244,7 +248,14 @@ impl Engine {
                 };
                 let read =
                     at.and_then(|at| Ok((home.read_caller(&at, ops::PROFILE_FILE_LIMIT)?, at)));
-                read.map_err(|source| Failure::Open { path, source })
+                let changed = |bytes: &[u8]| {
+                    (sha256.as_deref()).is_some_and(|given| given != apply::profile_digest(bytes))
+                };
+                match read {
+                    Ok((bytes, _)) if changed(&bytes) => Err(Failure::ProfileChanged { path }),
+                    Ok(read) => Ok(read),
+                    Err(source) => Err(Failure::Open { path, source }),
+                }
             })
             .await?;
         let (bytes, at) = read?;

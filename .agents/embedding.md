@@ -147,7 +147,9 @@ backed up, the refusal is dropped and the request times out on the host's side.
 
 Every `config.apply` names its `source`: `whole` (a file that is the whole config), `compose` (a recipe, as
 `docs/usage.md` describes it), `fallback` (the built-in empty config, with the `reason` the host had for it) or
-`replay`. The first three carry, beside their own fields, the `selection`, `options`, `host` and
+`replay`. A host that wrote the `whole` file itself gives its `sha256`, in lowercase hex: a core running elevated then
+takes only the bytes the host wrote, whatever another program of the same user puts in the file, and answers
+`conflict` with state `profile_changed`, the config in force staying. The first three carry, beside their own fields, the `selection`, `options`, `host` and
 `tailscaleInbound` of the apply; `replay` carries only `platform` and `legacy`, and any other field there, even an
 empty one, makes the request invalid. While a host drives the core, an apply that is accepted, or rejected and
 replaced by the fallback, is saved before it takes effect: `<home>/accepted.json` names a body under

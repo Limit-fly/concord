@@ -1,18 +1,17 @@
+use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
-use md5::Md5;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
-use concord_config::compose::{
-    ProfileDocument, apply_patch, profile_document, read_document, restrict_source,
-    withhold_host_effects,
-};
+use concord_compose::{Cache, Console, Host, Level};
+use concord_config::ConfigError;
+use concord_config::compose::{ProfileDocument, profile_document};
 use concord_config::yaml::ParsedDocument;
-use concord_config::{ConfigError, Map};
 use concord_platform::{CallerScope, HomeDir};
 
+pub use concord_compose::{ComposeError, Stage};
+pub(crate) use concord_compose::{Made, compose};
 pub use concord_config::compose::{
     Edit, PatchEntry, Pointer, Projection, Recipe, RecipeUpdate, Report as ComposeReport,
 };
@@ -34,56 +33,10 @@ pub fn update_in_file(home: &HomeDir, path: &Path) -> Result<RecipeUpdate, Confi
 
 pub type Section = Result<Value, ConfigError>;
 
-#[cfg(feature = "script")]
-const CACHE_DIR: &str = "cache/compose";
-
-#[cfg(feature = "script")]
 const BUILD: &str = match option_env!("CONCORD_BUILD_ID") {
     Some(build) => build,
     None => crate::VERSION,
 };
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Stage {
-    Source,
-    Script,
-    Patch,
-    Load,
-}
-
-impl Stage {
-    pub fn code(self) -> &'static str {
-        match self {
-            Stage::Source => "compose_source",
-            Stage::Script => "compose_script",
-            Stage::Patch => "compose_patch",
-            Stage::Load => "compose_load",
-        }
-    }
-}
-
-#[derive(Debug, thiserror::Error)]
-#[error("{}: {error}", match .stage { Stage::Source => "the source", Stage::Script => "the script", Stage::Patch => "the patch", Stage::Load => "the profile made" })]
-pub struct ComposeError {
-    pub stage: Stage,
-    pub error: ConfigError,
-    /// The script needs more memory than this host lets it take.
-    pub over_memory: bool,
-}
-
-impl ComposeError {
-    fn at_script(error: ConfigError) -> ComposeError {
-        ComposeError::at(Stage::Script)(error)
-    }
-
-    pub(crate) fn at(stage: Stage) -> impl FnOnce(ConfigError) -> ComposeError {
-        move |error| ComposeError {
-            stage,
-            error,
-            over_memory: false,
-        }
-    }
-}
 
 /// The recipe a config was made from, and whether a request at run time set it, which a reload
 /// of the file the core started from then keeps.
@@ -98,11 +51,6 @@ pub struct Preview {
     pub report: ComposeReport,
     pub document: Option<String>,
     pub digest: Option<String>,
-}
-
-pub(crate) struct Made {
-    pub(crate) document: ParsedDocument,
-    pub(crate) report: ComposeReport,
 }
 
 pub(crate) enum Document {
@@ -122,30 +70,71 @@ impl Document {
 /// Where a make reads its files; with `keep`, where a script's output is kept.
 pub(crate) struct Reads<'a> {
     pub(crate) scope: &'a CallerScope,
-    #[cfg(feature = "script")]
-    pub(crate) keep: Option<&'a HomeDir>,
+    pub(crate) keep: Option<Kept<'a>>,
     /// The most a script's heap may take.
-    #[cfg(feature = "script")]
     pub(crate) heap: Option<usize>,
+}
+
+pub(crate) struct Kept<'a>(&'a HomeDir);
+
+impl Cache for Kept<'_> {
+    fn read(&self, slot: &str) -> Option<Vec<u8>> {
+        self.0
+            .read_bounded(self.0.join(slot), PROFILE_FILE_LIMIT)
+            .ok()
+    }
+
+    fn write(&self, slot: &str, text: &str) {
+        let path = self.0.join(slot);
+        let written = path
+            .parent()
+            .map_or(Ok(()), |dir| self.0.create_dir_all(dir))
+            .and_then(|()| self.0.write_private(&path, text.as_bytes()));
+        if let Err(err) = written {
+            tracing::warn!("the script's output was not kept for the next apply: {err}");
+        }
+    }
+
+    fn build(&self) -> &str {
+        BUILD
+    }
+}
+
+impl Host for Reads<'_> {
+    fn read(&self, path: &str) -> io::Result<Vec<u8>> {
+        HomeDir::read_scoped(self.scope, path, PROFILE_FILE_LIMIT)
+    }
+
+    fn cache(&self) -> Option<&dyn Cache> {
+        self.keep.as_ref().map(|kept| kept as &dyn Cache)
+    }
+
+    fn script_heap(&self) -> Option<usize> {
+        self.heap
+    }
+
+    fn console(&self, script: &str) -> Console {
+        let name = script.to_string();
+        Box::new(move |level, line| match level {
+            Level::Debug => tracing::debug!("[profile script] {name}: {line}"),
+            Level::Info => tracing::info!("[profile script] {name}: {line}"),
+            Level::Warn => tracing::warn!("[profile script] {name}: {line}"),
+            Level::Error => tracing::error!("[profile script] {name}: {line}"),
+        })
+    }
 }
 
 /// What `make` does with the files a recipe names read as the engine reads a caller's file in
 /// `home`, relative paths from there, and a script's output kept there.
 pub(crate) fn in_home<T>(
     home: &Arc<HomeDir>,
-    #[cfg_attr(
-        not(feature = "script"),
-        expect(unused_variables, reason = "it bounds only a script")
-    )]
     host: &crate::HostProfile,
     make: impl FnOnce(&Reads<'_>) -> T,
 ) -> T {
     let scope = CallerScope::embedded(Some(Arc::clone(home)), false);
     make(&Reads {
         scope: &scope,
-        #[cfg(feature = "script")]
-        keep: Some(home),
-        #[cfg(feature = "script")]
+        keep: Some(Kept(home)),
         heap: host.resources.profile_script_heap,
     })
 }
@@ -235,183 +224,6 @@ fn preview_yaml(document: &ParsedDocument) -> String {
         out.push_str("{}\n");
     }
     out
-}
-
-fn open(path: &str, err: std::io::Error) -> ConfigError {
-    ConfigError::new(format!("open {path}: {err}"))
-}
-
-pub(crate) fn compose(
-    reads: &Reads<'_>,
-    recipe: &Recipe,
-    source: Option<(&[u8], ParsedDocument)>,
-) -> Result<Made, ComposeError> {
-    let path = &recipe.source.path;
-    let at_source =
-        |err: ConfigError| ComposeError::at(Stage::Source)(err.with_path("/source/path"));
-    let read;
-    let (bytes, document) = match source {
-        Some((bytes, document)) => (bytes, Some(document)),
-        None => {
-            read = HomeDir::read_scoped(reads.scope, path, PROFILE_FILE_LIMIT)
-                .map_err(|err| at_source(open(path, err)))?;
-            (&read[..], None)
-        }
-    };
-    if bytes.is_empty() {
-        return Err(at_source(ConfigError::new("the profile is empty")));
-    }
-    let mut document = match document {
-        Some(document) => document,
-        None => read_document(bytes).map_err(ComposeError::at(Stage::Source))?,
-    };
-    let mut report = ComposeReport::default();
-    if let Some(script) = &recipe.script {
-        let source = Sha256::digest(bytes);
-        document = scripted(reads, recipe, script, document, &source).map_err(|mut err| {
-            err.error = err.error.with_path("/script");
-            err
-        })?;
-    }
-    let losses = restrict_source(&mut document.root, &recipe.source, &mut report);
-    if let Some(dir) = &recipe.providers {
-        confine_providers(&mut document.root, dir);
-    }
-    apply_patch(&mut document, &recipe.patch, losses, &mut report)
-        .map_err(ComposeError::at(Stage::Patch))?;
-    if !recipe.host_effects {
-        withhold_host_effects(&mut document.root, &mut report);
-    }
-    Ok(Made { document, report })
-}
-
-#[cfg(feature = "script")]
-fn scripted(
-    reads: &Reads<'_>,
-    recipe: &Recipe,
-    script: &str,
-    document: ParsedDocument,
-    source: &[u8],
-) -> Result<ParsedDocument, ComposeError> {
-    use concord_config::compose::{script_input, script_output};
-    let failed = ComposeError::at_script;
-    let code = HomeDir::read_scoped(reads.scope, script, PROFILE_FILE_LIMIT)
-        .map_err(|err| failed(open(script, err)))?;
-    let key = cache_key(source, &code);
-    let slot = cache_slot(&recipe.source.path);
-    let home = reads.keep;
-    if let Some(kept) = home.and_then(|home| cached(home, &slot, &key)) {
-        return match kept {
-            Some(made) => Ok(made),
-            None => Ok(document),
-        };
-    }
-    let input = script_input(&document).map_err(failed)?;
-    let output =
-        concord_mitm::run_profile_script(script, &code, &input, reads.heap).map_err(|err| {
-            ComposeError {
-                over_memory: reads.heap.is_some()
-                    && matches!(err, concord_mitm::ProfileScriptError::OutOfMemory(_)),
-                ..failed(ConfigError::new(err.to_string()))
-            }
-        })?;
-    drop(input);
-    if let Some(home) = home {
-        store(home, &slot, &key, output.as_deref());
-    }
-    let made = output
-        .as_deref()
-        .map(script_output)
-        .transpose()
-        .map_err(failed)?;
-    Ok(made.unwrap_or(document))
-}
-
-#[cfg(not(feature = "script"))]
-fn scripted(
-    _: &Reads<'_>,
-    _: &Recipe,
-    _: &str,
-    _: ParsedDocument,
-    _: &[u8],
-) -> Result<ParsedDocument, ComposeError> {
-    let error = ConfigError::new("this build of the core runs no scripts");
-    Err(ComposeError::at_script(error))
-}
-
-pub(crate) fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-#[cfg(feature = "script")]
-fn cache_key(source: &[u8], code: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(source);
-    hasher.update(Sha256::digest(code));
-    hasher.update(BUILD.as_bytes());
-    hex(&hasher.finalize())
-}
-
-#[cfg(feature = "script")]
-fn cache_slot(source: &str) -> String {
-    let name = hex(&Sha256::digest(source.as_bytes()));
-    format!("{CACHE_DIR}/{}.json", name.get(..32).unwrap_or(&name))
-}
-
-/// The output kept under `key`: its first line is the key, and an empty rest is a script that
-/// kept its input. One that no longer reads is not kept.
-#[cfg(feature = "script")]
-fn cached(home: &HomeDir, slot: &str, key: &str) -> Option<Option<ParsedDocument>> {
-    let bytes = home
-        .read_bounded(home.join(slot), PROFILE_FILE_LIMIT)
-        .ok()?;
-    let text = String::from_utf8(bytes).ok()?;
-    let (line, body) = text.split_once('\n')?;
-    if line != key {
-        return None;
-    }
-    if body.is_empty() {
-        return Some(None);
-    }
-    concord_config::compose::script_output(body).ok().map(Some)
-}
-
-#[cfg(feature = "script")]
-fn store(home: &HomeDir, slot: &str, key: &str, output: Option<&str>) {
-    let mut text = String::with_capacity(key.len() + 1 + output.map_or(0, str::len));
-    text.push_str(key);
-    text.push('\n');
-    text.push_str(output.unwrap_or_default());
-    let written = home
-        .create_dir_all(home.join(CACHE_DIR))
-        .and_then(|()| home.write_private(home.join(slot), text.as_bytes()));
-    if let Err(err) = written {
-        tracing::warn!("the script's output was not kept for the next apply: {err}");
-    }
-}
-
-/// Points every provider read from a file or a URL at a file of its own under `dir`, named for
-/// the provider and its URL, so a source cannot make the core write where it chooses.
-fn confine_providers(root: &mut Map, dir: &str) {
-    for (section, kind) in [("proxy-providers", "proxies"), ("rule-providers", "rules")] {
-        let Some(Value::Object(providers)) = root.get_mut(section) else {
-            continue;
-        };
-        for (name, provider) in providers.iter_mut() {
-            let Value::Object(provider) = provider else {
-                continue;
-            };
-            if provider.get("type").and_then(Value::as_str) == Some("inline") {
-                continue;
-            }
-            let key = match provider.get("url").and_then(Value::as_str) {
-                Some(url) if !url.is_empty() => format!("{name}@{url}"),
-                _ => format!("{section}/{name}"),
-            };
-            let file = hex(&Md5::digest(key.as_bytes()));
-            provider.insert("path".into(), Value::String(format!("{dir}/{kind}/{file}")));
-        }
-    }
 }
 
 #[cfg(test)]

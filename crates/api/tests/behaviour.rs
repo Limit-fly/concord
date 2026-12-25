@@ -41,6 +41,7 @@ struct Rig {
 fn whole(home: &std::path::Path) -> ConfigApplyParams {
     ConfigApplyParams {
         source: ApplySource::Whole {
+            sha256: None,
             path: home.join("config.yaml").to_str().unwrap().into(),
             setup: Default::default(),
         },
@@ -90,7 +91,11 @@ impl Rig {
     /// `config.yaml` applied whole with `setup`.
     async fn apply_with(&self, setup: ApplySetup) -> Result<ConfigApplyResult, ApiError> {
         let path = self.home.join("config.yaml").to_str().unwrap().to_string();
-        let source = ApplySource::Whole { path, setup };
+        let source = ApplySource::Whole {
+            path,
+            sha256: None,
+            setup,
+        };
         self.control
             .config_apply(ConfigApplyParams { source })
             .await
@@ -1310,6 +1315,7 @@ async fn an_apply_hands_the_host_settings_to_a_core_nobody_patched() {
         .control
         .config_apply(ConfigApplyParams {
             source: ApplySource::Whole {
+                sha256: None,
                 path: profile.to_str().unwrap().to_string(),
                 setup,
             },

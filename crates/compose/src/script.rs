@@ -4,7 +4,10 @@
 use std::cell::Cell;
 use std::time::{Duration, Instant};
 
+use concord_common::console::console_line;
 use rquickjs::{CatchResultExt, CaughtError, Context, Function, Promise, Runtime, Value};
+
+use crate::{Console, Level};
 
 const ENTRY: &str = "main";
 
@@ -78,20 +81,20 @@ impl Budget {
 /// `undefined` or `null`, which keeps the config as given, whatever it did to its argument.
 /// `heap` is the most the host lets it take.
 pub fn run_profile_script(
-    name: &str,
     script: &[u8],
     config: &str,
     heap: Option<usize>,
+    console: Console,
 ) -> Result<Option<String>, ProfileScriptError> {
     let budget = Budget::for_input(config.len()).within(heap);
-    run(name, script, config, budget)
+    run(script, config, budget, console)
 }
 
 fn run(
-    name: &str,
     script: &[u8],
     config: &str,
     budget: Budget,
+    console: Console,
 ) -> Result<Option<String>, ProfileScriptError> {
     let fail = |err: rquickjs::Error| match err {
         // A heap too small for the engine's own objects.
@@ -105,7 +108,9 @@ fn run(
     let context = Context::full(&runtime).map_err(fail)?;
     context.with(|ctx| {
         let explain = |error: CaughtError<'_>| describe(error, budget.memory);
-        install_console(&ctx, name).catch(&ctx).map_err(explain)?;
+        install_console(&ctx, console)
+            .catch(&ctx)
+            .map_err(explain)?;
         ctx.eval::<Value<'_>, _>(script)
             .catch(&ctx)
             .map_err(explain)?;
@@ -175,20 +180,19 @@ fn settle<'js>(promise: &Promise<'js>) -> rquickjs::Result<Value<'js>> {
     }
 }
 
-fn install_console(ctx: &rquickjs::Ctx<'_>, name: &str) -> rquickjs::Result<()> {
-    let name = name.to_string();
+fn install_console(ctx: &rquickjs::Ctx<'_>, console: Console) -> rquickjs::Result<()> {
     let lines = Cell::new(0usize);
     let log = move |level: String, text: rquickjs::CString<'_>| {
         if lines.replace(lines.get() + 1) >= MAX_CONSOLE_LINES {
             return;
         }
-        let line = super::run::console_line(text.as_bytes());
-        match level.as_str() {
-            "debug" => tracing::debug!("[profile script] {name}: {line}"),
-            "warn" => tracing::warn!("[profile script] {name}: {line}"),
-            "error" => tracing::error!("[profile script] {name}: {line}"),
-            _ => tracing::info!("[profile script] {name}: {line}"),
-        }
+        let level = match level.as_str() {
+            "debug" => Level::Debug,
+            "warn" => Level::Warn,
+            "error" => Level::Error,
+            _ => Level::Info,
+        };
+        console(level, &console_line(text.as_bytes()));
     };
     ctx.globals()
         .set("__log", Function::new(ctx.clone(), log)?)?;
@@ -235,5 +239,5 @@ fn describe(error: CaughtError<'_>, memory: usize) -> ProfileScriptError {
 }
 
 #[cfg(test)]
-#[path = "profile_tests.rs"]
+#[path = "script_tests.rs"]
 mod tests;

@@ -116,9 +116,11 @@ pub enum ProfileSource {
     Text(Vec<u8>),
     File(ProfileFile),
     /// A file that is a host's whole profile, inside the home for a core running elevated. One
-    /// that does not load leaves the built-in default.
+    /// that does not load leaves the built-in default; one without the digest `sha256` changes
+    /// nothing.
     Whole {
         path: String,
+        sha256: Option<String>,
     },
     Recipe(crate::compose::Recipe),
     Compose(crate::compose::RecipeUpdate),

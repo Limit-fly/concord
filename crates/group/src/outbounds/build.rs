@@ -8,8 +8,8 @@ use arc_swap::ArcSwap;
 use async_trait::async_trait;
 use concord_common::{Address, BoxStream, CoreError, DialCx, NodeDialer, PacketSession};
 use concord_config::ConfigError;
-use concord_config::filter::{Matcher, compile_pattern};
 use concord_config::group::{GroupDef, GroupKind, LbStrategy};
+use concord_config::members::Selection;
 use concord_config::profile::Profile;
 
 use super::{Entry, Outbounds, PickCache};
@@ -48,15 +48,6 @@ impl NodeDialer for WeakNodes {
             None => Err(CoreError::UnknownNode(name.to_string()).into()),
         }
     }
-}
-
-fn compile_parts(text: &str, sep: char) -> Result<Vec<Matcher>, ConfigError> {
-    if text.is_empty() {
-        return Ok(Vec::new());
-    }
-    text.split(sep)
-        .map(|part| compile_pattern(part, false))
-        .collect()
 }
 
 fn policy_of(def: &GroupDef) -> Policy {
@@ -242,16 +233,7 @@ impl Builder<'_> {
             quarantined: self.quarantined.clone(),
             own,
             uses,
-            use_position: def.use_position.clone(),
-            filter: compile_parts(&def.filter, '`')
-                .map_err(|err| err.prefixed(&format!("{}: filter: ", def.name)))?,
-            exclude_filter: compile_parts(&def.exclude_filter, '`')
-                .map_err(|err| err.prefixed(&format!("{}: exclude-filter: ", def.name)))?,
-            exclude_type: if def.exclude_type.is_empty() {
-                Vec::new()
-            } else {
-                def.exclude_type.split('|').map(str::to_string).collect()
-            },
+            selection: Selection::of(def)?,
             own_check,
             test_timeout: if def.timeout > 0 {
                 Duration::from_millis(u64::from(def.timeout))

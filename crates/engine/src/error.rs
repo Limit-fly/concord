@@ -61,6 +61,10 @@ pub enum Failure {
     NoSavedApply {
         damaged: Option<String>,
     },
+    /// The file an apply names no longer holds what the host wrote there.
+    ProfileChanged {
+        path: String,
+    },
     Config(ConfigError),
     Compose(crate::compose::ComposeError),
     HostEffectsOff,
@@ -96,6 +100,9 @@ impl std::fmt::Display for Failure {
             Failure::NoSavedApply {
                 damaged: Some(reason),
             } => write!(f, "the saved apply cannot be read: {reason}"),
+            Failure::ProfileChanged { path } => {
+                write!(f, "{path} does not have the SHA-256 the apply gives")
+            }
             Failure::Config(err) => write!(f, "{err}"),
             Failure::Compose(err) => write!(f, "{err}"),
             Failure::HostEffectsOff => {
@@ -131,6 +138,7 @@ impl std::error::Error for Failure {
             | Failure::EngineBusy(_)
             | Failure::TeardownOwed
             | Failure::NoSavedApply { .. }
+            | Failure::ProfileChanged { .. }
             | Failure::HostEffectsOff
             | Failure::NoRecipe
             | Failure::NoRules

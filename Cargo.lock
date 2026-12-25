@@ -1003,6 +1003,7 @@ dependencies = [
  "futures-util",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "tempfile",
  "time",
  "tokio",
@@ -1028,6 +1029,20 @@ dependencies = [
  "tokio",
  "tokio-util",
  "uuid",
+]
+
+[[package]]
+name = "concord-compose"
+version = "0.1.1"
+dependencies = [
+ "concord-common",
+ "concord-config",
+ "hex",
+ "md-5",
+ "rquickjs",
+ "serde_json",
+ "sha2 0.11.1",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1198,6 +1213,7 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "concord-common",
+ "concord-compose",
  "concord-config",
  "concord-dns",
  "concord-download",

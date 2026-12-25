@@ -2059,6 +2059,12 @@
                 "path": {
                   "type": "string"
                 },
+                "sha256": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "selection": {
                   "type": "object",
                   "additionalProperties": {
@@ -2107,7 +2113,7 @@
             "whole"
           ],
           "additionalProperties": false,
-          "description": "A file that is the whole profile, inside the home directory for a core running elevated.\nOne that does not load leaves the built-in default, reported as rejected."
+          "description": "A file that is the whole profile, inside the home directory for a core running elevated.\nOne that does not load leaves the built-in default, reported as rejected. With `sha256`,\nthe lowercase hex of the file's digest, a file that no longer has it answers `conflict`\n`profile_changed` and changes nothing."
         },
         {
           "type": "object",

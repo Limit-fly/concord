@@ -5,9 +5,11 @@
     reason = "tests"
 )]
 
+use md5::{Digest, Md5};
 use serde_json::json;
 
 use super::*;
+use crate::accepted::hex;
 
 fn home() -> (tempfile::TempDir, Arc<HomeDir>) {
     let dir = tempfile::tempdir().unwrap();
@@ -28,6 +30,12 @@ fn made(
         compose(reads, &recipe, None)
     })
     .map(|made| (made.document, made.report))
+}
+
+#[cfg(feature = "script")]
+fn kept_output(home: &HomeDir) -> std::path::PathBuf {
+    let mut kept = std::fs::read_dir(home.join("cache/compose")).unwrap();
+    kept.next().unwrap().unwrap().path()
 }
 
 const SOURCE: &str = "proxies:\n  - {name: a, type: ss, server: s, port: 1, cipher: none, password: p}\n\
@@ -115,7 +123,7 @@ fn a_script_runs_once_per_source_and_script_and_what_it_adds_is_restricted() {
     assert_eq!(document.root["listeners"], json!([]));
     assert_eq!(document.rules.as_ref().unwrap(), &["MATCH,a"]);
     assert_eq!(report.inbounds, 1);
-    let slot = home.join(cache_slot(&home.join("source.yaml").to_string_lossy()));
+    let slot = kept_output(&home);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -158,7 +166,7 @@ fn a_kept_output_that_no_longer_reads_is_made_again() {
     .unwrap();
     let wanted = recipe(json!({"source": {"path": "source.yaml"}, "script": "s.js"}));
     made(&home, &wanted).unwrap();
-    let slot = home.join(cache_slot(&home.join("source.yaml").to_string_lossy()));
+    let slot = kept_output(&home);
     let kept = std::fs::read_to_string(&slot).unwrap();
     let (key, _) = kept.split_once('\n').unwrap();
     std::fs::write(&slot, format!("{key}\n{{\"mode\": ")).unwrap();

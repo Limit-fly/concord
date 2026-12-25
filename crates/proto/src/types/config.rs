@@ -373,9 +373,13 @@ dto! {
 #[serde(rename_all = "camelCase")]
 pub enum ApplySource {
     /// A file that is the whole profile, inside the home directory for a core running elevated.
-    /// One that does not load leaves the built-in default, reported as rejected.
+    /// One that does not load leaves the built-in default, reported as rejected. With `sha256`,
+    /// the lowercase hex of the file's digest, a file that no longer has it answers `conflict`
+    /// `profile_changed` and changes nothing.
     Whole {
         path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sha256: Option<String>,
         #[serde(flatten)]
         setup: ApplySetup,
     },

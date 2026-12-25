@@ -46,6 +46,7 @@ fn unsavable(home: &Path) -> ConfigApplyParams {
     std::fs::create_dir(home.join("accepted.json")).unwrap();
     ConfigApplyParams {
         source: ApplySource::Whole {
+            sha256: None,
             path: profile.to_str().unwrap().to_string(),
             setup: ApplySetup::default(),
         },
@@ -61,6 +62,7 @@ fn whole(home: &Path) -> ConfigApplyParams {
 fn whole_with(home: &Path, setup: ApplySetup) -> ConfigApplyParams {
     ConfigApplyParams {
         source: ApplySource::Whole {
+            sha256: None,
             path: home.join("config.yaml").to_str().unwrap().to_string(),
             setup,
         },

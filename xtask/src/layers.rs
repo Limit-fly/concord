@@ -31,6 +31,11 @@ const LAYERS: &[(&str, Opt, &[&str])] = &[
     ("concord-common", Opt::Speed, &[]),
     ("concord-config", Opt::Size, &["concord-common"]),
     (
+        "concord-compose",
+        Opt::Inherit,
+        &["concord-common", "concord-config"],
+    ),
+    (
         "concord-rules",
         Opt::Size,
         &["concord-common", "concord-config"],
@@ -144,6 +149,7 @@ const LAYERS: &[(&str, Opt, &[&str])] = &[
         Opt::Inherit,
         &[
             "concord-common",
+            "concord-compose",
             "concord-config",
             "concord-download",
             "concord-rules",
@@ -238,9 +244,11 @@ const BINS: &[&str] = &[
 /// Third-party packages a crate must not reach through its normal dependencies,
 /// resolved for that crate alone so features other crates turn on do not hide it.
 const FORBIDDEN: &[(&str, &[&str])] = &[
-    // The parser and the rule compiler stay synchronous: `concord-common`'s `io`
-    // feature is what keeps tokio out, and a workspace build unifies it away.
+    // The parser, what makes a profile and the rule compiler stay synchronous:
+    // `concord-common`'s `io` feature is what keeps tokio out, and a workspace build unifies it
+    // away.
     ("concord-config", &["tokio"]),
+    ("concord-compose", &["tokio"]),
     ("concord-rules", &["tokio"]),
 ];
 

@@ -46,6 +46,7 @@ fn whole(home: &std::path::Path) -> ConfigApplyParams {
 fn whole_with(home: &std::path::Path, setup: ApplySetup) -> ConfigApplyParams {
     ConfigApplyParams {
         source: ApplySource::Whole {
+            sha256: None,
             path: home.join("config.yaml").to_str().unwrap().to_string(),
             setup,
         },
@@ -2433,7 +2434,11 @@ async fn a_core_on_its_own_opens_no_controller_on_its_first_apply() {
         let path = dir.path().join("config.yaml").to_str().unwrap().to_string();
         let setup = ApplySetup::default();
         let source = match kind {
-            "whole" => ApplySource::Whole { path, setup },
+            "whole" => ApplySource::Whole {
+                path,
+                sha256: None,
+                setup,
+            },
             _ => ApplySource::Compose {
                 compose: json!({"source": {"path": path}}),
                 setup,

@@ -16,6 +16,7 @@ pub mod hosts;
 pub mod keys;
 pub mod lenient;
 pub mod listener;
+pub mod members;
 pub mod mesh;
 pub mod mitm;
 pub mod net;

@@ -81,7 +81,7 @@ fn not_loaded(error: ConfigError) -> ApplyError {
 }
 
 pub(crate) fn profile_digest(text: &[u8]) -> String {
-    crate::compose::hex(&sha2::Sha256::digest(text))
+    crate::accepted::hex(&sha2::Sha256::digest(text))
 }
 
 /// The profile a host's apply saves: as the core parsed it, with no key a host owns.
@@ -120,8 +120,13 @@ pub(crate) async fn read_profile(
             }
             Source::Whole(Err(err), _) => (Err(ApplyError::from(err)), false),
             Source::Whole(Ok(Document::Profile(document)), text) => {
+                let saves = if host {
+                    Saves::Parsed
+                } else {
+                    Saves::Given(text)
+                };
                 let raw = RawConfig::from_document(document).map_err(ApplyError::from);
-                (raw.map(|raw| (raw, Saves::Given(text))), false)
+                (raw.map(|raw| (raw, saves)), false)
             }
             Source::Whole(Ok(Document::Composed(made, _)), _) | Source::Composed(made) => {
                 let saves = if host { Saves::Parsed } else { Saves::Nothing };

@@ -10,9 +10,8 @@ use std::time::Duration;
 use arc_swap::ArcSwap;
 use concord_common::sync::lock;
 use concord_common::{CoreError, FlowMeta, OutboundKind, is_refused};
-use concord_config::filter::Matcher;
+use concord_config::members::Selection;
 use concord_platform::is_local_exhaustion;
-use indexmap::IndexMap;
 use tokio::time::Instant;
 
 use crate::TestUrl;
@@ -95,10 +94,7 @@ pub(crate) struct GroupParts {
     pub quarantined: Arc<HashSet<String>>,
     pub own: Vec<Item>,
     pub uses: Vec<Arc<ProxyProvider>>,
-    pub use_position: IndexMap<String, i32>,
-    pub filter: Vec<Matcher>,
-    pub exclude_filter: Vec<Matcher>,
-    pub exclude_type: Vec<String>,
+    pub selection: Selection,
     pub own_check: Option<Arc<Check>>,
     pub test_timeout: Duration,
     pub max_failed: u32,
@@ -351,64 +347,13 @@ impl Group {
             .map(|snapshot| snapshot.version())
             .collect();
 
-        let mut sections: Vec<(Option<Arc<str>>, Vec<Item>)> = Vec::new();
-        let has_own = !parts.own.is_empty();
-        if has_own {
-            sections.push((None, parts.own.clone()));
-        }
-        for (provider, snapshot) in parts.uses.iter().zip(&snapshots) {
-            let items = if parts.filter.is_empty() {
-                snapshot.items().to_vec()
-            } else {
-                let mut seen = HashSet::new();
-                let mut kept = Vec::new();
-                for filter in &parts.filter {
-                    for item in snapshot.items() {
-                        if filter.is_match(item.name()) && seen.insert(item.name().clone()) {
-                            kept.push(item.clone());
-                        }
-                    }
-                }
-                kept
-            };
-            sections.push((Some(provider.name().clone()), items));
-        }
-        let providers_total = sections.len();
-        let mut items = self.join(sections, has_own);
-
-        if providers_total > 1 && parts.filter.len() > 1 {
-            let mut seen = HashSet::new();
-            let mut ordered = Vec::with_capacity(items.len());
-            for filter in &parts.filter {
-                for item in &items {
-                    if filter.is_match(item.name()) && seen.insert(item.name().clone()) {
-                        ordered.push(item.clone());
-                    }
-                }
-            }
-            for item in &items {
-                if seen.insert(item.name().clone()) {
-                    ordered.push(item.clone());
-                }
-            }
-            items = ordered;
-        }
-        if !parts.exclude_filter.is_empty() {
-            items.retain(|item| {
-                !parts
-                    .exclude_filter
-                    .iter()
-                    .any(|filter| filter.is_match(item.name()))
-            });
-        }
-        if !parts.exclude_type.is_empty() {
-            items.retain(|item| {
-                !parts
-                    .exclude_type
-                    .iter()
-                    .any(|excluded| item.type_name().eq_ignore_ascii_case(excluded))
-            });
-        }
+        let provided: Vec<(&str, &[Item])> = parts
+            .uses
+            .iter()
+            .zip(&snapshots)
+            .map(|(provider, snapshot)| (provider.name().as_ref(), snapshot.items()))
+            .collect();
+        let items = parts.selection.members(&parts.own, &provided);
 
         let mut nodes = Vec::with_capacity(items.len());
         let mut ghosts = Vec::new();
@@ -455,35 +400,6 @@ impl Group {
             }
             _ => nodes.into(),
         }
-    }
-
-    fn join(&self, sections: Vec<(Option<Arc<str>>, Vec<Item>)>, has_own: bool) -> Vec<Item> {
-        let positions = &self.parts.use_position;
-        if positions.is_empty() || !has_own {
-            return sections.into_iter().flat_map(|(_, items)| items).collect();
-        }
-        let mut sections = sections.into_iter();
-        let named = sections.next().map(|(_, items)| items).unwrap_or_default();
-        let mut before: Vec<Vec<Item>> = vec![Vec::new(); named.len() + 1];
-        for (provider, items) in sections {
-            let position = provider
-                .as_deref()
-                .and_then(|name| positions.get(name))
-                .map_or(named.len(), |position| {
-                    usize::try_from(*position).unwrap_or(0).min(named.len())
-                });
-            if let Some(slot) = before.get_mut(position) {
-                slot.extend(items);
-            }
-        }
-        let mut out = Vec::new();
-        for (index, section) in before.into_iter().enumerate() {
-            out.extend(section);
-            if let Some(item) = named.get(index) {
-                out.push(item.clone());
-            }
-        }
-        out
     }
 
     /// The members the host lists: the members, or the empty fallback standing in

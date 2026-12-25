@@ -73,6 +73,7 @@ async fn a_profile_a_host_applies_whole() {
     let engine = engine(home.path()).await;
     let path = oversized(&home.path().join("whole.yaml"));
     let source = ProfileSource::Whole {
+        sha256: None,
         path: path.to_str().unwrap().to_string(),
     };
     let err = setup_error(&engine, source).await;

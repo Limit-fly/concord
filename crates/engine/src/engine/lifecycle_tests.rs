@@ -730,6 +730,7 @@ rules:
     let err = engine
         .setup(SetupRequest {
             source: crate::ProfileSource::Whole {
+                sha256: None,
                 path: bad_path.to_str().unwrap().to_string(),
             },
             selected: Default::default(),
