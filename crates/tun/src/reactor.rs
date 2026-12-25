@@ -106,7 +106,10 @@ impl Reactor {
         })
     }
 
-    fn native(source: &Source, read_only: bool) -> io::Result<SocketObserver> {
+    fn native(source: &Source, socket: bool, read_only: bool) -> io::Result<SocketObserver> {
+        if !socket {
+            return SocketObserver::register_tun(Arc::clone(source));
+        }
         let interest = if read_only {
             tokio::io::Interest::READABLE
         } else {
@@ -163,7 +166,7 @@ impl Reactor {
                 .registry
                 .register(&mut SourceFd(&fd), Token(token), interest(read_only))?;
         } else {
-            ready.set_native(Some(Self::native(&source, read_only)?));
+            ready.set_native(Some(Self::native(&source, socket, read_only)?));
         }
         let local = state.local;
         state.sockets += usize::from(socket);
@@ -222,7 +225,7 @@ impl Reactor {
             } else {
                 // Register the new observer before removing the old one, so an edge between
                 // the two cannot be lost. The driver re-polls to install its native waiters.
-                let native = Self::native(&entry.source, entry.read_only)?;
+                let native = Self::native(&entry.source, entry.socket, entry.read_only)?;
                 self.inner.registry.deregister(&mut SourceFd(&fd))?;
                 entry.local = false;
                 ready.set_native(Some(native));
@@ -418,6 +421,25 @@ mod tests {
             tokio::runtime::Handle::current().runtime_flavor(),
             tokio::runtime::RuntimeFlavor::MultiThread
         );
+    }
+
+    #[tokio::test]
+    async fn an_idle_device_that_reports_only_an_error_is_read_once() {
+        let reactor = Reactor::new().unwrap();
+        // The write end of a pipe without a reader reports an error and nothing to read.
+        let (far, near) = std::io::pipe().unwrap();
+        let ready = Arc::new(SocketReady::default());
+        let _lease = reactor
+            .register(Arc::new(near), Arc::clone(&ready))
+            .unwrap();
+        let heard = |within| tokio::time::timeout(within, poll_fn(|cx| ready.poll_read_ready(cx)));
+        assert!(heard(Duration::from_millis(50)).await.is_err());
+        drop(far);
+        heard(Duration::from_secs(2)).await.unwrap().unwrap();
+        assert_eq!(ready.try_read(|| Ok(7)).unwrap(), 7);
+        let nothing = ready.try_read(|| Err::<(), _>(io::ErrorKind::WouldBlock.into()));
+        assert_eq!(nothing.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(heard(Duration::from_millis(50)).await.is_err());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
