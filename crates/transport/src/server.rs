@@ -7,7 +7,7 @@ use std::io::{self, IoSlice};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, ready};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use aws_lc_rs::digest;
 use base64::Engine;
@@ -16,7 +16,7 @@ use bytes::{Buf, Bytes};
 use concord_common::serve::HANDSHAKE_TIMEOUT;
 use concord_common::{BoxStream, PeekedStream, Tasks};
 use h2::server::SendResponse;
-use http::HeaderValue;
+use http::{HeaderMap, HeaderValue};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::sync::watch;
 use tokio::time::{Instant, Sleep, timeout, timeout_at};
@@ -25,6 +25,7 @@ use tokio_util::sync::CancellationToken;
 use crate::gun::{gun_framed, service_path};
 use crate::h2io::{H2Body, Incoming};
 use crate::http1::{HeadReader, RequestPath, SimpleResponse, invalid, percent_decode};
+use crate::simple_obfs_server::rfc1123_utc;
 use crate::ws::WsStream;
 use crate::xhttp::XhttpServer;
 use crate::xhttp::server::h1::{HeadRead, serve_h1};
@@ -55,6 +56,7 @@ const STREAM_WINDOW: u32 = 1 << 20;
 /// metacubex/http `v0.1.8`'s `DefaultMaxHeaderBytes` and the 4096 bytes past it its
 /// `http.Server` reads before refusing a request head (`server.go:896`, `:905-906`).
 pub(crate) const MAX_REQUEST_HEAD: usize = (1 << 20) + 4096;
+pub(crate) const PREFACE: Duration = Duration::from_secs(10);
 /// Go's `goAwayTimeout` (`server.go:1345`): how long a connection told to go away lingers.
 pub(crate) const GOAWAY_GRACE: Duration = Duration::from_secs(1);
 
@@ -338,6 +340,15 @@ fn decode_early_data(value: &[u8]) -> Option<Vec<u8>> {
     URL_SAFE_NO_PAD.decode(url_safe).ok()
 }
 
+/// As net/http and quic-go (`http3/response_writer.go:100-105`) date a response that has none.
+pub fn stamp_date(headers: &mut HeaderMap) {
+    if !headers.contains_key(http::header::DATE)
+        && let Ok(now) = HeaderValue::try_from(rfc1123_utc(SystemTime::now()))
+    {
+        headers.insert(http::header::DATE, now);
+    }
+}
+
 pub(crate) fn server_builder() -> h2::server::Builder {
     let mut builder = h2::server::Builder::new();
     builder
@@ -348,11 +359,10 @@ pub(crate) fn server_builder() -> h2::server::Builder {
     builder
 }
 
-/// Resolves once no stream has been open for [`IDLE`].
-async fn idle(open: &mut watch::Receiver<usize>) {
+pub(crate) async fn idle(open: &mut watch::Receiver<usize>, limit: Duration) {
     loop {
         if *open.borrow_and_update() == 0 {
-            if timeout(IDLE, open.changed()).await.is_err() {
+            if timeout(limit, open.changed()).await.is_err() {
                 return;
             }
         } else {
@@ -553,7 +563,7 @@ impl AsyncWrite for WriteTimeoutStream {
 
 pub(crate) type OpenStreams = Arc<watch::Sender<usize>>;
 
-/// One open stream of an HTTP/2 connection, given back when dropped.
+/// One open stream of a connection, given back when dropped.
 pub(crate) struct Counted(OpenStreams);
 
 impl Drop for Counted {
@@ -568,11 +578,12 @@ pub(crate) fn count_stream(count: &OpenStreams) -> Counted {
 }
 
 /// Accepts the streams of an HTTP/2 server connection until it fails, a write stalls, or no
-/// stream has been open for [`IDLE`].
+/// stream has been open for `idle_limit`.
 pub(crate) async fn serve_h2_streams(
     builder: h2::server::Builder,
     stream: BoxStream,
     deadline: H2Deadline,
+    idle_limit: Duration,
     mut on_request: impl FnMut(http::Request<h2::RecvStream>, SendResponse<Bytes>, &OpenStreams),
 ) {
     // Gun and XHTTP already read the magic to distinguish HTTP/2 from HTTP/1.
@@ -589,7 +600,7 @@ pub(crate) async fn serve_h2_streams(
     loop {
         let accepted = tokio::select! {
             accepted = connection.accept() => accepted,
-            () = idle(&mut open) => break,
+            () = idle(&mut open, idle_limit) => break,
         };
         let Some(Ok((request, respond))) = accepted else {
             return;
@@ -658,6 +669,7 @@ async fn serve_h2(
         server_builder(),
         stream,
         H2Deadline::Settings(handshake_deadline),
+        IDLE,
         on_request,
     )
     .await;

@@ -17,8 +17,6 @@ use crate::h2io::{
 use crate::server;
 
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
-/// x/net/http2's server `prefaceTimeout`, which sing-mux's h2mux server runs on.
-const PREFACE: Duration = Duration::from_secs(10);
 // sing-mux sets the h2mux transport's `MaxReadFrameSize` to sing's buffer size; the
 // connection window is the Go HTTP/2 client's default.
 const MAX_FRAME_SIZE: u32 = super::SING_BUFFER;
@@ -44,15 +42,21 @@ pub(super) fn client_builder_within(
 pub(super) async fn serve(io: BoxStream, on_stream: &(dyn Fn(BoxStream) + Send + Sync)) {
     let mut builder = server::server_builder();
     builder.max_frame_size(MAX_FRAME_SIZE);
-    let deadline = server::H2Deadline::Preface(Instant::now() + PREFACE);
-    server::serve_h2_streams(builder, io, deadline, |request, mut respond, count| {
-        let Ok(send) = respond.send_response(http::Response::new(()), false) else {
-            return;
-        };
-        let body = H2Body::new(send, Incoming::Body(request.into_body()))
-            .holding(server::count_stream(count));
-        on_stream(Box::new(body));
-    })
+    let deadline = server::H2Deadline::Preface(Instant::now() + server::PREFACE);
+    server::serve_h2_streams(
+        builder,
+        io,
+        deadline,
+        server::IDLE,
+        |request, mut respond, count| {
+            let Ok(send) = respond.send_response(http::Response::new(()), false) else {
+                return;
+            };
+            let body = H2Body::new(send, Incoming::Body(request.into_body()))
+                .holding(server::count_stream(count));
+            on_stream(Box::new(body));
+        },
+    )
     .await;
 }
 

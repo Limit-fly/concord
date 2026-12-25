@@ -20,6 +20,7 @@ use concord_common::serve::{InboundCx, Peer, ServeFuture};
 use concord_common::{Address, InboundKind, PacketBuf};
 use concord_config::listener::{Hysteria2Obfs, Hysteria2Server};
 use concord_quic::{BbrProfile, Brutal, ObfsSpec, QuicStream, Sessions, SwitchFactory, bbr_window};
+use concord_transport::server::stamp_date;
 use quinn::congestion::ControllerFactory;
 use quinn::crypto::rustls::QuicServerConfig;
 use quinn::{AsyncUdpSocket, Incoming, VarInt};
@@ -340,7 +341,7 @@ impl Conn {
         response
             .headers_mut()
             .insert(http::header::CONTENT_LENGTH, http::HeaderValue::from(0));
-        masquerade::stamp_date(response.headers_mut());
+        stamp_date(response.headers_mut());
         if stream.send_response(response).await.is_err() {
             return;
         }
