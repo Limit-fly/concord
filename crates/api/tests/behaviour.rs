@@ -410,24 +410,19 @@ async fn a_new_apply_cancels_the_old_check_and_starts_the_new_plan() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_apply_of_a_recipe_leaves_a_config_that_loads_alone() {
+async fn an_apply_leaves_a_config_that_loads_alone() {
     let rig = Rig::new().await;
     std::fs::write(
         rig.home.join("profile.yaml"),
-        "&base proxies:\n  - {name: a, type: socks5, server: 127.0.0.1, port: 1}\nrules:\n  - MATCH,DIRECT\n",
+        "mode: global\n&base proxies:\n  - {name: a, type: socks5, server: 127.0.0.1, port: 1}\nrules:\n  - DOMAIN,first.test,DIRECT\n  - MATCH,DIRECT\n",
     )
     .unwrap();
 
     rig.control
         .config_apply(ConfigApplyParams {
-            source: ApplySource::Compose {
-                compose: json!({
-                    "source": {"path": rig.profile("profile.yaml").path},
-                    "patch": [
-                        {"op": "replace", "path": "/mode", "value": "global"},
-                        {"op": "prepend", "path": "/rules", "value": ["DOMAIN,first.test,DIRECT"]},
-                    ],
-                }),
+            source: ApplySource::Whole {
+                sha256: None,
+                path: rig.profile("profile.yaml").path,
                 setup: ApplySetup::default(),
             },
         })
@@ -487,20 +482,14 @@ async fn a_profile_with_a_wrongly_typed_key_is_rejected_when_it_is_read() {
             ),
         )
         .unwrap();
-        rig.control.profile_preview(ProfilePreviewParams {
-            compose: json!({"source": {"path": rig.profile("update.yaml").path}}),
-            sections: Vec::new(),
-            document: true,
+        rig.control.config_validate(ConfigValidateParams {
+            profile: rig.profile("update.yaml"),
         })
     };
 
-    read("true").await.unwrap();
-    let error = read("[]").await.unwrap_err();
-    assert!(
-        matches!(error.data, ErrorData::Rejected { .. }),
-        "{error:?}"
-    );
-    assert!(error.message.contains("dns.prefer-h3"), "{error:?}");
+    assert!(read("true").await.unwrap().issues.is_empty());
+    let issues = read("[]").await.unwrap().issues;
+    assert!(issues[0].message.contains("dns.prefer-h3"), "{issues:?}");
     rig.finish().await;
 }
 

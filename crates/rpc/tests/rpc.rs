@@ -157,7 +157,6 @@ impl ControlService for Mock {
         self.note(format!("end {name}"));
         Ok(ConfigApplyResult {
             warnings: vec![],
-            compose: None,
             digest: None,
         })
     }

@@ -120,6 +120,41 @@ async fn a_whole_profile_is_what_the_next_core_replays() {
     next.shutdown().await;
 }
 
+/// The files a core of 0.1.1 left after it made the profile from a recipe.
+#[tokio::test]
+async fn an_apply_0_1_1_saved_from_a_recipe_is_replayed() {
+    let dir = tempfile::tempdir().unwrap();
+    let saved = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/saved_by_0_1_1");
+    std::fs::create_dir(dir.path().join("accepted")).unwrap();
+    for file in files_under(&saved) {
+        let name = file.strip_prefix(&saved).unwrap();
+        std::fs::copy(&file, dir.path().join(name)).unwrap();
+    }
+    let control = core(dir.path()).await;
+    replay(&control).await.unwrap();
+    assert_eq!(general(&control).await["mode"], json!("global"));
+    assert_eq!(now(&control, "Proxy").await.as_deref(), Some("a"));
+    let rules = control.rule_list(Empty {}).await.unwrap().rules;
+    assert_eq!(
+        rules.first().map(|rule| rule.payload.as_str()),
+        Some("a.example")
+    );
+    control.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_file_with_a_recipe_is_refused_with_the_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let control = core(dir.path()).await;
+    let recipe = format!("{PROFILE}compose: {{source: {{path: a.yaml}}}}\n");
+    let refused = apply_whole(&control, dir.path(), &recipe)
+        .await
+        .unwrap_err();
+    assert!(refused.message.contains("`compose`"), "{refused:?}");
+    assert_eq!(general(&control).await["fellBack"], true);
+    control.shutdown().await;
+}
+
 #[tokio::test]
 async fn a_whole_profile_changed_after_its_host_wrote_it_is_not_applied() {
     let dir = tempfile::tempdir().unwrap();

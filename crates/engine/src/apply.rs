@@ -280,9 +280,6 @@ pub(crate) struct Applied {
     pub stop: CancellationToken,
     /// What the listeners' servers keep across reloads; the next config builds from it.
     pub carried: Arc<crate::inbounds::Carried>,
-    pub recipe: Option<Arc<crate::compose::InForce>>,
-    /// What patches set over the profile since it was accepted.
-    pub(crate) patch: crate::accepted::GeneralPatch,
 }
 
 /// A built config, not yet in force.
@@ -368,8 +365,6 @@ pub(crate) enum ApplyError {
     #[error(transparent)]
     Config(#[from] ConfigError),
     #[error(transparent)]
-    Compose(crate::compose::ComposeError),
-    #[error(transparent)]
     Save(io::Error),
     #[error(transparent)]
     Parse(Failure),
@@ -394,19 +389,6 @@ pub(crate) enum ApplyError {
     Outbounds(#[from] GroupError),
     #[error(transparent)]
     OutboundsTask(tokio::task::JoinError),
-}
-
-impl ApplyError {
-    pub(crate) fn rejection(&self) -> crate::error::Rejection {
-        let ApplyError::Compose(err) = self else {
-            return Default::default();
-        };
-        crate::error::Rejection {
-            stage: Some(err.stage),
-            path: err.error.path.clone(),
-            line: err.error.line,
-        }
-    }
 }
 
 async fn compile_program(
@@ -583,8 +565,6 @@ pub(crate) async fn build(
         peer_ports: Default::default(),
         stop: CancellationToken::new(),
         carried,
-        recipe: None,
-        patch: Default::default(),
     };
     Ok(Built {
         runtime,

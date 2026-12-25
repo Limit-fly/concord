@@ -107,13 +107,12 @@ class Release(unittest.TestCase):
             result = self.resolve(GITHUB_REF_NAME="v0.1.1" + build)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.splitlines(), [
-                "CONCORD_VERSION=0.1.1", "ASSET_VERSION=0.1.1" + build.replace("+", "."),
-                "CONCORD_BUILD_ID=abc-0.1.1" + build.replace("+", ".")])
+                "CONCORD_VERSION=0.1.1", "ASSET_VERSION=0.1.1" + build.replace("+", ".")])
 
     def test_dispatch(self):
         os.environ["GITHUB_EVENT_NAME"] = "workflow_dispatch"
         self.assertEqual(self.resolve(INPUT_VERSION="2.3.4").stdout,
-                         "CONCORD_VERSION=2.3.4\nASSET_VERSION=2.3.4\nCONCORD_BUILD_ID=abc-2.3.4\n")
+                         "CONCORD_VERSION=2.3.4\nASSET_VERSION=2.3.4\n")
         for value in ("", "2.3", "v2.3.4", "2.3.4+1", "1.02.3", "2.3.4\nX=bad", "$(false)", "２.3.4"):
             result = self.resolve(INPUT_VERSION=value)
             self.assertNotEqual(result.returncode, 0)

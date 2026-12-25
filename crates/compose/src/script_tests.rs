@@ -220,18 +220,6 @@ fn memory_follows_the_size_of_the_profile() {
 }
 
 #[test]
-fn a_host_holds_the_heap_below_what_the_profile_would_get() {
-    let run = |mib: usize| {
-        let script = format!("function main() {{ new ArrayBuffer({mib} << 20); return {{}} }}");
-        run_profile_script(script.as_bytes(), "{}", Some(16 * MIB), quiet())
-    };
-    assert_eq!(run(8).unwrap().as_deref(), Some("{}"));
-    let error = run(20).unwrap_err();
-    assert!(matches!(error, ProfileScriptError::OutOfMemory(_)));
-    assert_eq!(error.to_string(), "script ran out of memory (limit 16 MiB)");
-}
-
-#[test]
 fn output_follows_the_size_of_the_profile() {
     let script = "function main(c) { return [c.padding, c.padding.slice(10 << 20)] }";
 
@@ -396,7 +384,6 @@ fn says_nothing_came_back_when_main_only_changed_its_argument() {
     let result = run_profile_script(
         b"function main(config) { config.mode = 'global' }",
         r#"{"mode":"rule"}"#,
-        None,
         quiet(),
     );
 

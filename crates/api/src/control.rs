@@ -16,7 +16,6 @@ use crate::stream::Subscription;
 #[cfg(unix)]
 use crate::fds::AdoptedFds;
 
-mod compose;
 mod config;
 mod lifecycle;
 pub(crate) mod mesh;

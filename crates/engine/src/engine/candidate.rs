@@ -17,7 +17,6 @@ pub(super) struct Candidate {
     pub(super) limits: concord_mitm::Limits,
     pub(super) save: Option<apply::ToSave>,
     pub(super) fallback: Option<Fallback>,
-    pub(super) report: Option<crate::compose::ComposeReport>,
     pub(super) digest: Option<String>,
 }
 
@@ -69,11 +68,10 @@ impl Engine {
                 mut profile,
                 limits,
                 save,
-                report,
                 digest,
             }) => {
                 set_over(base.patch, &mut profile);
-                Ok((limits, profile, (save, report, digest)))
+                Ok((limits, profile, (save, digest)))
             }
             Err(err) => Err(err),
         };
@@ -87,7 +85,7 @@ impl Engine {
             Ok((limits, profile, read, external_ui, peers))
         });
         let err = match loaded {
-            Ok((limits, profile, (save, report, digest), external_ui, (peer_ports, ignored))) => {
+            Ok((limits, profile, (save, digest), external_ui, (peer_ports, ignored))) => {
                 match self.build_over(home, base, profile).await {
                     Ok(mut built) => {
                         built.applied.external_ui = external_ui;
@@ -98,7 +96,6 @@ impl Engine {
                             limits,
                             save,
                             fallback: None,
-                            report,
                             digest,
                         });
                     }
@@ -107,15 +104,14 @@ impl Engine {
             }
             Err(err) => err,
         };
-        let at = err.rejection();
         if keep_running {
-            return Err(Failure::config_kept(err).rejected_at(at));
+            return Err(Failure::config_kept(err));
         }
         tracing::error!(
             "config apply failed, falling back to the built-in default - every connection is refused: {err}"
         );
         let reason = err.to_string();
-        let rejected = Some(Failure::config_rejected(err).rejected_at(at));
+        let rejected = Some(Failure::config_rejected(err));
         self.fallback(home, base, reason, rejected).await
     }
 
@@ -157,7 +153,6 @@ impl Engine {
             limits: concord_mitm::Limits::defaults(),
             save: None,
             fallback: Some(Fallback { reason, rejected }),
-            report: None,
             digest: None,
         })
     }

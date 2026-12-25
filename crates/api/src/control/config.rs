@@ -22,7 +22,7 @@ pub enum Reload {
 }
 
 #[derive(Default)]
-pub(super) struct Apply {
+struct Apply {
     keep_listener_settings: bool,
 }
 
@@ -68,10 +68,9 @@ fn core_options(options: Options) -> CoreOptions {
 
 impl Control {
     /// What a reload that names no profile reads again, as mihomo's does.
-    pub fn set_started_from(&self, config: Option<PathBuf>, compose: Option<PathBuf>) {
+    pub fn set_started_from(&self, config: Option<PathBuf>) {
         let file = config.map(|path| (self.read_scope(), path));
-        self.engine
-            .set_started_from(concord_engine::StartedFrom { file, compose });
+        self.engine.set_started_from(file);
     }
 
     /// Startup CLI watchdog defaults (`concord run`): lower precedence than explicit host patches,
@@ -150,10 +149,6 @@ impl Control {
                 sha256,
                 setup,
             } => (ProfileSource::Whole { path, sha256 }, setup),
-            ApplySource::Compose { compose, setup } => {
-                let recipe = super::compose::recipe_of(compose)?;
-                (ProfileSource::Recipe(recipe), setup)
-            }
             ApplySource::Fallback { reason, setup } => (ProfileSource::Fallback { reason }, setup),
             ApplySource::Replay(ReplaySource { platform, legacy }) => {
                 let PlatformInput {
@@ -199,7 +194,7 @@ impl Control {
             .await
     }
 
-    pub(super) async fn config_apply_with(
+    async fn config_apply_with(
         &self,
         ticket: LifeTicket,
         origin: Origin,
@@ -243,7 +238,6 @@ impl Control {
                 .into_iter()
                 .map(convert::warning)
                 .collect(),
-            compose: installed.compose.map(convert::compose_report),
             digest: installed.digest,
         })
     }

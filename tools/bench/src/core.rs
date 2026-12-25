@@ -299,7 +299,7 @@ pub struct Launch<'a> {
     pub log_level: &'a str,
 }
 
-fn apply_params(launch: &Launch<'_>, profile: &Path) -> Value {
+fn overlay(launch: &Launch<'_>) -> Value {
     // The app's settings win over the profile's for these keys, as in the embedding app.
     let mut overlay = json!({
         "mixed-port": launch.mixed,
@@ -317,16 +317,34 @@ fn apply_params(launch: &Launch<'_>, profile: &Path) -> Value {
             overlay[key] = section.clone();
         }
     }
+    overlay
+}
+
+/// The profile, for Concord with the keys of the overlay in place of its own, each on one line.
+fn profile_of(launch: &Launch<'_>) -> String {
+    if !matches!(launch.spec.kind, Kind::Concord) {
+        return launch.profile.clone();
+    }
+    let overlay = overlay(launch);
+    let taken = |line: &&str| {
+        let key = line.split_once(':').map_or("", |(key, _)| key);
+        overlay.get(key).is_none()
+    };
+    let mut text: String = launch.profile.split_inclusive('\n').filter(taken).collect();
+    for (key, value) in overlay.as_object().into_iter().flatten() {
+        text.push_str(&format!("{key}: {value}\n"));
+    }
+    text
+}
+
+fn apply_params(launch: &Launch<'_>, profile: &Path) -> Value {
     let path = profile.to_string_lossy();
     // A baseline built before `source` reads `profile` and `overlay`; each core ignores the
     // fields of the other.
     json!({
-        "source": {"compose": {"compose": {
-            "source": {"path": path},
-            "patch": [{"op": "merge", "path": "", "value": overlay}],
-        }}},
+        "source": {"whole": {"path": path}},
         "profile": {"path": path},
-        "overlay": overlay,
+        "overlay": overlay(launch),
     })
 }
 
@@ -345,7 +363,7 @@ impl Running {
         std::fs::create_dir_all(&launch.home).map_err(|e| e.to_string())?;
         // Concord writes its effective config to `<home>/config.yaml`.
         let profile = launch.home.join("profile.yaml");
-        std::fs::write(&profile, &launch.profile).map_err(|e| e.to_string())?;
+        std::fs::write(&profile, profile_of(&launch)).map_err(|e| e.to_string())?;
         let log = std::fs::File::create(&launch.log).map_err(|e| e.to_string())?;
         let started = Instant::now();
         let mut setup = None;
@@ -578,7 +596,6 @@ pub async fn echo_once(entry: Entry, target: SocketAddr) -> std::io::Result<()> 
 
 #[cfg(test)]
 mod tests {
-    use concord_config::compose::Recipe;
     use concord_proto::types::{ApplySource, ConfigApplyParams};
 
     use super::*;
@@ -659,15 +676,13 @@ mod tests {
         assert!(!launch.profile.contains("mesh"));
         assert!(!launch.profile.contains("proxies"));
         let params = apply_params(&launch, Path::new("profile.yaml"));
-        let ApplySource::Compose { compose, .. } =
-            serde_json::from_value::<ConfigApplyParams>(params.clone())
-                .unwrap()
-                .source
-        else {
-            panic!("the profile is not applied as a recipe");
-        };
-        assert_eq!(compose["patch"][0]["value"], params["overlay"]);
-        Recipe::from_value(compose).unwrap();
+        let applied = serde_json::from_value::<ConfigApplyParams>(params.clone()).unwrap();
+        assert!(matches!(applied.source, ApplySource::Whole { .. }));
+        let text = profile_of(&launch);
+        let written = concord_config::parse_raw_str(&text).unwrap().to_json();
+        assert_eq!(written["log-level"], "warning");
+        assert_eq!(written["mesh"], params["overlay"]["mesh"]);
+        assert_eq!(written["rule"], json!(["MATCH,TAILSCALE"]));
         assert_eq!(params["profile"], json!({"path": "profile.yaml"}));
         assert_eq!(
             params["overlay"]["mesh"],
@@ -683,8 +698,7 @@ mod tests {
             mesh: crate::cases::mesh_section(&direct),
             ..launch
         };
-        let params = apply_params(&without, Path::new("profile.yaml"));
-        assert!(params["overlay"].get("mesh").is_none());
+        assert!(overlay(&without).get("mesh").is_none());
     }
 
     #[test]

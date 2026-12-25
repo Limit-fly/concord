@@ -102,17 +102,11 @@ pub struct EngineConfig {
     pub platform: Arc<dyn Platform>,
 }
 
-#[derive(Clone, Default)]
-pub struct StartedFrom {
-    pub file: Option<(CallerScope, PathBuf)>,
-    pub compose: Option<PathBuf>,
-}
-
 /// Where an apply reads its profile.
 pub enum ProfileSource {
     /// The working profile; one that cannot be read or loaded leaves the built-in default.
     Working,
-    /// A recipe set at run time, else what the core [started from](StartedFrom).
+    /// The file [`Engine::set_started_from`] names, else the working profile.
     Started,
     /// A whole profile that replaces the working one once installed. One that is empty or does
     /// not load changes nothing.
@@ -125,8 +119,6 @@ pub enum ProfileSource {
         path: String,
         sha256: Option<String>,
     },
-    Recipe(crate::compose::Recipe),
-    Compose(crate::compose::RecipeUpdate),
     /// The built-in default, for a profile a host could not make; `reason` says why.
     Fallback {
         reason: String,
@@ -153,12 +145,10 @@ pub struct Legacy {
 pub struct ProfileFile {
     pub(crate) bytes: Vec<u8>,
     home: Arc<HomeDir>,
-    pub(crate) path: PathBuf,
 }
 
 pub struct Installed {
     pub warnings: Vec<crate::views::WarningView>,
-    pub compose: Option<crate::compose::ComposeReport>,
     pub digest: Option<String>,
 }
 
@@ -392,12 +382,14 @@ impl Engine {
             .read_in_home(move |home| {
                 let read = home
                     .confine(&path)
-                    .and_then(|at| Ok((home.read_bounded(&at, ops::PROFILE_FILE_LIMIT)?, at)));
-                read.map_err(|source| (path, source))
+                    .and_then(|at| home.read_bounded(&at, ops::PROFILE_FILE_LIMIT));
+                read.map_err(|source| Failure::Open { path, source })
             })
             .await?;
-        let (bytes, path) = bytes.map_err(|(path, source)| Failure::Open { path, source })?;
-        Ok(ProfileFile { bytes, home, path })
+        Ok(ProfileFile {
+            bytes: bytes?,
+            home,
+        })
     }
 
     /// What `read` returns, and the home that was in force when it was asked.
@@ -419,12 +411,16 @@ impl Engine {
         Ok((home, read))
     }
 
+    /// The file a reload that names none reads again; without one it reads the working profile.
+    pub fn set_started_from(&self, file: Option<(CallerScope, PathBuf)>) {
+        *lock(&self.config.started_from) = file;
+    }
+
     /// The context a profile this engine applies is loaded in.
     pub fn load_context(&self) -> crate::ops::LoadContext {
         crate::ops::LoadContext {
             home: self.home(),
             platform: self.env.host.platform,
-            script_heap: self.env.host.resources.profile_script_heap,
             mitm: self.env.host.resources.mitm,
         }
     }

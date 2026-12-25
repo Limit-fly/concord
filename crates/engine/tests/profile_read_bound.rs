@@ -99,11 +99,7 @@ async fn the_file_a_core_was_started_with() {
     let home = tempfile::tempdir().unwrap();
     let engine = engine(home.path()).await;
     let path = oversized(&home.path().join("started.yaml"));
-    let file = Some((CallerScope::Standalone, path));
-    engine.set_started_from(concord_engine::StartedFrom {
-        file,
-        compose: None,
-    });
+    engine.set_started_from(Some((CallerScope::Standalone, path)));
     let err = setup_error(&engine, ProfileSource::Started).await;
     assert!(err.contains(REFUSED), "{err}");
     engine.shutdown().await;

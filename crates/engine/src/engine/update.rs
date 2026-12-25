@@ -282,15 +282,11 @@ impl Engine {
         next: &mut Applied,
         request: &UpdateRequest,
     ) -> Result<(), Failure> {
-        let withheld = super::setup::withheld(next.recipe.as_deref());
-        if withheld && next.patch.tun_on() {
-            return Err(Failure::HostEffectsOff);
-        }
         let mut accepted = self.config.target.lock().await;
         let saved = accepted.as_ref().map(|target| {
             let mut header = target.header.clone();
             let settings = &mut header.settings;
-            settings.general = next.patch.clone();
+            settings.general.merge(&request.general);
             if let Some(options) = &request.options {
                 settings.options = CoreOptions {
                     mitm_trusted_ca: None,
@@ -303,9 +299,6 @@ impl Engine {
         let listens = saved
             .as_ref()
             .and_then(|header| header.settings.controller.listens());
-        if withheld && listens.is_some() {
-            return Err(Failure::HostEffectsOff);
-        }
         let controller = match saved.as_ref().filter(|_| request.controller.touches()) {
             Some(_) => listens.map_or("", |(address, _)| address),
             None => &next.general.external_controller,
@@ -330,16 +323,11 @@ impl Engine {
         let applied = state.applied.as_ref();
         let mut next = applied.expect("checked before hand-over").clone();
         assign(&mut next.general, &mut next.tun, &request.general);
-        next.patch.merge(&request.general);
-        match self.save_update(&mut next, &request).await {
-            Ok(()) => {}
-            Err(Failure::HostEffectsOff) => return Err(Failure::HostEffectsOff),
-            Err(failure) => {
-                if let Some(on_committed) = on_committed {
-                    on_committed(Outcome::Failed(&failure));
-                }
-                return Err(failure);
+        if let Err(failure) = self.save_update(&mut next, &request).await {
+            if let Some(on_committed) = on_committed {
+                on_committed(Outcome::Failed(&failure));
             }
+            return Err(failure);
         }
         Ok(self
             .install_update(state, origin, next, request, on_committed)

@@ -8,10 +8,10 @@ use concord_platform::StringMapFile;
 use concord_tunnel::Tunnel;
 use tokio::sync::Mutex;
 
+use super::Exclusive;
 use super::events::{Changes, Numbering};
 use super::proxies::SelectFailure;
 use super::selected_file::SelectedFile;
-use super::{Exclusive, StartedFrom};
 use crate::accepted::Target;
 use crate::views::ConfigWarnings;
 
@@ -22,7 +22,7 @@ pub(crate) struct Config {
     /// What the config in force was accepted as, under a host.
     pub(super) target: Arc<Mutex<Option<Target>>>,
     pub(crate) changes: Changes,
-    pub(crate) started_from: StdMutex<StartedFrom>,
+    pub(crate) started_from: StdMutex<Option<(concord_platform::CallerScope, std::path::PathBuf)>>,
     pub(super) selected_file: SelectedFile,
     standalone: AtomicBool,
     warnings: ArcSwap<ConfigWarnings>,

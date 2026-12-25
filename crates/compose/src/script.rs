@@ -5,6 +5,7 @@ use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 use concord_common::console::console_line;
+use concord_config::ConfigError;
 use rquickjs::{CatchResultExt, CaughtError, Context, Function, Promise, Runtime, Value};
 
 use crate::{Console, Level};
@@ -40,29 +41,7 @@ struct Budget {
     time: Duration,
 }
 
-/// Why a profile script made nothing.
-#[derive(Debug, thiserror::Error)]
-pub enum ProfileScriptError {
-    #[error("{0}")]
-    OutOfMemory(String),
-    #[error("{0}")]
-    Failed(String),
-}
-
-impl From<String> for ProfileScriptError {
-    fn from(message: String) -> Self {
-        ProfileScriptError::Failed(message)
-    }
-}
-
 impl Budget {
-    fn within(self, heap: Option<usize>) -> Budget {
-        Budget {
-            memory: heap.map_or(self.memory, |heap| self.memory.min(heap)),
-            ..self
-        }
-    }
-
     fn for_input(bytes: usize) -> Budget {
         let seconds = u64::try_from(bytes / INPUT_BYTES_PER_SECOND).unwrap_or(u64::MAX);
         Budget {
@@ -79,15 +58,12 @@ impl Budget {
 
 /// Runs `main(config)` of `script` over `config`, a JSON object. `None`: `main` returned
 /// `undefined` or `null`, which keeps the config as given, whatever it did to its argument.
-/// `heap` is the most the host lets it take.
 pub fn run_profile_script(
     script: &[u8],
     config: &str,
-    heap: Option<usize>,
     console: Console,
-) -> Result<Option<String>, ProfileScriptError> {
-    let budget = Budget::for_input(config.len()).within(heap);
-    run(script, config, budget, console)
+) -> Result<Option<String>, ConfigError> {
+    run(script, config, Budget::for_input(config.len()), console)
 }
 
 fn run(
@@ -95,11 +71,11 @@ fn run(
     config: &str,
     budget: Budget,
     console: Console,
-) -> Result<Option<String>, ProfileScriptError> {
+) -> Result<Option<String>, ConfigError> {
     let fail = |err: rquickjs::Error| match err {
         // A heap too small for the engine's own objects.
-        rquickjs::Error::Allocation => ProfileScriptError::OutOfMemory(over_memory(budget.memory)),
-        err => ProfileScriptError::Failed(err.to_string()),
+        rquickjs::Error::Allocation => ConfigError::new(over_memory(budget.memory)),
+        err => ConfigError::new(err.to_string()),
     };
     let runtime = Runtime::new().map_err(fail)?;
     runtime.set_memory_limit(budget.memory);
@@ -107,7 +83,7 @@ fn run(
     runtime.set_interrupt_handler(Some(Box::new(move || Instant::now() >= deadline)));
     let context = Context::full(&runtime).map_err(fail)?;
     context.with(|ctx| {
-        let explain = |error: CaughtError<'_>| describe(error, budget.memory);
+        let explain = |error: CaughtError<'_>| ConfigError::new(describe(error, budget.memory));
         install_console(&ctx, console)
             .catch(&ctx)
             .map_err(explain)?;
@@ -117,16 +93,16 @@ fn run(
         // A top-level `const main` is a lexical binding, not a property of the global object.
         let entry: Function<'_> = ctx
             .eval(ENTRY.as_bytes())
-            .map_err(|_| format!("script does not define {ENTRY}()"))?;
+            .map_err(|_| ConfigError::new(format!("script does not define {ENTRY}()")))?;
         let parsed: Value<'_> = ctx.json_parse(config).catch(&ctx).map_err(|error| {
-            out_of_memory(&error, budget.memory)
-                .unwrap_or_else(|| "profile is not valid JSON".to_string().into())
+            let full = out_of_memory(&error, budget.memory);
+            ConfigError::new(full.unwrap_or_else(|| "profile is not valid JSON".to_string()))
         })?;
         let result: Value<'_> = entry.call((parsed,)).catch(&ctx).map_err(explain)?;
         let result = match result.as_promise() {
             Some(promise) => settle(promise).catch(&ctx).map_err(|error| match error {
                 CaughtError::Error(rquickjs::Error::WouldBlock) => {
-                    format!("{ENTRY}() returned a Promise that did not settle").into()
+                    ConfigError::new(format!("{ENTRY}() returned a Promise that did not settle"))
                 }
                 other => explain(other),
             })?,
@@ -139,7 +115,9 @@ fn run(
             .json_stringify(result)
             .catch(&ctx)
             .map_err(explain)?
-            .ok_or_else(|| format!("{ENTRY}() returned a value that is not JSON"))?;
+            .ok_or_else(|| {
+                ConfigError::new(format!("{ENTRY}() returned a value that is not JSON"))
+            })?;
         let text = json
             .to_string()
             .map_err(|error| match error {
@@ -150,7 +128,9 @@ fn run(
             .map_err(explain)?;
         if text.len() > budget.output {
             let most = budget.output >> 20;
-            return Err(format!("{ENTRY}() output exceeds {most} MiB").into());
+            return Err(ConfigError::new(format!(
+                "{ENTRY}() output exceeds {most} MiB"
+            )));
         }
         Ok(Some(text))
     })
@@ -203,7 +183,7 @@ fn over_memory(limit: usize) -> String {
     format!("script ran out of memory (limit {} MiB)", limit >> 20)
 }
 
-fn out_of_memory(error: &CaughtError<'_>, limit: usize) -> Option<ProfileScriptError> {
+fn out_of_memory(error: &CaughtError<'_>, limit: usize) -> Option<String> {
     let message = over_memory(limit);
     let message = match error {
         CaughtError::Exception(exception)
@@ -218,14 +198,14 @@ fn out_of_memory(error: &CaughtError<'_>, limit: usize) -> Option<ProfileScriptE
         CaughtError::Value(value) if value.is_null() => message + ", or threw null",
         _ => return None,
     };
-    Some(ProfileScriptError::OutOfMemory(message))
+    Some(message)
 }
 
-fn describe(error: CaughtError<'_>, memory: usize) -> ProfileScriptError {
+fn describe(error: CaughtError<'_>, memory: usize) -> String {
     if let Some(message) = out_of_memory(&error, memory) {
         return message;
     }
-    let message = match error {
+    match error {
         CaughtError::Exception(exception) => {
             let message = exception.message().unwrap_or_else(|| exception.to_string());
             match exception.stack() {
@@ -234,8 +214,7 @@ fn describe(error: CaughtError<'_>, memory: usize) -> ProfileScriptError {
             }
         }
         other => other.to_string(),
-    };
-    message.into()
+    }
 }
 
 #[cfg(test)]

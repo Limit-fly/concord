@@ -784,41 +784,18 @@ fn a_script_sees_what_the_source_wrote_with_its_containers() {
 
 #[test]
 fn a_recipe_reads_with_its_defaults_and_refuses_unknown_keys() {
-    let recipe_in = |bytes: &[u8]| match profile_document(bytes)? {
-        ProfileDocument::Recipe(value) => Recipe::from_value(value).map(Some),
-        ProfileDocument::Profile(_) => Ok(None),
-    };
-    let recipe = recipe_in(
-        b"compose:\n  source: {path: profiles/1.yaml, inbounds: false}\n  script: s.js\n  patch:\n    - {op: replace, path: /mode, value: global}\n",
-    )
-    .unwrap()
+    let recipe = Recipe::from_value(json!({
+        "source": {"path": "profiles/1.yaml", "inbounds": false},
+        "script": "s.js",
+        "patch": [{"op": "replace", "path": "/mode", "value": "global"}],
+    }))
     .unwrap();
     assert!(!recipe.source.inbounds && recipe.source.system && recipe.host_effects);
     assert_eq!(recipe.patch.len(), 1);
-    assert!(recipe_in(b"mode: rule\n").unwrap().is_none());
-    assert!(recipe_in(b"compose: {source: {path: a}}\nmode: rule\n").is_err());
-    assert!(recipe_in(b"compose: {source: {path: a}}\nrules: []\n").is_err());
-    assert!(recipe_in(b"compose: {source: {path: a}, extra: 1}\n").is_err());
-    assert!(
-        recipe_in(b"compose: {source: {path: a}, patch: [{op: replace, path: /a}]}\n").is_err()
-    );
-    let large = format!(
-        "compose: {{source: {{path: a}}}}\n#{}\n",
-        "x".repeat(2 << 20)
-    );
-    assert!(recipe_in(large.as_bytes()).unwrap().is_some());
-}
-
-#[test]
-fn an_update_replaces_only_what_it_gives() {
-    let recipe = Recipe::from_value(json!({"source": {"path": "a"}, "script": "s.js", "patch": [{"op": "delete", "path": "/a"}]})).unwrap();
-    let update: RecipeUpdate =
-        serde_json::from_value(json!({"source": {"inbounds": false}, "script": null})).unwrap();
-    let updated = recipe.clone().updated(update);
-    assert_eq!(updated.source.path, "a");
-    assert!(!updated.source.inbounds);
-    assert_eq!(updated.script, None);
-    assert_eq!(updated.patch, recipe.patch);
+    let source = json!({"path": "a"});
+    assert!(Recipe::from_value(json!({"source": source, "extra": 1})).is_err());
+    let patch = json!([{"op": "replace", "path": "/a"}]);
+    assert!(Recipe::from_value(json!({"source": source, "patch": patch})).is_err());
 }
 
 #[test]
@@ -895,8 +872,18 @@ fn an_entry_says_what_it_does_in_one_shape() {
         {"op": "delete", "path": "/a"},
         {"op": "append", "path": "/a", "value": [1]},
     ]);
-    let read = patch(entries.clone());
-    assert_eq!(serde_json::to_value(&read).unwrap(), entries);
+    let read = patch(entries);
+    let edits: Vec<_> = read.iter().map(|entry| entry.edit.clone()).collect();
+    assert_eq!(
+        edits,
+        [
+            Edit::Replace(Value::Null),
+            Edit::Delete,
+            Edit::Append(vec![json!(1)])
+        ]
+    );
+    let condition = read[0].condition.as_ref().unwrap();
+    assert!(condition.value == json!([1]) && !condition.equal);
     for wrong in [
         json!({"op": "delete", "path": "/a", "value": 1}),
         json!({"op": "replace", "path": "/a"}),
@@ -943,10 +930,6 @@ fn fill_uses_only_declared_defaults_and_preserves_present_values() {
         {"op":"fill","path":"/dns/nameserver"},
         {"op":"fill","path":"/dns/fallback"},
     ]);
-    assert_eq!(
-        serde_json::to_value(patch(entries.clone())).unwrap(),
-        entries
-    );
     let (made, _) = patched("dns: {nameserver: null, fallback: []}", entries).unwrap();
     let root = root_of(&made);
     assert_eq!(

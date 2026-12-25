@@ -61,7 +61,7 @@ functions above, those of its `listen` feature (In Another Process Of The App) a
 
 | Function | Purpose |
 |---|---|
-| `concord_start(options)` | Build the core, once per process. `ConcordIosOptions` sets the runtime's worker threads (2 by default) and the memory watchdog's limit and safety margin (44 MiB and 6 MiB by default, under the 50 MiB at which iOS kills the extension), and with `in_app` that the core runs in the app; a zero field or a null pointer keeps the default |
+| `concord_start(options)` | Build the core, once per process. `ConcordIosOptions` sets the runtime's worker threads (2 by default) and the memory watchdog's limit and safety margin (44 MiB and 6 MiB by default, under the 50 MiB at which iOS kills the extension); a zero field or a null pointer keeps the default |
 | `concord_memory_pressure(level)` | Pass on the extension's memory pressure source, as `core.setPressure` takes it: 0 none, 2 warning, 3 critical |
 
 There is no `protect` callback: an extension's own sockets never enter its tunnel. The system resolver is the tunnel's
@@ -157,13 +157,12 @@ backed up, the refusal is dropped and the request times out on the host's side.
 
 ## Saved Apply
 
-Every `config.apply` names its `source`: `whole` (a file that is the whole config), `compose` (a recipe, as
-`docs/usage.md` describes it), `fallback` (the built-in empty config, with the `reason` the host had for it) or
+Every `config.apply` names its `source`: `whole` (a file that is the whole config), `fallback` (the built-in empty config, with the `reason` the host had for it) or
 `replay`. A host that wrote the `whole` file itself gives its `sha256`, in lowercase hex: a core running elevated then
 takes only the bytes the host wrote, whatever another program of the same user puts in the file, and answers
 `conflict` with state `profile_changed`, the config in force staying. A core that does so says
 `features.checksProfileSha256` in its `core.hello` answer; an older one ignores the digest and applies the file.
-The first three carry, beside their own fields, the `selection`, `options`, `host` and `tailscaleInbound` of the
+The first two carry, beside their own fields, the `selection`, `options`, `host` and `tailscaleInbound` of the
 apply; `replay` carries only `platform` and `legacy`, and any other field there, even an
 empty one, makes the request invalid. While a host drives the core, an apply that is accepted, or rejected and
 replaced by the fallback, is saved before it takes effect: `<home>/accepted.json` names a body under
@@ -198,35 +197,12 @@ the old contract.
 The exit node is part of the config a host applies: under a host, `mesh.setExitNode` answers `unsupported` with
 capability `exit_node_live`.
 
+Under a host the result of an apply gives `digest`, the SHA-256 of the profile it saved, the same for the same profile.
+It covers the profile's text only, not the apply's settings or the files the profile names, so a host that skips an
+apply on an equal digest also compares those.
 
-The recipe a `compose` apply was made from is part of the apply: the saved header holds it, a `replay` puts it back in
-force with the profile, and an apply of another source, or a fallback a host sends, clears it. A recipe that makes
-nothing still becomes the one in force, under the built-in default, so that `config.compose` can correct it.
-`config.compose` sets a recipe in part over that one and applies it with the `selection`, `options`, `host` and
-`tailscaleInbound` it carries, and answers `conflict` `no_recipe` while none is in force; each is set over what the
-one before it made, in the order they reach the core. The profile keys a
-`config.patch` sets (`tun`, `allow-lan`, `bind-address`, the LAN lists, `mixed-port`, `find-process-mode`, `mode`,
-`log-level`, `ipv6`, `tcp-concurrent`, `unified-delay`, `authentication` and the geo keys) stay over what the recipe
-makes when `config.compose` makes it again, after its whole patch has run; a `compose` apply starts without them.
-While the recipe in force has `host-effects: false`, the controller stays closed and no port opens to tailnet peers,
-whatever `host` and `tailscaleInbound` say or said before, and a patch that turns TUN on or opens the controller
-answers `conflict` `host_effects`. A recipe the core does not make, or whose profile does not load, is rejected with
-`reason` `compose_source`, `compose_script`, `compose_patch` or `compose_load` and, where the error names one, the
-place at fault as the issue's `path`; under a host the built-in default runs, and a core running on its own keeps the config in force, or runs the
-default when it has none. The result of an apply gives `compose`, what the recipe turned off and the references it
-dropped, and under a host `digest`, the SHA-256 of the profile it saved, the same for the same profile. A script's
-output is kept under `<home>/cache/compose/`, one file per source, and used again while the source, the script and
-the core's build are the same. Each apply enforces the current source permissions on that output.
-Where the host profile bounds the script's heap (iOS, 16 MiB), a `compose` apply whose script needs more is rejected,
-but one made while no config is in force runs the apply the home saved last as accepted, if there is one, as a `replay`
-would: it succeeds with the warning `compose_script`, answers no `digest`, and saves nothing. A core started in the app
-with `in_app` has no such bound: `profile.preview` of the recipe there, with the home, the paths and the build of the
-extension's core, keeps the output, and the extension's apply uses it without running the script.
-A build sets `CONCORD_BUILD_ID` to tell its builds of one version apart. `profile.preview` gives the `digest` an apply of the recipe would answer while its files stay as they are, and
-none while the profile it makes does not read; with `document: true` it also returns the whole profile as YAML, and
-refuses one that does not read with `reason` `compose_load`. The digest covers the profile's text only, not the recipe,
-the apply's settings or the files the profile names, so a host that skips an apply on an equal digest also compares
-those. A core that skips an apply of a profile equal to the one in force is a later change.
+Concord makes no profile itself: a file with a top-level `compose` key, a recipe before, is rejected whoever names it.
+A host that makes one from a source, a script and a patch can use the `concord-compose` crate.
 
 ## Memory Views
 

@@ -17,9 +17,6 @@ pub struct ConcordIosOptions {
     pub memory_limit: u64,
     /// Bytes below `memory_limit` at which the watchdog triggers.
     pub memory_safety_margin: u64,
-    /// Nonzero in the app, where a script that makes a profile gets the heap it has elsewhere;
-    /// zero in the extension, which finds the output the app's core kept in the same home.
-    pub in_app: u32,
 }
 
 impl ConcordIosOptions {
@@ -32,9 +29,6 @@ impl ConcordIosOptions {
             if let Some(margin) = NonZeroU64::new(self.memory_safety_margin) {
                 memory.safety_margin = margin;
             }
-        }
-        if self.in_app != 0 {
-            host.resources.profile_script_heap = None;
         }
         let workers = usize::try_from(self.worker_threads)
             .ok()
@@ -120,15 +114,5 @@ mod tests {
         .resolve();
         assert_eq!(workers, DEFAULT_WORKERS);
         assert_eq!(host.resources.memory, budget(own.limit.get(), 4 << 20));
-
-        let (host, _) = ConcordIosOptions {
-            in_app: 1,
-            ..Default::default()
-        }
-        .resolve();
-        let mut own = HostProfile::ios();
-        assert!(own.resources.profile_script_heap.is_some());
-        own.resources.profile_script_heap = None;
-        assert_eq!(host, own);
     }
 }

@@ -93,7 +93,7 @@ Size every run to the change; none of the steps below runs the full gate.
   loop to the members that have them:
 
   ```sh
-  for crate in concord-common concord-compose concord-engine concord-mitm; do
+  for crate in concord-common concord-engine concord-mitm; do
     cargo clippy -p "$crate" --no-default-features --all-targets -- -D warnings
     cargo test -p "$crate" --no-default-features
   done

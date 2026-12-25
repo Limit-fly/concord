@@ -100,23 +100,12 @@ async fn template_keys_warn_of_nothing_on_any_way_in() {
         .await
         .unwrap();
 
-    let warned = applied(
-        &engine,
-        ProfileSource::Whole {
-            path: path.clone(),
-            sha256: None,
-        },
-    )
-    .await;
+    let warned = applied(&engine, ProfileSource::Whole { path, sha256: None }).await;
     assert!(warned.is_empty(), "a host's apply warns: {warned:?}");
     let saved = saved_bodies(home.path());
     assert!(!names_a_template(&saved), "{saved}");
     let warned = applied(&engine, ProfileSource::Replay { legacy: None }).await;
     assert!(warned.is_empty(), "a replay warns: {warned:?}");
-
-    let recipe = concord_engine::compose::Recipe::of_source(path);
-    let warned = applied(&engine, ProfileSource::Recipe(recipe)).await;
-    assert!(warned.is_empty(), "a recipe's profile warns: {warned:?}");
 
     engine.shutdown().await;
 }

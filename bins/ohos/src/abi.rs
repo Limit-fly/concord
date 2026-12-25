@@ -149,24 +149,20 @@ mod tests {
     #[test]
     fn it_is_built_with_mitm_and_scripts() {
         let home = tempfile::tempdir().unwrap();
-        let write = |name: &str, body: &str| std::fs::write(home.path().join(name), body).unwrap();
-        write("a.yaml", "proxies:\n  - {name: a, type: direct}\n");
-        write(
-            "a.js",
-            "function main(config) { config.proxies[0].name = 'scripted'; return config }",
-        );
+        let resources = home.path().join("mitm/resources");
+        std::fs::create_dir_all(&resources).unwrap();
+        std::fs::write(resources.join("a.js"), "$done({})").unwrap();
         let core = Core::new().unwrap();
         let ask = client(&core);
         ask("core.hello", hello());
         ask("core.init", json!({"home": home.path()}));
 
-        let compose = json!({"source": {"path": "a.yaml"}, "script": "a.js"});
-        let preview = ask("profile.preview", json!({ "compose": compose }));
-        assert_eq!(
-            preview["result"]["proxies"][0]["name"], "scripted",
-            "{preview}"
-        );
-        let mitm = ask("mitm.validate", json!({"config": {"enable": true}}));
-        assert!(mitm["result"].is_object(), "{mitm}");
+        let config = json!({
+            "enable": true,
+            "script": ["a = type=http-request, pattern=^http://a\\.test, script-path=a.js"],
+        });
+        let mitm = ask("mitm.validate", json!({ "config": config }));
+        assert_eq!(mitm["result"]["issues"], json!({}), "{mitm}");
+        assert!(!mitm["result"]["views"]["script"].is_null(), "{mitm}");
     }
 }

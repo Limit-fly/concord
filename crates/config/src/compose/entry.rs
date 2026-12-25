@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
 use super::Pointer;
@@ -19,8 +19,8 @@ pub enum Edit {
 }
 
 /// One step of a patch, taken only while its condition holds.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(try_from = "WireEntry", into = "WireEntry")]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(try_from = "WireEntry")]
 pub struct PatchEntry {
     pub path: Pointer,
     pub edit: Edit,
@@ -28,8 +28,8 @@ pub struct PatchEntry {
 }
 
 /// The value at a path is, or is not, a given value; a missing value is `null`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(try_from = "WireCondition", into = "WireCondition")]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(try_from = "WireCondition")]
 pub struct Condition {
     pub path: Pointer,
     pub value: Value,
@@ -41,7 +41,7 @@ fn present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Value>, 
     Value::deserialize(deserializer).map(Some)
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 enum Op {
     Replace,
@@ -52,36 +52,24 @@ enum Op {
     Append,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 struct WireEntry {
     op: Op,
     path: Pointer,
-    #[serde(
-        default,
-        deserialize_with = "present",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, deserialize_with = "present")]
     value: Option<Value>,
-    #[serde(rename = "if", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "if")]
     condition: Option<Condition>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 struct WireCondition {
     path: Pointer,
-    #[serde(
-        default,
-        deserialize_with = "present",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, deserialize_with = "present")]
     is: Option<Value>,
-    #[serde(
-        default,
-        deserialize_with = "present",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, deserialize_with = "present")]
     is_not: Option<Value>,
 }
 
@@ -115,25 +103,6 @@ impl TryFrom<WireEntry> for PatchEntry {
     }
 }
 
-impl From<PatchEntry> for WireEntry {
-    fn from(entry: PatchEntry) -> Self {
-        let (op, value) = match entry.edit {
-            Edit::Replace(value) => (Op::Replace, Some(value)),
-            Edit::Merge(value) => (Op::Merge, Some(value)),
-            Edit::Fill => (Op::Fill, None),
-            Edit::Delete => (Op::Delete, None),
-            Edit::Prepend(items) => (Op::Prepend, Some(Value::Array(items))),
-            Edit::Append(items) => (Op::Append, Some(Value::Array(items))),
-        };
-        WireEntry {
-            op,
-            path: entry.path,
-            value,
-            condition: entry.condition,
-        }
-    }
-}
-
 impl TryFrom<WireCondition> for Condition {
     type Error = ConfigError;
 
@@ -148,21 +117,6 @@ impl TryFrom<WireCondition> for Condition {
             value,
             equal,
         })
-    }
-}
-
-impl From<Condition> for WireCondition {
-    fn from(condition: Condition) -> Self {
-        let (is, is_not) = if condition.equal {
-            (Some(condition.value), None)
-        } else {
-            (None, Some(condition.value))
-        };
-        WireCondition {
-            path: condition.path,
-            is,
-            is_not,
-        }
     }
 }
 

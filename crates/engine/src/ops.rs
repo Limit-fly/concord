@@ -97,7 +97,6 @@ pub struct LoadContext {
     /// Where the MITM modules are read from; none before the engine has a home, or for `-t`.
     pub home: Option<Arc<HomeDir>>,
     pub platform: Platform,
-    pub script_heap: Option<usize>,
     pub mitm: Option<crate::host::HostCeilings>,
 }
 
@@ -113,10 +112,10 @@ pub async fn validate_config(
             Ok(bytes) => bytes,
             Err(failure) => return Some(failure.to_string()),
         };
-        match profile_raw(&scope, &path, &bytes, false, context.script_heap) {
-            Ok((raw, _)) => apply::load(raw, &context).err().map(|err| err.to_string()),
-            Err(failure) => Some(failure.to_string()),
-        }
+        parse_raw(&bytes)
+            .and_then(|raw| apply::load(raw, &context))
+            .err()
+            .map(|err| err.to_string())
     })
     .await
 }
@@ -128,7 +127,7 @@ pub async fn check_config(
     path: String,
     context: LoadContext,
 ) -> Result<Vec<WarningView>, Failure> {
-    let (warnings, ()) = checked(scope, path, context, false, |_| ()).await?;
+    let (warnings, ()) = checked(scope, path, context, |_| ()).await?;
     Ok(warnings)
 }
 
@@ -145,7 +144,7 @@ pub async fn check_document(
     context: LoadContext,
 ) -> Result<CheckedDocument, Failure> {
     let host_text = |raw: &concord_config::RawConfig| apply::host_text(raw);
-    let (warnings, text) = checked(scope, path, context, true, host_text).await?;
+    let (warnings, text) = checked(scope, path, context, host_text).await?;
     Ok(CheckedDocument {
         warnings,
         digest: apply::profile_digest(&text),
@@ -157,51 +156,16 @@ async fn checked<T: Send + 'static>(
     scope: CallerScope,
     path: String,
     context: LoadContext,
-    staged: bool,
     keep: impl FnOnce(&concord_config::RawConfig) -> T + Send + 'static,
 ) -> Result<(Vec<WarningView>, T), Failure> {
     on_parse_stack(move || {
         let bytes = read_yaml(&scope, &path)?;
-        let (raw, composed) = profile_raw(&scope, &path, &bytes, staged, context.script_heap)?;
+        let raw = parse_raw(&bytes)?;
         let kept = keep(&raw);
-        let (profile, _) = apply::load(raw, &context).map_err(unloaded(staged && composed))?;
+        let (profile, _) = apply::load(raw, &context)?;
         Ok((crate::views::warning_views(&profile), kept))
     })
     .await?
-}
-
-/// What the profile `bytes` makes, read in `scope`; a check keeps nothing in any home.
-fn profile_raw(
-    scope: &CallerScope,
-    path: &str,
-    bytes: &[u8],
-    staged: bool,
-    heap: Option<usize>,
-) -> Result<(concord_config::RawConfig, bool), Failure> {
-    use crate::compose::{Document, Reads, document_of};
-    let file = Path::new(path);
-    let reads = Reads {
-        scope,
-        keep: None,
-        heap,
-    };
-    let dir = file.parent().unwrap_or(Path::new(""));
-    let (document, composed) =
-        match document_of(&reads, (bytes, Some(file), dir), None).map_err(Failure::Config)? {
-            Document::Profile(document) => (document, false),
-            Document::Composed(made, _) => (made.map_err(Failure::Compose)?.document, true),
-        };
-    let raw = concord_config::RawConfig::from_document(document);
-    Ok((raw.map_err(unloaded(staged && composed))?, composed))
-}
-
-fn unloaded(staged: bool) -> impl Fn(concord_config::ConfigError) -> Failure {
-    move |error| match staged {
-        true => Failure::Compose(crate::compose::ComposeError::at(
-            crate::compose::Stage::Load,
-        )(error)),
-        false => Failure::Config(error),
-    }
 }
 
 /// The mapping a configured node was written with, as `config.yaml` has it now.

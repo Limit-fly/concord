@@ -4,7 +4,6 @@ pub use concord_common::VERSION;
 
 mod accepted;
 mod apply;
-pub mod compose;
 mod dns_server;
 mod engine;
 mod error;
@@ -47,9 +46,9 @@ pub use engine::is_geox_key;
 pub use engine::{
     ControllerPatch, Engine, EngineConfig, GeneralPatch, Installed, Legacy, LifeTicket,
     MitmService, OnCommitted, Outcome, PeerAdmission, ProfileFile, ProfileSource, Providers,
-    SavedController, SelectFailure, SetupRequest, Standing, StartedFrom, TunPatch, UpdateRequest,
+    SavedController, SelectFailure, SetupRequest, Standing, TunPatch, UpdateRequest,
 };
-pub use error::{Failure, Rejection};
+pub use error::Failure;
 pub use faults::{Service, ServiceFault};
 pub use host::{
     EventCapacities, H2WindowLimit, HostProfile, MemoryBudget, Platform, QuicWindowLimit,

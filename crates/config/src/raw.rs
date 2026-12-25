@@ -307,6 +307,11 @@ impl RawConfig {
     }
 
     pub fn from_document(mut doc: ParsedDocument) -> Result<RawConfig> {
+        if doc.root.contains_key("compose") {
+            return Err(ConfigError::new(
+                "recipes (`compose`) are no longer supported; use an ordinary profile instead",
+            ));
+        }
         strip_anchored_templates(&mut doc.root, &doc.anchored);
         let mut raw = RawConfig::bare();
         let mut scalars = Map::new();

@@ -49,7 +49,6 @@ pub struct ResourceProfile {
     pub h2_windows: Option<H2WindowLimit>,
     /// On what decryption and scripts take.
     pub mitm: Option<HostCeilings>,
-    pub profile_script_heap: Option<usize>,
     /// Set where the system kills the process at a memory limit.
     pub memory: Option<MemoryBudget>,
 }
@@ -81,7 +80,6 @@ const IOS_MITM_SCRIPTS: usize = 1;
 const IOS_MITM_SCRIPT_HEAP: u64 = 12 << 20;
 const IOS_MITM_CAPTURE_ENTRIES: usize = 500;
 const IOS_MITM_CAPTURE_BYTES: i64 = 2 << 20;
-const IOS_PROFILE_SCRIPT_HEAP: usize = 16 << 20;
 const IOS_MITM_STORE: usize = 1 << 20;
 const IOS_MITM_STREAM_WINDOW: u32 = 512 << 10;
 const IOS_MITM_CONNECTION_WINDOW: u32 = 1 << 20;
@@ -194,7 +192,6 @@ impl HostProfile {
                 naive_h2_windows: H2WindowLimit::new(stream.get(), connection.get()),
                 h2_windows: H2WindowLimit::new(stream.get(), connection.get()),
                 mitm: ios_mitm(),
-                profile_script_heap: Some(IOS_PROFILE_SCRIPT_HEAP),
                 memory: Some(MemoryBudget {
                     limit: IOS_MEMORY_LIMIT,
                     safety_margin: IOS_SAFETY_MARGIN,
@@ -291,7 +288,6 @@ mod tests {
         assert!(resources.memory.is_some());
         assert_eq!(resources.mitm, ios_mitm());
         assert!(resources.mitm.is_some());
-        assert_eq!(resources.profile_script_heap, Some(16 << 20));
         assert_eq!(resources.mitm_memory(), Some(32 << 20));
         let mut smaller = resources.clone();
         smaller.memory.as_mut().unwrap().limit = NonZeroU64::new(30 << 20).unwrap();
@@ -306,7 +302,6 @@ mod tests {
             naive_h2_windows: None,
             h2_windows: None,
             mitm: None,
-            profile_script_heap: None,
             memory: None,
             ..resources.clone()
         };

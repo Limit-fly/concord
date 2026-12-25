@@ -109,17 +109,6 @@
       }
     },
     {
-      "name": "config.compose",
-      "kind": "unary",
-      "exec": "serial",
-      "params": {
-        "$ref": "#/$defs/ConfigComposeParams"
-      },
-      "result": {
-        "$ref": "#/$defs/ConfigApplyResult"
-      }
-    },
-    {
       "name": "config.patch",
       "kind": "unary",
       "exec": "serial",
@@ -172,17 +161,6 @@
       },
       "result": {
         "$ref": "#/$defs/ProfileInspect"
-      }
-    },
-    {
-      "name": "profile.preview",
-      "kind": "unary",
-      "exec": "concurrent",
-      "params": {
-        "$ref": "#/$defs/ProfilePreviewParams"
-      },
-      "result": {
-        "$ref": "#/$defs/ProfilePreview"
       }
     },
     {
@@ -2112,63 +2090,6 @@
         {
           "type": "object",
           "properties": {
-            "compose": {
-              "description": "What an apply of a host's own profile takes besides the profile.",
-              "type": "object",
-              "properties": {
-                "compose": true,
-                "selection": {
-                  "type": "object",
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "default": {}
-                },
-                "options": {
-                  "$ref": "#/$defs/Options",
-                  "default": {
-                    "testUrl": "",
-                    "skipCertVerify": false,
-                    "delayTestTimeout": 0,
-                    "mitmCapture": false
-                  }
-                },
-                "host": {
-                  "description": "Applied with the profile, so a core a host started without patching it holds them\nfrom its first connection on. Absent keeps what is in force, as a patch does.",
-                  "anyOf": [
-                    {
-                      "$ref": "#/$defs/HostSettings"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "tailscaleInbound": {
-                  "description": "The ports tailnet peers may reach on this device's loopback, whole: absent opens\nnone. A core a host drives takes them from here only, never from the profile.",
-                  "anyOf": [
-                    {
-                      "$ref": "#/$defs/TailscaleInbound"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                }
-              },
-              "required": [
-                "compose"
-              ]
-            }
-          },
-          "required": [
-            "compose"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
             "fallback": {
               "description": "What an apply of a host's own profile takes besides the profile.",
               "type": "object",
@@ -2487,16 +2408,6 @@
             "$ref": "#/$defs/Warning"
           }
         },
-        "compose": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ComposeReport"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
         "digest": {
           "type": [
             "string",
@@ -2508,89 +2419,6 @@
       "required": [
         "warnings"
       ]
-    },
-    "ComposeReport": {
-      "type": "object",
-      "properties": {
-        "inbounds": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0,
-          "description": "Inbounds suppressed after the script whose settings the patch did not replace or delete."
-        },
-        "removed": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "hostEffects": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "unresolved": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        }
-      },
-      "required": [
-        "inbounds",
-        "removed",
-        "hostEffects",
-        "unresolved"
-      ]
-    },
-    "ConfigComposeParams": {
-      "type": "object",
-      "properties": {
-        "compose": true,
-        "selection": {
-          "type": "object",
-          "additionalProperties": {
-            "type": "string"
-          },
-          "default": {}
-        },
-        "options": {
-          "$ref": "#/$defs/Options",
-          "default": {
-            "testUrl": "",
-            "skipCertVerify": false,
-            "delayTestTimeout": 0,
-            "mitmCapture": false
-          }
-        },
-        "host": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/HostSettings"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Applied with the profile, so a core a host started without patching it holds them\nfrom its first connection on. Absent keeps what is in force, as a patch does."
-        },
-        "tailscaleInbound": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/TailscaleInbound"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "The ports tailnet peers may reach on this device's loopback, whole: absent opens\nnone. A core a host drives takes them from here only, never from the profile."
-        }
-      },
-      "required": [
-        "compose"
-      ],
-      "description": "What an apply of a host's own profile takes besides the profile."
     },
     "ConfigPatchParams": {
       "type": "object",
@@ -3236,115 +3064,6 @@
         "proxyGroups",
         "rules"
       ]
-    },
-    "ProfilePreviewParams": {
-      "type": "object",
-      "properties": {
-        "compose": true,
-        "sections": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "default": []
-        },
-        "document": {
-          "type": "boolean",
-          "default": false
-        }
-      },
-      "required": [
-        "compose"
-      ]
-    },
-    "ProfilePreview": {
-      "type": "object",
-      "properties": {
-        "proxies": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/OutboundRef"
-          }
-        },
-        "proxyGroups": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/OutboundRef"
-          }
-        },
-        "rules": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        },
-        "matchRules": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "sections": {
-          "type": "object",
-          "additionalProperties": {
-            "$ref": "#/$defs/SectionPreview"
-          }
-        },
-        "report": {
-          "$ref": "#/$defs/ComposeReport"
-        },
-        "document": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "digest": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "The `digest` an apply would answer; it covers the profile's text only."
-        }
-      },
-      "required": [
-        "proxies",
-        "proxyGroups",
-        "rules",
-        "matchRules",
-        "sections",
-        "report"
-      ]
-    },
-    "OutboundRef": {
-      "type": "object",
-      "properties": {
-        "name": {
-          "type": "string"
-        },
-        "type": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "name",
-        "type"
-      ]
-    },
-    "SectionPreview": {
-      "type": "object",
-      "properties": {
-        "value": true,
-        "error": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Issue"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      }
     },
     "ClearEffectParams": {
       "type": "object",

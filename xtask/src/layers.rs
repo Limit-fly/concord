@@ -149,7 +149,6 @@ const LAYERS: &[(&str, Opt, &[&str])] = &[
         Opt::Inherit,
         &[
             "concord-common",
-            "concord-compose",
             "concord-config",
             "concord-download",
             "concord-rules",

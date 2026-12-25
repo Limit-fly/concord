@@ -2,18 +2,74 @@
 
 ## Unreleased
 
+### Compatibility changes
+
+- Recipes are gone. Concord rejects a config file with a `compose` key, and `concord run --compose` is an unknown
+  argument. Write an ordinary profile instead.
+- `config.compose`, `profile.preview` and the `compose` source of `config.apply` are gone, and `config.apply` no longer
+  returns `compose`. Hosts now make the profile themselves, with the `concord-compose` crate or their own code, and
+  apply the file with `source.whole`. Use `config.validate` to check a file. Concord still replays an apply that 0.1.1
+  saved from a recipe.
+- `ConcordIosOptions` no longer has `in_app`.
+- EasyTier is part of every build, which makes the core larger. The separate EasyTier library and
+  `cargo xtask dist --easytier` are gone, and a library left beside the core is not read.
+- On iOS and HarmonyOS, Concord ignores routing marks and does not open redirect or TProxy ports and listeners.
+  HarmonyOS also ignores `interface-name`. Each is reported with a warning, and the rest of the profile applies.
+- With no exit node set, a name that Tailscale resolves to addresses outside the tailnet now follows the mode and the
+  rules, and is dialed at the address Tailscale answered. Such connections were refused before.
+
 ### Features
 
+- `trusttunnel` nodes and listeners carry TCP and UDP over HTTP/2 and HTTP/3. Listeners serve mihomo's client and the
+  official one. They do not serve sing-mux, so leave `smux` off for the node.
+- `naive` listeners serve CONNECT over HTTP/2, HTTP/1.1 and, with `network: [udp]`, HTTP/3. Without a certificate,
+  HTTP/2 and HTTP/1.1 are served in cleartext for a reverse proxy to encrypt.
+- EasyTier nodes work without a separate library, in the release archives too.
+- iOS packet tunnels can decrypt traffic and run rewrites and scripts, within lower limits than other platforms.
+  `docs/usage.md` lists them. Concord lowers a higher value under `mitm.limits` and warns.
+- When a limit, memory pressure or a timeout leaves a script or body rewrite undone, the log names it and gives the
+  reason, and the capture lists it as `skipped`.
+- Gost relay nodes can use WebSocket with `ws` and `ws-opts`.
+- XHTTP nodes accept `max-receive-buffer-per-stream`, which `download-settings` can override.
+- DNS supports `fake-ip-disable-mapping`.
+- Tailscale Services are reachable without `accept-routes`.
 - Hosts can give `source.whole` a `sha256` in `config.apply`. A file without that digest is refused, and the config in
   force stays. A core that checks it answers `features.checksProfileSha256` in `core.hello`.
 - Hosts can set `refuseEmpty` in `ruleSet.inspect` and `ruleSet.compile`. A stored file without rules is then refused
   with `rule_set_empty`, as a download is.
+- Android hosts can pass `systemProxy` to `engine.start`, the loopback address they gave the system as the VPN's HTTP
+  proxy. Concord listens there until it stops and serves only apps inside the VPN.
+- When Windows cannot create the TUN adapter with the GUID of its name, Concord tries once more with one the system
+  picks. The log now includes Wintun's own messages and the step that failed.
 
 ### Fixes
 
 - Provider downloads send the user name and password of a URL as basic authorization, as mihomo does. They replace
   an `Authorization` set in `header`, and a redirect to another origin drops them.
 - `ruleSet.inspect` and `ruleSet.compile` can download a rule set before the first `config.apply`.
+- Domain rules and rule sets match names without regard to case.
+- Rules after `MATCH` that UDP can still reach are no longer reported as unreachable.
+- Whole numbers written as `30.0` or `1e3` are read as integers. `hysteria2` links keep escaped passwords and the port
+  list of an IPv6 server.
+- A group that lists another group is tested again as soon as that group's provider first loads. It could stay on the
+  result of the empty group until the next interval.
+- When a proxy client ends the stream that carried its UDP, the outbound UDP session ends with it. TUIC and ShadowQUIC
+  still send what they had taken before the close.
+- Subnet routes of expired Tailscale peers are no longer claimed.
+- After a network change, a DNS query no longer waits on one still pending on the old network.
+- Smux sessions survive a suspended device. Gost relay sessions with smux are kept alive, and one whose server went
+  silent ends. XHTTP connections past their reuse time take no new requests.
+- VLESS Vision connections no longer fail when a direct cut falls on a byte that looks like a TLS alert.
+- Mieru nodes deliver UDP data that arrives just before a close and resend lost packets sooner.
+- WebSocket listeners answer a request that asks for no upgrade with 400.
+- Listeners accept a self-signed client certificate flagged as a CA when `client-auth-cert` names it.
+- On macOS, `ping` through TUN no longer prints replies twice, an IPv6 UDP socket no longer takes replies meant for an
+  IPv4 one, and process rules match a program replaced while it was running.
+- On Windows, looking up the process of a connection stays fast with thousands of connections open.
+- Connections that `tun.auto-redirect` accepts are probed when idle.
+- An apply no longer fails halfway when the files it replaced cannot be removed.
+- `mitm.certificate` reads the CA again when another process has written a new one.
+- A log or DNS stream with a long batch window no longer drops entries while the client keeps up.
 
 ## 0.1.1
 

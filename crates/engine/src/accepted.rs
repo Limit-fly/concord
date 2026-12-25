@@ -46,8 +46,9 @@ pub(crate) struct Header {
     pub(crate) selection: BTreeMap<String, String>,
     #[serde(default, with = "Inbound")]
     pub(crate) inbound: InboundPorts,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) recipe: Option<concord_config::compose::Recipe>,
+    /// What Concord 0.1.1 saved beside a profile a recipe made, read so that its header still does.
+    #[serde(default, rename = "recipe", skip_serializing)]
+    _recipe: Option<serde::de::IgnoredAny>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -161,16 +162,6 @@ pub struct TunPatch {
 }
 
 impl GeneralPatch {
-    pub(crate) fn withhold_tun(&mut self) {
-        if let Some(tun) = self.tun.as_mut() {
-            tun.enable = false;
-        }
-    }
-
-    pub(crate) fn tun_on(&self) -> bool {
-        self.tun.as_ref().is_some_and(|tun| tun.enable)
-    }
-
     /// Takes every value `later` sets over this one's.
     pub(crate) fn merge(&mut self, later: &GeneralPatch) {
         fn take<T: Clone>(into: &mut Option<T>, from: &Option<T>) {
@@ -287,7 +278,7 @@ impl Header {
             },
             selection,
             inbound: InboundPorts::default(),
-            recipe: None,
+            _recipe: None,
         }
     }
 }
@@ -596,14 +587,6 @@ pub(crate) fn read_body(home: &Arc<HomeDir>, body: &BodyRef) -> Result<Loaded, U
         profile,
         modules,
         pins,
-    })
-}
-
-/// Whether `home` keeps an apply that was accepted, whole.
-pub(crate) fn holds_accepted(home: &Arc<HomeDir>) -> bool {
-    read_header(home).is_ok_and(|header| {
-        let body = header.body.as_ref();
-        header.outcome == Saved::Accepted && body.is_some_and(|body| read_body(home, body).is_ok())
     })
 }
 

@@ -125,13 +125,7 @@ fn stages_of_a_large_profile() {
         report("engine");
         engine
             .setup(SetupRequest {
-                source: concord_engine::ProfileSource::Recipe(
-                    concord_engine::compose::Recipe::from_value(serde_json::json!({
-                        "source": {"path": path},
-                        "patch": [{"op": "replace", "path": "/mixed-port", "value": 0}],
-                    }))
-                    .unwrap(),
-                ),
+                source: concord_engine::ProfileSource::Whole { path, sha256: None },
                 selected: Default::default(),
                 options: Default::default(),
             })

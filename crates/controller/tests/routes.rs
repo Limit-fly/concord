@@ -2407,53 +2407,45 @@ async fn refused(port: u16) -> bool {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_core_on_its_own_opens_no_controller_on_its_first_apply() {
-    for kind in ["whole", "compose"] {
-        let dir = tempfile::tempdir().unwrap();
-        let bus = EventBus::new();
-        let engine = Engine::new(EngineConfig {
-            sink: bus.clone(),
-            host: concord_engine::HostProfile::native(),
-            platform: Arc::new(NativePlatform::new()),
-        });
-        let options = ControlOptions {
-            profile_controller: true,
-            ..ControlOptions::default()
-        };
-        let control = Control::new(engine, bus, options);
-        let home = dir.path().to_str().unwrap().to_string();
-        let init = CoreInitParams {
-            home,
-            sdk_int: None,
-        };
-        control.core_init(init).await.unwrap();
-        let stop = CancellationToken::new();
-        let served = tokio::spawn(concord_controller::serve(control.clone(), stop.clone()));
-        let port = port_to_bind_later();
-        let listening = format!("{PROFILE}external-controller: 0.0.0.0:{port}\n");
-        std::fs::write(dir.path().join("config.yaml"), &listening).unwrap();
-        let path = dir.path().join("config.yaml").to_str().unwrap().to_string();
-        let setup = ApplySetup::default();
-        let source = match kind {
-            "whole" => ApplySource::Whole {
-                path,
-                sha256: None,
-                setup,
-            },
-            _ => ApplySource::Compose {
-                compose: json!({"source": {"path": path}}),
-                setup,
-            },
-        };
-        control
-            .config_apply(ConfigApplyParams { source })
-            .await
-            .unwrap();
-        assert_eq!(control.external_controller().borrow().address, "", "{kind}");
-        assert!(refused(port).await, "{kind}");
-        stop.cancel();
-        served.await.unwrap();
-        control.shutdown().await;
-    }
+    let dir = tempfile::tempdir().unwrap();
+    let bus = EventBus::new();
+    let engine = Engine::new(EngineConfig {
+        sink: bus.clone(),
+        host: concord_engine::HostProfile::native(),
+        platform: Arc::new(NativePlatform::new()),
+    });
+    let options = ControlOptions {
+        profile_controller: true,
+        ..ControlOptions::default()
+    };
+    let control = Control::new(engine, bus, options);
+    let home = dir.path().to_str().unwrap().to_string();
+    let init = CoreInitParams {
+        home,
+        sdk_int: None,
+    };
+    control.core_init(init).await.unwrap();
+    let stop = CancellationToken::new();
+    let served = tokio::spawn(concord_controller::serve(control.clone(), stop.clone()));
+    let port = port_to_bind_later();
+    let listening = format!("{PROFILE}external-controller: 0.0.0.0:{port}\n");
+    std::fs::write(dir.path().join("config.yaml"), &listening).unwrap();
+    let path = dir.path().join("config.yaml").to_str().unwrap().to_string();
+    let setup = ApplySetup::default();
+    let source = ApplySource::Whole {
+        path,
+        sha256: None,
+        setup,
+    };
+    control
+        .config_apply(ConfigApplyParams { source })
+        .await
+        .unwrap();
+    assert_eq!(control.external_controller().borrow().address, "");
+    assert!(refused(port).await);
+    stop.cancel();
+    served.await.unwrap();
+    control.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

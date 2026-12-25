@@ -7,7 +7,6 @@ use concord_platform::{HomeDir, ReplaceError};
 use sha2::Digest as _;
 
 use super::{ApplyError, BuildEnv};
-use crate::compose::{ComposeError, ComposeReport, Document, Made, Stage};
 use crate::error::Failure;
 use crate::ops::{LoadContext, PROFILE_FILE_LIMIT, on_parse_stack};
 
@@ -26,13 +25,12 @@ enum Saves {
 pub(crate) enum Source {
     Working,
     Replacement {
-        document: Document,
+        raw: RawConfig,
         text: Vec<u8>,
     },
     /// A host's whole profile; one that does not read or load leaves the built-in default.
-    Whole(Result<Document, ConfigError>, Vec<u8>),
-    Started(Document),
-    Composed(Result<Made, ComposeError>),
+    Whole(Result<RawConfig, ConfigError>, Vec<u8>),
+    Started(RawConfig),
     /// The body of the home's saved apply.
     Saved {
         profile: Vec<u8>,
@@ -50,7 +48,6 @@ pub(crate) struct Read {
     pub(crate) profile: Profile,
     pub(crate) limits: concord_mitm::Limits,
     pub(crate) save: Option<ToSave>,
-    pub(crate) report: Option<ComposeReport>,
     pub(crate) digest: Option<String>,
 }
 
@@ -61,23 +58,6 @@ fn working(home: &HomeDir, path: &std::path::Path) -> Staged {
         source: err,
     })?;
     Ok((concord_config::parse_raw(&bytes)?, Saves::Nothing))
-}
-
-/// A document a recipe made: one that is not made or does not load is an `ApplyError`, whatever
-/// asked for it, so the built-in default or the config in force stands in for it.
-fn composed(
-    made: Result<Made, ComposeError>,
-    saves: Saves,
-    report: &mut Option<ComposeReport>,
-) -> Staged {
-    let made = made.map_err(ApplyError::Compose)?;
-    *report = Some(made.report);
-    let raw = RawConfig::from_document(made.document).map_err(not_loaded)?;
-    Ok((raw, saves))
-}
-
-fn not_loaded(error: ConfigError) -> ApplyError {
-    ApplyError::Compose(ComposeError::at(Stage::Load)(error))
 }
 
 pub(crate) fn profile_digest(text: &[u8]) -> String {
@@ -109,8 +89,6 @@ pub(crate) async fn read_profile(
     on_parse_stack(move || {
         let path = home.join("config.yaml");
         let mut saved_modules = None;
-        let mut report = None;
-        let parsed = |document| RawConfig::from_document(document).map_err(Failure::Config);
         let (staged, replaces) = match source {
             // Under a host the working profile is saved as an apply of it parsed it.
             Source::Working => {
@@ -118,32 +96,16 @@ pub(crate) async fn read_profile(
                 let staged = working(&home, &path).map(|(raw, _)| (raw, saves));
                 (staged, false)
             }
-            Source::Whole(Err(err), _) => (Err(ApplyError::from(err)), false),
-            Source::Whole(Ok(Document::Profile(document)), text) => {
+            Source::Whole(raw, text) => {
                 let saves = if host {
                     Saves::Parsed
                 } else {
                     Saves::Given(text)
                 };
-                let raw = RawConfig::from_document(document).map_err(ApplyError::from);
-                (raw.map(|raw| (raw, saves)), false)
+                (raw.map(|raw| (raw, saves)).map_err(ApplyError::from), false)
             }
-            Source::Whole(Ok(Document::Composed(made, _)), _) | Source::Composed(made) => {
-                let saves = if host { Saves::Parsed } else { Saves::Nothing };
-                (composed(made, saves, &mut report), false)
-            }
-            Source::Replacement { document, text } => match document {
-                Document::Profile(document) => (Ok((parsed(document)?, Saves::Given(text))), true),
-                Document::Composed(made, _) => {
-                    (composed(made, Saves::Given(text), &mut report), false)
-                }
-            },
-            Source::Started(Document::Profile(document)) => {
-                (Ok((parsed(document)?, Saves::Nothing)), true)
-            }
-            Source::Started(Document::Composed(made, _)) => {
-                (composed(made, Saves::Nothing, &mut report), false)
-            }
+            Source::Replacement { raw, text } => (Ok((raw, Saves::Given(text))), true),
+            Source::Started(raw) => (Ok((raw, Saves::Nothing)), true),
             Source::Saved { profile, modules } => {
                 saved_modules = Some(modules);
                 let raw = concord_config::parse_raw(&profile).map_err(ApplyError::from);
@@ -166,25 +128,21 @@ pub(crate) async fn read_profile(
         let context = LoadContext {
             home: Some(home.clone()),
             platform,
-            script_heap: None,
             mitm: ceilings,
         };
         let mut profile = match load_profile(raw, &context, modules) {
             Ok(profile) => profile,
             Err(err) if replaces => return Err(Failure::Config(err)),
-            Err(err) if report.is_some() => return Ok(Err(not_loaded(err))),
             Err(err) => return Ok(Err(ApplyError::from(err))),
         };
         let limits = match limits_within(&mut profile, context.mitm) {
             Ok(limits) => limits,
-            Err(err) if report.is_some() => return Ok(Err(not_loaded(err))),
             Err(err) => return Err(Failure::InvalidArguments(err.to_string())),
         };
         Ok(Ok(Read {
             profile,
             limits,
             save,
-            report,
             digest,
         }))
     })
