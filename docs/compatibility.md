@@ -532,11 +532,12 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
   Concord loads only when `mesh.tailscale` runs, so a profile without one never loads it; without the library, startup
   records the failure and dials through `TAILSCALE` fail and say why. Its connections run on Concord's own IP stack,
   as WireGuard's do, which answers a peer's ping of the node.
-  MagicDNS names, split-DNS suffixes, tailnet IPs and accepted subnet routes (excluding routes that overlap the
-  device's own local interface subnets; `accept-routes` defaults to `false`) are claimed ahead of routing mode
-  (`rule`, `global`, `direct`) and rules. A tailnet name decides who resolves it, and the addresses it resolves to decide
-  who carries it: with no exit node set, a name whose every address the running tailnet does not hold (a split-DNS name
-  on a network the device is on itself, or with a public address) follows the mode and the rules and is dialed at the
+  MagicDNS names, split-DNS suffixes, tailnet IPs (those of Tailscale Services too, whatever `accept-routes`
+  says) and accepted subnet routes (excluding routes that overlap the device's own local interface subnets;
+  `accept-routes` defaults to `false`) are claimed ahead of routing mode (`rule`, `global`, `direct`) and rules.
+  A tailnet name decides who resolves it, and the addresses it resolves to decide who carries it: with no exit node
+  set, a name whose every address the running tailnet does not hold (a split-DNS name on a network the device is on
+  itself, or with a public address) follows the mode and the rules and is dialed at the
   address the tailnet answered. The connection stays with `TAILSCALE`, which waits or refuses, while the node is
   starting, reconnecting or being replaced, while the exit node asked for is not in use, for an unassigned address in
   Tailscale's own ranges, and for an address in any subnet route offered since the node last joined that is now
@@ -551,11 +552,11 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
   still resolved locally after routing, as in mihomo). A connection whose inbound names its `proxy:` is not taken to
   `TAILSCALE` by these routing checks; when the named proxy is `DIRECT` and the target is already an address the node
   holds, the `DIRECT` dial or datagram still goes through `TAILSCALE`, as the core's own connections do and a
-  `dialer-proxy`'s streams do; an address `DIRECT` looked up for a name is not. A peer's own address picked by an IP
-  rule's lookup or answered for a `DIRECT` name does not take the connection to the peer; the rules go on. A `direct`
-  node with `smux` hands names to its mux and is not judged. A UDP datagram through `DIRECT` keeps the rules' address
-  only when the rules asked the servers `DIRECT` asks, as in mihomo, and the connection record shows the address a
-  `DIRECT` connection reached: for a name the node carries, the one the node chose for it, and none when a proxy
+  `dialer-proxy`'s streams do; an address `DIRECT` looked up for a name is not. The address of a peer or of a
+  Tailscale Service picked by an IP rule's lookup or answered for a `DIRECT` name does not take the connection there;
+  the rules go on. A `direct` node with `smux` hands names to its mux and is not judged. A UDP datagram through
+  `DIRECT` keeps the rules' address only when the rules asked the servers `DIRECT` asks, as in mihomo, and the
+  connection record shows the address a `DIRECT` connection reached: for a name the node carries, the one the node chose for it, and none when a proxy
   beyond the device resolved the name.
   Tailnet DNS queries are answered from the node's effective DNS snapshot
   without falling back to the tailnet's default resolvers. Tailscale's service addresses `100.100.100.100` and

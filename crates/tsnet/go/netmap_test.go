@@ -162,6 +162,19 @@ func TestDigestLeavesOutRoutesTheNodeDoesNotAccept(t *testing.T) {
 	}
 }
 
+func TestDigestLeavesOutWhatAnExpiredPeerRoutes(t *testing.T) {
+	status := tailnet()
+	for _, peer := range status.Peer {
+		peer.Expired = true
+		peer.AllowedIPs = routes("100.100.20.5/32", "10.1.0.0/16")
+	}
+	for _, peer := range buildDigest(status, nil, &ipn.Prefs{RouteAll: true}).Peers {
+		if len(peer.Routes)+len(peer.HostedAddrs) != 0 {
+			t.Fatalf("an expired peer routes nothing: %+v", peer)
+		}
+	}
+}
+
 func TestDigestOfAnUnchangedTailnetHasTheSameBytes(t *testing.T) {
 	first, _ := json.Marshal(buildDigest(tailnet(), nil, &ipn.Prefs{RouteAll: true}))
 	busier := tailnet()

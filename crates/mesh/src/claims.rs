@@ -1,7 +1,7 @@
 //! Which names and addresses a tailnet holds, worked out once per digest and asked once per
 //! connection or query. The conditions are sing-box's for its `preferred_by` rule item:
 //! a name under a DNS route, a host record, or a single label that a search domain completes;
-//! an address of another peer, or one inside a subnet route the node accepted.
+//! an address of another peer or one it hosts, or one inside a subnet route the node accepted.
 
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
@@ -156,7 +156,7 @@ impl Claims {
         let mut offered = HashSet::new();
         for peer in &digest.peers {
             let name = display_name(peer);
-            for addr in &peer.addrs {
+            for addr in peer.addrs.iter().chain(&peer.hosted_addrs) {
                 peers.insert(unmap(*addr), name.clone());
             }
             for text in &peer.routes {
@@ -464,6 +464,17 @@ mod tests {
             apart.addr(ip("192.168.1.200")).as_deref(),
             Some("192.168.1.128/25")
         );
+    }
+
+    #[test]
+    fn a_service_address_is_the_tailnets_also_on_a_network_it_overlaps() {
+        let mut digest = digest();
+        digest.peers[1].routes.clear();
+        digest.peers[1].hosted_addrs = vec![ip("100.100.20.5")];
+        let claims = Claims::new(&digest, &[(ip("100.100.0.9"), 10)]);
+        assert_eq!(claims.addr(ip("100.100.20.5")).as_deref(), Some("router"));
+        assert_eq!(claims.addr(ip("100.100.20.6")), None);
+        assert!(!claims.has_subnets());
     }
 
     #[test]

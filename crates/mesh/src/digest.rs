@@ -32,6 +32,7 @@ pub struct Peer {
     pub exit_option: bool,
     pub last_seen: String,
     pub key_expiry: String,
+    pub hosted_addrs: Vec<IpAddr>,
     pub routes: Vec<String>,
 }
 
