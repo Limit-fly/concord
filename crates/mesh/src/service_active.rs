@@ -5,7 +5,7 @@ use std::net::IpAddr;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use concord_common::mesh::{MeshClaims, NameClaim};
+use concord_common::mesh::{MeshClaims, NameClaim, Placed};
 use concord_common::sync::lock;
 
 use super::Mesh;
@@ -45,6 +45,14 @@ impl MeshClaims for Mesh {
 
     fn has_subnets(&self) -> bool {
         self.inner.active.load().has_subnets()
+    }
+
+    fn outside(&self, ip: IpAddr) -> bool {
+        self.inner.active.load().outside(ip)
+    }
+
+    async fn place(&self, host: &str, deadline: tokio::time::Instant) -> Option<Placed> {
+        self.inner.active.load_full().place(host, deadline).await
     }
 
     fn completions(&self, host: &str) -> Vec<String> {

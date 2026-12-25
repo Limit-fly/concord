@@ -26,6 +26,8 @@ pub struct Claims {
     own: Vec<IpAddr>,
     routes: Vec<Route>,
     left_out: Vec<LeftOut>,
+    links: Vec<(IpAddr, u8)>,
+    offered: HashSet<(IpAddr, u8)>,
 }
 
 /// A route that was offered and not taken, and the network of the device it overlaps. The
@@ -75,6 +77,17 @@ impl Route {
 
     fn overlaps(&self, net: IpAddr, bits: u8) -> bool {
         same_net(self.net, net, self.bits.min(bits))
+    }
+}
+
+/// `IsTailscaleIP` of `net/tsaddr`.
+fn assigned_by_tailscale(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
+            let [a, b, c, _] = ip.octets();
+            a == 100 && b & 0xc0 == 64 && !(b == 115 && c & 0xfe == 92)
+        }
+        IpAddr::V6(ip) => ip.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0],
     }
 }
 
@@ -140,6 +153,7 @@ impl Claims {
         let mut left_out = Vec::new();
         let mut peers = HashMap::new();
         let mut routes = Vec::new();
+        let mut offered = HashSet::new();
         for peer in &digest.peers {
             let name = display_name(peer);
             for addr in &peer.addrs {
@@ -150,6 +164,7 @@ impl Claims {
                 let Some((net, bits)) = prefix.filter(|(_, bits)| *bits > 0) else {
                     continue;
                 };
+                offered.insert((net, bits));
                 let route = Route {
                     net,
                     bits,
@@ -178,7 +193,28 @@ impl Claims {
             own: own_addrs,
             routes,
             left_out,
+            links,
+            offered,
         }
+    }
+
+    pub(crate) fn remember_offered(&mut self, earlier: &Claims) {
+        self.offered.extend(&earlier.offered);
+    }
+
+    pub(crate) fn offered(&self, ip: IpAddr) -> bool {
+        let ip = unmap(ip);
+        let holds = |(net, bits): &(IpAddr, u8)| same_net(*net, ip, *bits);
+        self.offered.iter().any(holds)
+    }
+
+    pub(crate) fn outside(&self, ip: IpAddr) -> bool {
+        let ip = unmap(ip);
+        let on_link = |(net, bits): &(IpAddr, u8)| same_net(*net, ip, *bits);
+        !self.own.contains(&ip)
+            && self.addr(ip).is_none()
+            && !assigned_by_tailscale(ip)
+            && (self.links.iter().any(on_link) || !self.offered(ip))
     }
 
     /// `Some(true)` when a suffix the tailnet forwards holds `host`, `Some(false)` when one it

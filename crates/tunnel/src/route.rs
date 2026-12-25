@@ -11,8 +11,8 @@ use concord_common::mesh::{
 use concord_common::query_trail::traced;
 use concord_common::scripts::RuleScriptRequest;
 use concord_common::{
-    Address, ConnStep, CoreError, FindProcessMode, Initiator, IpVersion, LookupIps, Network,
-    Outbound, OutboundKind, RouteState, TunnelMode, Underlay,
+    Address, ConnStep, CoreError, FindProcessMode, Initiator, IpVersion, LookupIps, MeshName,
+    Network, Outbound, OutboundKind, RouteState, TunnelMode, Underlay,
 };
 use concord_group::{Outbounds, Resolved, Touch};
 use concord_rules::{MatchCtx, RouteProgram, RuleRef, Run, Step};
@@ -77,7 +77,7 @@ pub(crate) enum MeshClaim {
     /// The address dialed and reported.
     Addr(IpAddr),
     /// The name, which only the network may answer.
-    Name(Arc<str>),
+    Name(Arc<str>, Option<LookupIps>),
 }
 
 pub(crate) struct Decision {
@@ -114,7 +114,7 @@ impl Decision {
     pub(crate) fn claimed_target(&self, flow: &FlowState) -> Option<Address> {
         match &self.claim {
             Some(MeshClaim::Addr(ip)) => Some(Address::Socket(SocketAddr::new(*ip, flow.port))),
-            Some(MeshClaim::Name(name)) => {
+            Some(MeshClaim::Name(name, _)) => {
                 let host = flow.host.as_ref().filter(|host| same_name(host, name))?;
                 Some(Address::Domain(host.clone(), flow.port))
             }
@@ -129,9 +129,12 @@ impl Decision {
         }
     }
 
-    pub(crate) fn claimed_name(&self) -> Option<&str> {
+    pub(crate) fn claimed_name(&self) -> Option<MeshName<'_>> {
         match &self.claim {
-            Some(MeshClaim::Name(name)) => Some(name),
+            Some(MeshClaim::Name(name, answer)) => Some(MeshName {
+                name,
+                answer: answer.as_ref(),
+            }),
             _ => None,
         }
     }
@@ -322,26 +325,34 @@ async fn decide(
         FindProcessMode::Off => flow.process_looked_up = true,
     }
 
+    let mut outside = None;
     if let Some(mesh) = runtime.mesh_for(flow) {
+        let deadline = tokio::time::Instant::now() + DNS_TIMEOUT;
         if let Some(host) = flow.rule_host()
             && let Some(owner) = route_mesh_name(host, mesh).await?
         {
-            let mut decision = mesh_decision(flow, runtime, host_key, touch, owner.clone())?;
-            decision.claim = Some(MeshClaim::Name(owner));
-            return Ok(decision);
-        }
-        if let Some((ip, owner)) = held_ip(flow, mesh) {
+            match crate::target::place_name(flow, mesh, &owner, deadline).await {
+                Ok(ip) => outside = Some(ip),
+                Err(claim) => {
+                    let mut decision = mesh_decision(flow, runtime, host_key, touch, owner)?;
+                    decision.claim = Some(claim);
+                    return Ok(decision);
+                }
+            }
+        } else if let Some((ip, owner)) = held_ip(flow, mesh) {
             return take_ip(flow, runtime, host_key, touch, ip, owner);
         }
     }
 
-    match live.mode {
-        TunnelMode::Direct => return resolve_named(runtime, flow, host_key, touch, "DIRECT"),
-        TunnelMode::Global => return resolve_named(runtime, flow, host_key, touch, "GLOBAL"),
-        TunnelMode::Rule => {}
+    let mut decision = match live.mode {
+        TunnelMode::Direct => resolve_named(runtime, flow, host_key, touch, "DIRECT"),
+        TunnelMode::Global => resolve_named(runtime, flow, host_key, touch, "GLOBAL"),
+        TunnelMode::Rule => match_rules(flow, runtime, touch, host_key).await,
+    }?;
+    if let Some(ip) = outside {
+        decision.claim = Some(MeshClaim::Addr(ip));
     }
-
-    match_rules(flow, runtime, touch, host_key).await
+    Ok(decision)
 }
 
 async fn route_mesh_name(host: &str, mesh: &dyn MeshClaims) -> io::Result<Option<Arc<str>>> {
@@ -567,12 +578,12 @@ fn rematch(
     }
 }
 
-fn pick_ip(ips: &LookupIps) -> Option<IpAddr> {
+pub(crate) fn pick_ip(ips: &LookupIps) -> Option<IpAddr> {
     let pool = if ips.v4.is_empty() { &ips.v6 } else { &ips.v4 };
     pool.choose(&mut rand::rng()).copied()
 }
 
-fn every(ips: &LookupIps) -> impl Iterator<Item = IpAddr> + '_ {
+pub(crate) fn every(ips: &LookupIps) -> impl Iterator<Item = IpAddr> + '_ {
     ips.v4.iter().chain(&ips.v6).copied()
 }
 

@@ -30,7 +30,9 @@ type digest struct {
 	Self           *digestPeer  `json:"self,omitempty"`
 	Peers          []digestPeer `json:"peers"`
 	ExitNode       string       `json:"exit_node,omitempty"`
-	DNS            digestDNS    `json:"dns"`
+	// ExitWanted says an exit node is asked for, also while none is in use.
+	ExitWanted bool      `json:"exit_wanted,omitempty"`
+	DNS        digestDNS `json:"dns"`
 }
 
 type digestPeer struct {
@@ -243,6 +245,7 @@ func (n *node) emitDigestIfChanged(last []byte, status *ipnstate.Status, prefs *
 	if err != nil {
 		return last, err
 	}
+	read.ExitWanted = n.wantedExitNode() != "" || prefersExitNode(prefs)
 	text, err := json.Marshal(read)
 	if err != nil {
 		return last, err
@@ -252,6 +255,11 @@ func (n *node) emitDigestIfChanged(last []byte, status *ipnstate.Status, prefs *
 	}
 	n.emit(C.CTS_EVENT_NETMAP, string(text))
 	return text, nil
+}
+
+func prefersExitNode(prefs *ipn.Prefs) bool {
+	return prefs != nil &&
+		(prefs.ExitNodeID != "" || prefs.ExitNodeIP.IsValid() || prefs.AutoExitNode.IsSet())
 }
 
 // checkedDigest refuses a running tailnet whose effective DNS configuration has not been

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use concord_common::mesh::{MeshClaims, MeshLogin, MeshStatus, NameClaim};
+use concord_common::mesh::{MeshClaims, MeshLogin, MeshStatus, NameClaim, Placed};
 use concord_common::sync::lock;
 use concord_platform::Platform;
 use tokio::sync::watch;
@@ -739,6 +739,14 @@ impl MeshClaims for ScopedClaims {
 
     fn has_subnets(&self) -> bool {
         self.slot.has_subnets()
+    }
+
+    fn outside(&self, ip: IpAddr) -> bool {
+        self.slot.outside(ip)
+    }
+
+    async fn place(&self, host: &str, deadline: tokio::time::Instant) -> Option<Placed> {
+        self.slot.place(host, deadline).await
     }
 
     fn completions(&self, host: &str) -> Vec<String> {

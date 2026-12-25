@@ -5246,6 +5246,10 @@ impl ClaimRig {
     /// `stack_up` says whether the node brings its stack up as it starts; without it the
     /// network claims the name while it has no stack to answer it on.
     async fn new(extra: &str, stack_up: bool) -> ClaimRig {
+        Self::answering([100, 64, 0, 9], "MATCH,DIRECT", extra, stack_up).await
+    }
+
+    async fn answering(answer: [u8; 4], rule: &str, extra: &str, stack_up: bool) -> ClaimRig {
         use concord_mesh::test_support::{StubDnsHandler, TestNodeStarter, spawn_stub};
 
         let (up_port, up_asked, up_srv) = udp_dns_stub(Ipv4Addr::new(192, 0, 2, 99)).await;
@@ -5258,7 +5262,7 @@ impl ClaimRig {
                 Box::pin(async move {
                     let dns: StubDnsHandler = Arc::new(move |id, query, bridge| {
                         mesh_asked.fetch_add(1, Ordering::SeqCst);
-                        let reply = dns_a_reply(query, Some(Ipv4Addr::new(100, 64, 0, 9)));
+                        let reply = dns_a_reply(query, Some(answer.into()));
                         bridge.dns_answer(id, Ok(&reply));
                         true
                     });
@@ -5276,7 +5280,7 @@ impl ClaimRig {
         let cfg = format!(
             "dns:\n  enable: true\n  nameserver:\n    - 127.0.0.1:{up_port}\n\
              mesh:\n  tailscale:\n    enable: true\n    state-dir: ts-plan\n\
-             {extra}rules:\n  - MATCH,DIRECT\n"
+             {extra}rules:\n  - {rule}\n  - MATCH,DIRECT\n"
         );
         std::fs::write(dir.path().join("config.yaml"), cfg).unwrap();
         let engine = engine_with_mesh_starter(quiet_config(), starter);
@@ -5323,12 +5327,12 @@ impl ClaimRig {
         &self,
         dst: &str,
         sniffed: Option<&str>,
+        leaf: &str,
     ) -> (
         concord_common::intercept::Route,
         concord_common::intercept::UpstreamRequest,
     ) {
         use concord_common::intercept::{FlowName, InterceptFlow, UpstreamRequest};
-        use concord_common::mesh::TAILSCALE;
         use concord_common::{ConnTiming, FlowMeta, InboundInfo, InboundKind, Network};
 
         let flow = InterceptFlow {
@@ -5352,7 +5356,7 @@ impl ClaimRig {
         };
         let dialer = self.engine.shared.tunnel.upstream_dialer();
         let route = dialer.route(&request).await.unwrap();
-        assert_eq!(&route.chain[..], [Arc::from(TAILSCALE)]);
+        assert_eq!(&route.chain[..], [Arc::from(leaf)]);
         (route, request)
     }
 
@@ -5417,14 +5421,17 @@ async fn node_udp(relay: Option<&str>) {
 
 /// Routes a request for `dst`, with `sniffed` as the name the rules saw, to the network for the
 /// name it claims, withdraws the name, then dials the saved plan. Returns the dial's error and how
-/// many queries the profile's server and the network's resolver were asked.
+/// many queries the profile's server, and the network's resolver since the withdrawal, were asked.
 async fn withdrawn_saved_plan(
     extra: &str,
     dst: &str,
     sniffed: Option<&str>,
 ) -> (std::io::Error, usize, usize) {
     let rig = ClaimRig::new(extra, true).await;
-    let (route, request) = rig.plan(dst, sniffed).await;
+    let (route, request) = rig
+        .plan(dst, sniffed, concord_common::mesh::TAILSCALE)
+        .await;
+    let placed = rig.mesh_asked.load(Ordering::SeqCst);
     rig.withdraw().await;
     let failure = tokio::time::timeout(Duration::from_secs(10), route.dial(request))
         .await
@@ -5432,7 +5439,7 @@ async fn withdrawn_saved_plan(
         .err()
         .expect("the saved plan must not dial a withdrawn name");
     let (up, mesh) = rig.finish().await;
-    (failure.error, up, mesh)
+    (failure.error, up, mesh - placed)
 }
 
 /// The network claims a name before it has a stack, and a saved plan for the name is dialing
@@ -5443,7 +5450,9 @@ async fn a_saved_plan_awaiting_the_first_stack_is_refused_when_the_name_is_withd
     use std::task::Poll;
 
     let rig = ClaimRig::new("", false).await;
-    let (route, request) = rig.plan(CLAIMED_HOST, None).await;
+    let (route, request) = rig
+        .plan(CLAIMED_HOST, None, concord_common::mesh::TAILSCALE)
+        .await;
     let mut dial = std::pin::pin!(route.dial(request));
     assert!(std::future::poll_fn(|cx| Poll::Ready(dial.as_mut().poll(cx).is_pending())).await);
     rig.withdraw().await;
@@ -5472,9 +5481,50 @@ async fn a_dial_awaiting_the_first_stack_goes_on_once_it_is_up() {
         .await
         .expect("the dial settles once the stack is up");
     assert!(session.is_ok(), "{:?}", session.err());
-    let (up, mesh) = rig.finish().await;
-    assert_eq!(up, 0);
-    assert!(mesh > 0, "the network was not asked the name");
+    assert_eq!(rig.finish().await, (0, ONE_LOOKUP));
+}
+
+const ONE_LOOKUP: usize = 2;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[expect(clippy::disallowed_methods, reason = "a receiver outside the core")]
+async fn a_claimed_name_that_leads_out_of_the_network_is_dialed_where_it_leads() {
+    let rig = ClaimRig::answering([127, 0, 0, 1], "MATCH,DIRECT", "", true).await;
+    let (general, _) = dialers(&rig.engine);
+
+    let service = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let target = Address::Domain(CLAIMED_HOST.into(), service.local_addr().unwrap().port());
+    let (dialed, reached) = tokio::join!(
+        general.connect(RESPECT_RULES, &target, &Unresolved),
+        tokio::time::timeout(Duration::from_secs(5), service.accept())
+    );
+    dialed.unwrap();
+    reached
+        .expect("the connection reached the address")
+        .unwrap();
+
+    let receiver = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let target = Address::Domain(CLAIMED_HOST.into(), receiver.local_addr().unwrap().port());
+    let session = general.bind_udp(RESPECT_RULES, &target).await.unwrap();
+    let mut packet = concord_common::PacketBuf::from_slice(b"datagram");
+    concord_common::send_packet(session.as_ref(), &mut packet, &target)
+        .await
+        .unwrap();
+    let mut buf = [0u8; 16];
+    let got = tokio::time::timeout(Duration::from_secs(5), receiver.recv_from(&mut buf)).await;
+    let (len, _) = got.expect("the datagram reached the address").unwrap();
+    assert_eq!(&buf[..len], b"datagram");
+
+    assert_eq!(rig.finish().await, (0, 2 * ONE_LOOKUP));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claimed_name_with_a_public_address_goes_to_the_users_proxy() {
+    let proxy = "proxies: [{name: relay, type: socks5, server: 127.0.0.1, port: 9}]\n";
+    let rule = "IP-CIDR,203.0.113.0/24,relay";
+    let rig = ClaimRig::answering([203, 0, 113, 9], rule, proxy, true).await;
+    rig.plan(CLAIMED_HOST, None, "relay").await;
+    assert_eq!(rig.finish().await, (0, ONE_LOOKUP));
 }
 
 /// A request routed to the network for a name it claimed keeps that claim when its saved plan

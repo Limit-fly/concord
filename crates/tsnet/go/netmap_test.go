@@ -210,6 +210,31 @@ func TestDigestKeepsTheLastOneWhenARunningTailnetsDNSCannotBeRead(t *testing.T) 
 	}
 }
 
+func TestAnExitNodeIsWantedWhetherConfiguredOrOnlyPreferred(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		configured string
+		prefs      *ipn.Prefs
+		wanted     bool
+	}{
+		{"none", "", &ipn.Prefs{}, false},
+		{"configured", "exit", &ipn.Prefs{}, true},
+		{"preferred by id", "", &ipn.Prefs{ExitNodeID: "gone"}, true},
+		{"preferred by address", "", &ipn.Prefs{ExitNodeIP: netip.MustParseAddr("100.64.0.9")}, true},
+		{"automatic", "", &ipn.Prefs{AutoExitNode: "any"}, true},
+	} {
+		testReset()
+		n := &node{cb: testCallbacks(), gate: newGate(), cfg: nodeConfig{ExitNode: c.configured}}
+		sent, err := n.emitDigestIfChanged(nil, &ipnstate.Status{BackendState: "Starting"}, c.prefs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(string(sent), `"exit_wanted":true`); got != c.wanted {
+			t.Errorf("%s: wanted %v in %s", c.name, got, sent)
+		}
+	}
+}
+
 func ask(t *testing.T, h int64, id uint64, request string) (string, string) {
 	t.Helper()
 	before := testReplies()

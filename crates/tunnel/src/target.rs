@@ -2,16 +2,17 @@ use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
-use concord_common::mesh::TAILSCALE;
+use concord_common::mesh::{MeshClaims, TAILSCALE, same_name};
 use concord_common::packet::{PacketSession, UdpIp, UdpTarget};
 use concord_common::{
-    Address, CoreError, DialCx, DialEnv, DnsMode, Found, Initiator, Network, Outbound, candidates,
+    Address, ConnStep, CoreError, DialCx, DialEnv, DnsMode, Found, Initiator, Network, Outbound,
+    candidates,
 };
 use concord_group::Touch;
 use tokio::time::Instant;
 
 use crate::flow::FlowState;
-use crate::route::{Decision, MeshClaim, take_ip};
+use crate::route::{Decision, MeshClaim, every, pick_ip, take_ip};
 use crate::runtime::Runtime;
 
 /// One attempt's target, where it came from, and the environment it is dialed in.
@@ -89,6 +90,34 @@ impl Via {
         let wire = nodes.associate_via(TAILSCALE, &inner, target.addr).await?;
         Ok((wire, target))
     }
+}
+
+/// The address to dial by rule when the network answers `owner` but does not carry it.
+pub(crate) async fn place_name(
+    flow: &mut FlowState,
+    mesh: &dyn MeshClaims,
+    owner: &Arc<str>,
+    deadline: Instant,
+) -> Result<IpAddr, MeshClaim> {
+    let name = |answer| MeshClaim::Name(owner.clone(), answer);
+    let Some(host) = flow.host.clone() else {
+        let outside = flow.dst_ip.filter(|ip| mesh.outside(*ip));
+        return outside.ok_or_else(|| name(None));
+    };
+    if flow.cached_only || !same_name(&host, owner) {
+        return Err(name(None));
+    }
+    flow.timing.mark(ConnStep::DnsStart);
+    let placed = mesh.place(&host, deadline).await;
+    flow.timing.mark(ConnStep::DnsEnd);
+    let placed = placed.ok_or_else(|| name(None))?;
+    let Some(ip) = pick_ip(&placed.ips).filter(|_| placed.outside) else {
+        return Err(name(Some(placed.ips)));
+    };
+    flow.dst_ip = Some(ip);
+    flow.ip_resolved = true;
+    flow.resolved = every(&placed.ips).collect();
+    Ok(ip)
 }
 
 /// The address a flow is dialed at: what the joined network took it for, else a hosts entry

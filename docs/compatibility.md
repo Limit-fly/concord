@@ -534,8 +534,17 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
   as WireGuard's do, which answers a peer's ping of the node.
   MagicDNS names, split-DNS suffixes, tailnet IPs and accepted subnet routes (excluding routes that overlap the
   device's own local interface subnets; `accept-routes` defaults to `false`) are claimed ahead of routing mode
-  (`rule`, `global`, `direct`) and rules. A connection with only a domain outside the tailnet is not resolved for the
-  subnet routes ahead of the rules: the address an IP rule's lookup picks, or the answer a `DIRECT` attempt (including
+  (`rule`, `global`, `direct`) and rules. A tailnet name decides who resolves it, and the addresses it resolves to decide
+  who carries it: with no exit node set, a name whose every address the running tailnet does not hold (a split-DNS name
+  on a network the device is on itself, or with a public address) follows the mode and the rules and is dialed at the
+  address the tailnet answered. The connection stays with `TAILSCALE`, which waits or refuses, while the node is
+  starting, reconnecting or being replaced, while the exit node asked for is not in use, for an unassigned address in
+  Tailscale's own ranges, and for an address in any subnet route offered since the node last joined that is now
+  withdrawn or left out, unless the device's own interface subnet holds that address. So an address the device reaches
+  only through a local router, inside a route left out for overlapping, is still refused by name. Where the device's own
+  subnet is wider than the route (`10.0.0.0/8` against `10.200.0.0/16`), the route is left out whole and its addresses
+  follow the mode and the rules, by name as by IP, with no longest-prefix match between the two. A connection with only a
+  domain outside the tailnet is not resolved for the subnet routes ahead of the rules: the address an IP rule's lookup picks, or the answer a `DIRECT` attempt (including
   `direct` mode and a smart group falling back to `DIRECT`) is sent to, looked up once on that dial's servers and IP
   version, sends it to `TAILSCALE` when an address the dial may try (for a UDP datagram, the one address it is sent to)
   falls in an accepted route; a domain a rule sends to a remote proxy stays with that proxy (a UDP datagram to it is

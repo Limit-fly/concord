@@ -503,6 +503,13 @@ impl DialEnv {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct MeshName<'a> {
+    pub name: &'a str,
+    /// What the network answered for it, when routing asked.
+    pub answer: Option<&'a LookupIps>,
+}
+
 pub struct DialCx<'a> {
     pub env: &'a DialEnv,
     pub initiator: Initiator,
@@ -513,7 +520,7 @@ pub struct DialCx<'a> {
     barred: Option<&'a str>,
     trace: Option<&'a ConnTiming>,
     found: Option<&'a Found>,
-    mesh_name: Option<&'a str>,
+    mesh_name: Option<MeshName<'a>>,
     /// The inbound's source and arrival address, for DIRECT's own socket to refuse a loop.
     pub inbound: Option<(SocketAddr, Option<SocketAddr>)>,
     /// Where the attempt's target was reached, told by the dialer that reached it; a remote
@@ -577,12 +584,12 @@ impl<'a> DialCx<'a> {
 
     /// The name the joined network claimed when the flow was routed: only the network may
     /// answer it, so a dial that finds the claim withdrawn fails instead of asking elsewhere.
-    pub fn with_mesh_name(mut self, name: Option<&'a str>) -> Self {
+    pub fn with_mesh_name(mut self, name: Option<MeshName<'a>>) -> Self {
         self.mesh_name = name;
         self
     }
 
-    pub fn mesh_name(&self) -> Option<&'a str> {
+    pub fn mesh_name(&self) -> Option<MeshName<'a>> {
         self.mesh_name
     }
 

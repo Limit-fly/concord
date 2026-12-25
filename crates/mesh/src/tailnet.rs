@@ -60,7 +60,7 @@ impl Tailnet {
         links: &[(IpAddr, u8)],
     ) -> Result<Option<SuffixWrite>, serde_json::Error> {
         let digest: Digest = serde_json::from_str(digest)?;
-        let claims = Claims::new(&digest, links);
+        let claims = self.claims(&digest, links);
         for LeftOut { route, link } in self.newly_left_out(&claims) {
             tracing::warn!(
                 "[Tailscale] the route {route} is left out: it overlaps this device's own network {link}"
@@ -79,6 +79,14 @@ impl Tailnet {
             reported: true,
         });
         Ok(persist)
+    }
+
+    fn claims(&self, digest: &Digest, links: &[(IpAddr, u8)]) -> Claims {
+        let mut claims = Claims::new(digest, links);
+        if digest.running() || digest.starting() {
+            claims.remember_offered(&self.snapshot.claims);
+        }
+        claims
     }
 
     /// The routes `claims` leaves out that the last digest did not, which are the ones to
@@ -115,7 +123,7 @@ impl Tailnet {
         if !current.reported || !current.digest.running() {
             return;
         }
-        let claims = Claims::new(&current.digest, links);
+        let claims = self.claims(&current.digest, links);
         for LeftOut { route, link } in self.newly_left_out(&claims) {
             tracing::warn!(
                 "[Tailscale] the route {route} is left out: it overlaps this device's own network {link}"

@@ -15,6 +15,8 @@ pub struct Digest {
     pub own: Option<Peer>,
     pub peers: Vec<Peer>,
     pub exit_node: String,
+    /// An exit node is asked for, whether or not one is in use.
+    pub exit_wanted: bool,
     pub dns: Dns,
 }
 
