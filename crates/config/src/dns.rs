@@ -502,6 +502,7 @@ pub struct DnsConfig {
     pub fake_ip_filter_rules: Vec<RuleDef>,
     pub fake_ip_filter_mode: FakeIpFilterMode,
     pub fake_ip_ttl: u32,
+    pub fake_ip_disable_mapping: bool,
     pub fallback: Vec<Upstream>,
     pub fallback_lazy_query: bool,
     pub fallback_filter: FallbackFilter,

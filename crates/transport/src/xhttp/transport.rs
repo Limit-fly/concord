@@ -19,7 +19,7 @@ use super::request::Built;
 use super::{BoxRead, BoxWrite};
 use crate::DialFn;
 use crate::h2io::{
-    ClientSlot, H2Reader, H2Writer, Incoming, StreamGuard, client_builder_within, h2_io_error,
+    ClientSlot, H2Reader, H2Writer, Incoming, StreamGuard, client_builder_with, h2_io_error,
 };
 use crate::http1::invalid;
 
@@ -34,6 +34,7 @@ pub(crate) struct H2Transport {
     tasks: Tasks,
     keep_alive: Option<Duration>,
     windows: Option<concord_common::H2WindowLimit>,
+    stream_window: u32,
     slot: ClientSlot,
 }
 
@@ -42,7 +43,7 @@ impl H2Transport {
         self.slot
             .ready_sender_for(
                 &self.dial,
-                &client_builder_within(self.windows),
+                &client_builder_with(self.stream_window, self.windows),
                 &self.tasks,
                 self.keep_alive,
                 scope,
@@ -136,6 +137,7 @@ impl Transport {
         period: i64,
         tasks: Tasks,
         windows: Option<concord_common::H2WindowLimit>,
+        stream_window: u32,
     ) -> Arc<Transport> {
         if http1 {
             return Arc::new(Transport::H1(H1Transport::new(dial)));
@@ -150,6 +152,7 @@ impl Transport {
             tasks,
             keep_alive,
             windows,
+            stream_window,
             slot: ClientSlot::new(),
         }))
     }
@@ -446,6 +449,7 @@ mod tests {
                 0,
                 concord_common::Tasks::current(Default::default(), Default::default()),
                 None,
+                0,
             )
         });
         (ReuseManager::new(&reuse, maker).unwrap(), made)
@@ -533,6 +537,7 @@ mod tests {
                 0,
                 concord_common::Tasks::current(Default::default(), Default::default()),
                 None,
+                0,
             )
         });
         (ReuseManager::new(&reuse, maker).unwrap(), ends)
@@ -635,6 +640,7 @@ mod tests {
                 0,
                 concord_common::Tasks::current(Default::default(), Default::default()),
                 None,
+                0,
             )
         });
         let bad = XhttpReuse {
@@ -693,6 +699,7 @@ mod tests {
                 0,
                 concord_common::Tasks::current(Default::default(), Default::default()),
                 None,
+                0,
             )
         });
         let manager = ReuseManager::new(&XhttpReuse::default(), maker).unwrap();
@@ -780,6 +787,7 @@ mod tests {
                 0,
                 concord_common::Tasks::current(Default::default(), Default::default()),
                 None,
+                0,
             )
         });
         let manager = ReuseManager::new(&XhttpReuse::default(), maker).unwrap();
@@ -903,6 +911,7 @@ mod tests {
                 0,
                 concord_common::Tasks::current(Default::default(), Default::default()),
                 None,
+                0,
             )
         });
         let manager = ReuseManager::new(&XhttpReuse::default(), maker).unwrap();
@@ -1027,6 +1036,7 @@ mod tests {
                 0,
                 concord_common::Tasks::current(Default::default(), Default::default()),
                 None,
+                0,
             )
         });
         let manager = ReuseManager::new(&XhttpReuse::default(), maker).unwrap();

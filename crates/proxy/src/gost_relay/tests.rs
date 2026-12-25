@@ -16,7 +16,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
 
 #[test]
 fn gost_relay_connect_and_forward_requests_match_mihomo() {
-    // mihomo transport/gost/relay.go:231-285 writes auth, address, then network.
+    // mihomo transport/gost/relay.go:262-316 writes auth, address, then network.
     let target = Address::new("example.com", 443);
     let mut expected = vec![1, 1, 0, 30, 1, 0, 4, 1, b'u', 1, b'p', 2, 0, 15, 3, 11];
     expected.extend_from_slice(b"example.com");
@@ -282,4 +282,127 @@ async fn read_smux_header(io: &mut Box<dyn TestIo>, len: usize) {
 async fn write_smux_header(io: &mut Box<dyn TestIo>, len: usize) {
     let [a, b] = (len as u16).to_le_bytes();
     io.write_all(&[1, 2, a, b, 3, 0, 0, 0]).await.unwrap();
+}
+
+async fn read_message(io: &mut Box<dyn TestIo>) -> Vec<u8> {
+    let mut head = [0; 2];
+    io.read_exact(&mut head).await.unwrap();
+    assert_eq!(head[1] & 0x80, 0x80, "a client masks its frames");
+    let mut len = usize::from(head[1] & 0x7f);
+    if len == 126 {
+        len = usize::from(io.read_u16().await.unwrap());
+    }
+    let mut mask = [0; 4];
+    io.read_exact(&mut mask).await.unwrap();
+    let mut data = vec![0; len];
+    io.read_exact(&mut data).await.unwrap();
+    for (byte, key) in data.iter_mut().zip(mask.iter().cycle()) {
+        *byte ^= key;
+    }
+    data
+}
+
+#[tokio::test]
+async fn gost_relay_runs_over_websocket_with_smux_inside() {
+    for (tls, mux, headers, sni) in [
+        (false, false, false, None),
+        (false, true, true, None),
+        (true, false, true, None),
+        (true, true, true, Some("localhost")),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let target = Address::new("127.0.0.1", 53);
+        let request = wire::request(Some(&target), false, "", "").unwrap();
+        let framed = |data: &[u8]| {
+            let mut out = Vec::new();
+            if mux {
+                let [a, b] = (data.len() as u16).to_le_bytes();
+                out.extend([1, 2, a, b, 3, 0, 0, 0]);
+            }
+            out.extend(data);
+            out
+        };
+        let mut want = if mux {
+            vec![1, 0, 0, 0, 3, 0, 0, 0]
+        } else {
+            Vec::new()
+        };
+        want.extend(framed(&request));
+        want.extend(framed(b"hi"));
+        let reply = framed(&[1, 0, 0, 0, b'o', b'k']);
+        let (mut config, _) = concord_test_support::localhost_tls(rustls::DEFAULT_VERSIONS);
+        config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        let server = tokio::spawn(async move {
+            let (io, _) = listener.accept().await.unwrap();
+            let mut io: Box<dyn TestIo> = if tls {
+                let io = acceptor.accept(io).await.unwrap();
+                // mihomo takes `sni`, then the `Host` header, then the server.
+                let name = io.get_ref().1.server_name();
+                assert_eq!(name, Some(sni.unwrap_or("edge.example")));
+                assert_eq!(io.get_ref().1.alpn_protocol(), Some(b"http/1.1".as_slice()));
+                Box::new(io)
+            } else {
+                Box::new(io)
+            };
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(io.read_u8().await.unwrap());
+            }
+            let head = String::from_utf8(head).unwrap();
+            let (path, host) = if headers {
+                ("/relay", "\r\nHost: edge.example\r\n")
+            } else {
+                ("/ws", "\r\nHost: 127.0.0.1")
+            };
+            assert!(
+                head.starts_with(&format!("GET {path} HTTP/1.1\r\n")),
+                "{head}"
+            );
+            assert!(head.contains(host), "{head}");
+            io.write_all(b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
+                .await
+                .unwrap();
+            let mut got = Vec::new();
+            while got.len() < want.len() {
+                got.extend(read_message(&mut io).await);
+            }
+            assert_eq!(got, want);
+            io.write_all(&[0x82, reply.len() as u8]).await.unwrap();
+            io.write_all(&reply).await.unwrap();
+            io.flush().await.unwrap();
+            io
+        });
+        let mut config = json!({"name":"relay", "type":"gost-relay", "server":"127.0.0.1", "port":port,
+            "ws":true, "mux":mux, "tls":tls, "skip-cert-verify":true, "dialer-proxy":"hop"});
+        if headers {
+            config["ws-opts"] = json!({"path":"/relay", "headers":{"Host":"edge.example"}});
+        }
+        if let Some(sni) = sni {
+            config["sni"] = json!(sni);
+        }
+        let ProxyParse::Ok(def) =
+            parse_proxy(config.as_object().unwrap(), &Capabilities::full()).unwrap()
+        else {
+            panic!("quarantined")
+        };
+        let ctx = BuildCtx::new(
+            TrustStore::new(b"", Vec::new()),
+            crate::testing::test_tasks(),
+        );
+        let outbound = crate::build_outbound(&def, &ctx).unwrap();
+        let env = test_env_with(Arc::new(LoopbackHop::default()));
+        let cx = DialCx::new(&env, Initiator::App, None);
+        let exchange = async {
+            let mut stream = opened(outbound.connect(&cx, &target)).await;
+            stream.write_all(b"hi").await.unwrap();
+            let mut received = [0; 2];
+            stream.read_exact(&mut received).await.unwrap();
+            assert_eq!(&received, b"ok");
+            let _io = server.await.unwrap();
+        };
+        let done = tokio::time::timeout(std::time::Duration::from_secs(10), exchange).await;
+        done.expect("the relay answers over the websocket");
+    }
 }

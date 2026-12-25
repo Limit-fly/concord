@@ -72,6 +72,24 @@ fn opt_text(f: &mut Fields<'_>, key: &str) -> R<Option<String>> {
     Ok(f.opt_string(key)?)
 }
 
+fn receive_buffer(f: &mut Fields<'_>, side: &str) -> R<Option<u32>> {
+    let key = "max-receive-buffer-per-stream";
+    if !f.has(key) {
+        return Ok(None);
+    }
+    let bytes: i128 = f.loose(key, 0)?;
+    // A flow-control window holds no more (RFC 9113 §6.9.1).
+    let window = i32::try_from(bytes)
+        .ok()
+        .and_then(|n| u32::try_from(n).ok());
+    match window {
+        Some(window) => Ok(Some(window)),
+        None => Err(Fail::Hard(ConfigError::new(format!(
+            "xhttp {side}{key} must be between 0 and 2147483647 bytes"
+        )))),
+    }
+}
+
 fn xhttp_download(mut d: Fields<'_>, caps: &Capabilities) -> R<XhttpDownload> {
     if restls_asked(&mut d)? {
         return quarantine("option 'download-settings.restls-opts' is not supported by this core");
@@ -91,6 +109,7 @@ fn xhttp_download(mut d: Fields<'_>, caps: &Capabilities) -> R<XhttpDownload> {
         path: opt_text(&mut d, "path")?,
         host: opt_text(&mut d, "host")?,
         headers,
+        max_receive_buffer_per_stream: receive_buffer(&mut d, "download-settings.")?,
         reuse: reuse_settings(&mut d, "reuse-settings")?,
         server: opt_text(&mut d, "server")?,
         port: d.opt_u16("port")?,
@@ -138,6 +157,7 @@ fn xhttp_opts(f: &mut Fields<'_>, caps: &Capabilities) -> R<XhttpOpts> {
         uplink_chunk_size: o.string("uplink-chunk-size")?,
         sc_max_each_post_bytes: o.string("sc-max-each-post-bytes")?,
         sc_min_posts_interval_ms: o.string("sc-min-posts-interval-ms")?,
+        max_receive_buffer_per_stream: receive_buffer(&mut o, "")?.unwrap_or(0),
         reuse: reuse_settings(&mut o, "reuse-settings")?,
         download: match o.sub("download-settings")? {
             Some(d) => Some(Box::new(xhttp_download(d, caps)?)),

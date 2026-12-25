@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use concord_common::serve::HANDSHAKE_TIMEOUT;
-use concord_common::{BoxStream, Tasks};
+use concord_common::{BoxStream, PeekedStream, Tasks};
 use h2::server::SendResponse;
 use h3::error::Code;
 use http::{HeaderMap, HeaderValue, Request, Response, StatusCode, header};
@@ -17,10 +17,14 @@ use tokio::sync::watch;
 use tokio::time::{Instant, timeout};
 use tokio_util::sync::CancellationToken;
 
+pub use crate::http1::canonical_key;
+
 use crate::h2io::{H2Body, Incoming, h2_io_error};
 use crate::h3io::{H3Body, H3Response, H3Upload, H3Writer, Keep, Receive, ServerRecv, ServerSend};
+use crate::http1::HeadReader;
 use crate::server::{
-    self, Counted, H2Deadline, PREFACE, count_stream, serve_h2_streams, server_builder, stamp_date,
+    self, Counted, H2Deadline, PREFACE, count_stream, read_preface, serve_h2_streams,
+    server_builder, stamp_date,
 };
 
 const STREAM_WINDOW: u32 = 6 << 20;
@@ -118,6 +122,24 @@ fn response(status: StatusCode, mut headers: HeaderMap) -> Response<()> {
     *response.status_mut() = status;
     *response.headers_mut() = headers;
     response
+}
+
+pub enum Opening {
+    H2(BoxStream),
+    H1 { head: Vec<u8>, stream: BoxStream },
+}
+
+/// The caller bounds the wait.
+pub async fn open(mut stream: BoxStream, max_head: u32) -> io::Result<Opening> {
+    let (is_h2, read) = read_preface(&mut stream).await?;
+    if is_h2 {
+        return Ok(Opening::H2(Box::new(PeekedStream::new(read, stream))));
+    }
+    let limit = usize::try_from(max_head).unwrap_or(usize::MAX);
+    let mut reader = HeadReader::with_limit(limit).with_initial(read);
+    let head = reader.read_head(&mut stream).await?;
+    let stream = Box::new(PeekedStream::new(reader.into_rest(), stream));
+    Ok(Opening::H1 { head, stream })
 }
 
 /// `on_request` has [`HANDSHAKE_TIMEOUT`] to answer, so a tunnel it accepts needs its own task.

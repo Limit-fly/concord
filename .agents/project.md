@@ -48,7 +48,7 @@ core; FlClash, the main host, adapts to it.
 | Owner | Owns |
 |---|---|
 | Concord `crates/proto` | Wire types, error kinds, the method registry (execution class, cancellation, streams, capabilities) and the generated schema |
-| Concord `crates/api`, `rpc`, `ipc`, `ffi` | Typed methods over the engine; JSON-RPC dispatch, cancellation and credit-based streams; the socket or pipe framing and token handshake; the C ABI that Android and Dart FFI share |
+| Concord `crates/api`, `rpc`, `message`, `ipc`, `ffi` | Typed methods over the engine; their dispatch; JSON-RPC sessions, cancellation and credit-based streams, which neither know the engine nor link it; the socket or pipe framing and token handshake; the C ABI that Android and Dart FFI share |
 | Concord `crates/embed` | What every in-process binary does alike: the runtime, the core's assembly and its once-per-process start |
 | Concord `bins/desktop`, `bins/android`, `bins/ios`, `bins/ohos` | The `concord` executable, the `libconcord.so` C libraries for Android and HarmonyOS and the `libconcord_ios.a` C library for iOS: argument parsing, signals, platform hooks |
 | Concord engine | Engine state (`created → initialized → configured → running`, or `failed`) and the route counters; the Core is the source of truth for both |

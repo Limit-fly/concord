@@ -24,8 +24,9 @@ fn a_naive_listener_reads_its_users_and_tls() {
             panic!("naive")
         };
         assert_eq!(server.users, [("alice".to_owned(), "secret".to_owned())]);
-        assert_eq!(server.tls.tls.client_auth, ClientAuth::RequireAndVerify);
-        assert_eq!(server.tls.ech_key, "e");
+        let tls = server.tls.unwrap();
+        assert_eq!(tls.tls.client_auth, ClientAuth::RequireAndVerify);
+        assert_eq!(tls.ech_key, "e");
         assert!(server.networks.tcp && !server.networks.udp);
     }
 }
@@ -54,6 +55,32 @@ fn a_naive_listener_names_its_networks_and_congestion() {
 }
 
 #[test]
+fn a_naive_listener_without_a_certificate_warns_unless_only_this_machine_reaches_it() {
+    for (listen, warned) in [
+        ("127.0.0.1", false),
+        ("::1", false),
+        ("::ffff:127.0.0.1", false),
+        ("", true),
+        ("::", true),
+        ("192.0.2.1", true),
+    ] {
+        let extra = json!({"certificate": "", "private-key": "", "listen": listen});
+        let (defs, report) = load(json!([naive(extra)]));
+        let ListenerKind::Naive(server) = &defs.listeners[0].kind else {
+            panic!("naive")
+        };
+        assert_eq!(server.tls, None);
+        let told = report
+            .read(crate::Platform::TARGET)
+            .iter()
+            .any(|w| w.code() == "listener_option" && w.message().contains("unencrypted"));
+        assert_eq!(told, warned, "{listen:?}");
+    }
+    let secure = load(json!([naive(json!({}))])).1;
+    assert!(secure.read(crate::Platform::TARGET).is_empty());
+}
+
+#[test]
 fn a_naive_listener_refuses_what_mihomo_refuses() {
     let named = |name: &str| json!({"users": [{"username": name, "password": "p"}]});
     for (extra, reason) in [
@@ -63,8 +90,8 @@ fn a_naive_listener_refuses_what_mihomo_refuses() {
         (json!({"certificate": ""}), "set together"),
         (json!({"private-key": ""}), "set together"),
         (
-            json!({"certificate": "", "private-key": ""}),
-            "without a certificate",
+            json!({"certificate": "", "private-key": "", "network": ["tcp", "udp"]}),
+            "QUIC requires a certificate",
         ),
         (
             json!({"certificate": "", "private-key": "", "ech-key": "e"}),

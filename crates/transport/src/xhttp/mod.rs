@@ -53,6 +53,7 @@ pub struct XhttpDownload {
     pub headers: Vec<(String, String)>,
     pub reuse: Option<XhttpReuse>,
     pub keep_alive_period: i64,
+    pub stream_window: u32,
     pub http1: bool,
     pub dial: XhttpDial,
 }
@@ -109,12 +110,13 @@ fn side(
     tasks: &Tasks,
     windows: Option<concord_common::H2WindowLimit>,
 ) -> io::Result<Side> {
-    let (http1, period) = (opts.http1, opts.keep_alive_period);
+    let (http1, period, stream_window) = (opts.http1, opts.keep_alive_period, opts.stream_window);
     let tasks = tasks.clone();
     let make: Maker = match dial {
-        XhttpDial::Tcp(dial) => {
-            Arc::new(move || Transport::within(http1, dial.clone(), period, tasks.clone(), windows))
-        }
+        XhttpDial::Tcp(dial) => Arc::new(move || {
+            let (dial, tasks) = (dial.clone(), tasks.clone());
+            Transport::within(http1, dial, period, tasks, windows, stream_window)
+        }),
         XhttpDial::Quic(dial) => Arc::new(move || Transport::h3(dial.clone(), tasks.clone())),
     };
     let manager = opts
@@ -163,6 +165,7 @@ impl XhttpClient {
                 down_opts.reuse = download.reuse;
                 down_opts.keep_alive_period = download.keep_alive_period;
                 down_opts.http1 = download.http1;
+                down_opts.stream_window = download.stream_window;
                 side(
                     &down_opts,
                     settings.clone(),

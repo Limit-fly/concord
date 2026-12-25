@@ -25,7 +25,9 @@ use serde_json::Value;
 use super::types::*;
 use crate::Map;
 use crate::error::{ConfigError, Result};
+use crate::host_settings::HostSettings;
 use crate::lenient::Fields;
+use crate::report::Platform;
 
 pub const T0_PROXY_TYPES: &[&str] = &[
     "direct",
@@ -68,6 +70,8 @@ const T2_SS_PLUGINS: &[&str] = &["restls", "kcptun"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Capabilities {
+    /// Whose rules a profile is read and reported by.
+    pub platform: Platform,
     pub proxy_types: Vec<&'static str>,
     pub transports: Vec<&'static str>,
     pub rule_types: Vec<&'static str>,
@@ -79,6 +83,7 @@ pub struct Capabilities {
 impl Capabilities {
     pub fn full() -> Capabilities {
         Capabilities {
+            platform: Platform::TARGET,
             proxy_types: T0_PROXY_TYPES
                 .iter()
                 .chain(T1_PROXY_TYPES)
@@ -94,6 +99,7 @@ impl Capabilities {
 
     pub fn tier0() -> Capabilities {
         Capabilities {
+            platform: Platform::TARGET,
             proxy_types: T0_PROXY_TYPES.to_vec(),
             transports: T0_NETWORKS.to_vec(),
             rule_types: crate::rule::T0_RULE_TYPES.to_vec(),
@@ -156,7 +162,7 @@ pub fn parse_proxy(map: &Map, caps: &Capabilities) -> Result<ProxyParse> {
     f.require("name");
     let name = f.string("name")?;
     match parse_typed(&mut f, type_name, caps) {
-        Ok((kind, common, smux)) => {
+        Ok((kind, mut common, smux)) => {
             // Provider overrides can set these even on protocols that do not read them.
             f.note_unknown(|key| {
                 matches!(
@@ -169,8 +175,9 @@ pub fn parse_proxy(map: &Map, caps: &Capabilities) -> Result<ProxyParse> {
                         | "name-cert-verify"
                 )
             });
-            let ignored = f.take_ignored();
+            let mut ignored = f.take_ignored();
             f.finish()?;
+            ignored.extend(HostSettings::of(caps.platform).node(&mut common));
             Ok(ProxyParse::Ok(Box::new(ProxyDef {
                 name,
                 common,
@@ -1458,6 +1465,56 @@ mod jls_tests {
             assert!(
                 parse_proxy(node.as_object().unwrap(), &Capabilities::full()).is_err(),
                 "{config:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_xhttp_receive_buffer_is_bounded_and_inherited_by_the_download_side() {
+        let read = |main: Value, download: Value| {
+            let node = json!({"name": "x", "type": "vless", "server": "h", "port": 443,
+                "uuid": "00000000-0000-4000-8000-000000000001", "network": "xhttp",
+                "xhttp-opts": {"max-receive-buffer-per-stream": main,
+                    "download-settings": download}});
+            match parse_proxy(node.as_object().unwrap(), &Capabilities::full()) {
+                Ok(ProxyParse::Ok(def)) => match def.kind {
+                    ProxyKind::Vless(opts) => match opts.transport {
+                        Transport::Xhttp(xhttp) => Ok((
+                            xhttp.max_receive_buffer_per_stream,
+                            xhttp.download.unwrap().max_receive_buffer_per_stream,
+                        )),
+                        other => panic!("{other:?}"),
+                    },
+                    other => panic!("{other:?}"),
+                },
+                Ok(_) => panic!("quarantined"),
+                Err(err) => Err(err.to_string()),
+            }
+        };
+        let key = "max-receive-buffer-per-stream";
+        assert_eq!(
+            read(json!(8 << 20), json!({"path": "/"})),
+            Ok((8 << 20, None))
+        );
+        assert_eq!(read(json!(0), json!({key: 0})), Ok((0, Some(0))));
+        assert_eq!(
+            read(json!(2_147_483_647), json!({key: 1})),
+            Ok((2_147_483_647, Some(1)))
+        );
+        for bad in [json!(-1), json!(2_147_483_648_u32)] {
+            let main = read(bad.clone(), json!({"path": "/"})).unwrap_err();
+            assert!(
+                main.contains(&format!(
+                    "xhttp {key} must be between 0 and 2147483647 bytes"
+                )),
+                "{main}"
+            );
+            let download = read(json!(0), json!({key: bad})).unwrap_err();
+            assert!(
+                download.contains(&format!(
+                    "xhttp download-settings.{key} must be between 0 and 2147483647 bytes"
+                )),
+                "{download}"
             );
         }
     }

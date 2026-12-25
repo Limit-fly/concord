@@ -7,8 +7,8 @@ use tokio::sync::{Semaphore, mpsc};
 use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 
-use crate::dispatch::Encoded;
 use crate::envelope::{event_params, notification, resync_params};
+use crate::service::Encoded;
 
 pub struct Pump {
     pub sub: u64,

@@ -19,7 +19,8 @@ doctest = false
 [dependencies]
 concord-easytier-abi = { path = "../../crates/easytier-abi" }
 # EasyTier is not on crates.io; this is the revision mihomo's easytier-go embeds.
-easytier-core = { git = "https://github.com/EasyTier/EasyTier", rev = "2abb1676b475947e46c527b57acc5f296cb48482", default-features = false, features = ["aes-gcm", "chacha20", "dhcp-ipv4", "proxy-smoltcp-stack", "tcp-hole-punch"] }
+# `ring-crypto` serves every cipher; the `aes-gcm` feature would run in software on aarch64.
+easytier-core = { git = "https://github.com/EasyTier/EasyTier", rev = "2abb1676b475947e46c527b57acc5f296cb48482", default-features = false, features = ["dhcp-ipv4", "proxy-smoltcp-stack", "ring-crypto", "tcp-hole-punch"] }
 easytier-proto = { git = "https://github.com/EasyTier/EasyTier", rev = "2abb1676b475947e46c527b57acc5f296cb48482", default-features = false, features = ["core"] }
 anyhow = "1"
 async-trait = "0.1"

@@ -19,7 +19,7 @@ use crate::server::{Certs, ClientAuth, EchCerts, EchKeys, ServerOptions, TcpCert
 use crate::{ClientFingerprint, TlsConn, TlsConnector, TlsOptions};
 
 const PUBLIC_NAME: &str = "public.ech.test";
-const INNER_NAME: &str = "inner.ech.test";
+pub(super) const INNER_NAME: &str = "inner.ech.test";
 
 fn certs_for(
     kind: ServerKind,
@@ -203,14 +203,14 @@ fn ech_key_pem_parser_validates_format_and_rejects_non_x25519_kem() {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum ServerKind {
+pub(super) enum ServerKind {
     Rustls,
     BoringEch,
 }
 
-type BuiltServer = (TlsServer, Option<(Vec<u8>, Arc<EchKeys>)>);
+pub(super) type BuiltServer = (TlsServer, Option<(Vec<u8>, Arc<EchKeys>)>);
 
-fn build_server(
+pub(super) fn build_server(
     kind: ServerKind,
     leaf: &super::support::Leaf,
     client_auth: ClientAuth,
@@ -261,7 +261,7 @@ fn rustls_client(
     tokio_rustls::TlsConnector::from(Arc::new(cfg))
 }
 
-async fn roundtrip_pair(
+pub(super) async fn roundtrip_pair(
     server: &TlsServer,
     connector: &tokio_rustls::TlsConnector,
     name: &str,

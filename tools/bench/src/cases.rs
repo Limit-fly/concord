@@ -6,6 +6,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
+mod reality;
 mod singbox;
 
 #[derive(Clone, Copy, Debug)]
@@ -106,6 +107,11 @@ pub const ALL: &[Spec] = &[
     ),
     spec("vless-jls", true, "vless over TCP JLS"),
     spec(
+        "vless-reality-vision",
+        true,
+        "vless with Vision over REALITY, whose dest is the origin's HTTPS port",
+    ),
+    spec(
         "vless-encryption",
         true,
         "VLESS ML-KEM-768 + X25519 encryption, 1-RTT",
@@ -191,6 +197,8 @@ pub const ALL: &[Spec] = &[
     ),
     spec("tuic", true, "tuic v5 over QUIC"),
     spec("tuic-bbr", false, "tuic v5 over QUIC with BBR"),
+    spec("trusttunnel", true, "TrustTunnel over HTTP/2"),
+    spec("trusttunnel-quic", true, "TrustTunnel over HTTP/3"),
     spec(
         "masque-l4",
         false,
@@ -472,6 +480,7 @@ pub fn build(spec: Spec, host: &str, port: u16, decoy: u16, certs: &Path) -> Cas
             ),
             json!({"uuid": UUID, "tls": true, "servername": "localhost", "jls-opts": {"username": "name", "password": "secret"}}),
         ),
+        "vless-reality-vision" => reality::vision(host, decoy),
         "vless-tls" | "vless-grpc-tls" => vless_tls_case(&tls, spec.name == "vless-grpc-tls"),
         "vless-encryption" | "vless-encryption-0rtt" => {
             let rtt = if spec.name.ends_with("0rtt") {
@@ -564,8 +573,8 @@ pub fn build(spec: Spec, host: &str, port: u16, decoy: u16, certs: &Path) -> Cas
                 &insecure,
             ),
         ),
-        "tuic" => tuic_case(&tls, &insecure, None),
-        "tuic-bbr" => tuic_case(&tls, &insecure, Some("bbr")),
+        "tuic" | "tuic-bbr" => tuic_case(spec.name, &tls, &insecure),
+        "trusttunnel" | "trusttunnel-quic" => trusttunnel_case(spec.name, &tls, &insecure),
         "snell" => (
             "snell",
             "snell",
@@ -593,9 +602,7 @@ pub fn build(spec: Spec, host: &str, port: u16, decoy: u16, certs: &Path) -> Cas
             "    transport: TCP\n    users:\n      mu: mp\n".to_string(),
             json!({"transport": "TCP", "username": "mu", "password": "mp"}),
         ),
-        _ => {
-            return Case::bare(spec);
-        }
+        _ => return Case::bare(spec),
     };
     let listener = format!(
         "  - name: {}\n    type: {listener_kind}\n    listen: {host}\n    port: {port}\n{body}",
@@ -633,18 +640,37 @@ fn vless_tls_case(tls: &str, grpc: bool) -> (&'static str, &'static str, String,
 }
 
 fn tuic_case(
+    name: &str,
     tls: &str,
     insecure: &Value,
-    cc: Option<&str>,
 ) -> (&'static str, &'static str, String, Value) {
     let mut server = format!("    users:\n      {TUIC_UUID}: tuic-pw\n    alpn: [h3]\n");
     let mut client = json!({"uuid": TUIC_UUID, "password": "tuic-pw", "alpn": ["h3"]});
-    if let Some(cc) = cc {
-        server.push_str(&format!("    congestion-controller: {cc}\n"));
-        client["congestion-controller"] = json!(cc);
+    if name == "tuic-bbr" {
+        server.push_str("    congestion-controller: bbr\n");
+        client["congestion-controller"] = json!("bbr");
     }
     server.push_str(tls);
     ("tuic", "tuic", server, merge(client, insecure))
+}
+
+fn trusttunnel_case(
+    name: &str,
+    tls: &str,
+    insecure: &Value,
+) -> (&'static str, &'static str, String, Value) {
+    let quic = name == "trusttunnel-quic";
+    let network = if quic { "udp" } else { "tcp" };
+    let server = format!(
+        "    users:\n      - username: bench\n        password: tt-pw\n    network: [{network}]\n{tls}"
+    );
+    let client = json!({"username": "bench", "password": "tt-pw", "quic": quic});
+    (
+        "trusttunnel",
+        "trusttunnel",
+        server,
+        merge(client, insecure),
+    )
 }
 
 /// Also names the server's address, for a client that dials its TLS name. Valid for days, not

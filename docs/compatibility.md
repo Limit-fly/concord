@@ -2,7 +2,7 @@
 
 Concord reads the configuration mihomo reads and aims to behave as mihomo does. This file lists where it does not:
 deliberate differences, what is left out, and what is supported only in part. It was last checked against
-mihomo Alpha `3c0d10a5` and sing-box `v1.15.0-alpha.13`: inbound listeners, outbound nodes and their
+mihomo Alpha `d46a8e8b` and sing-box `v1.15.0-alpha.13`: inbound listeners, outbound nodes and their
 handshakes, the data path, configuration and providers, rules, sniffing and geo data, the external controller and the
 core's lifecycle, multiplexing, QUIC, TLS records and socket options.
 
@@ -122,7 +122,7 @@ mihomo; a key that only uses one, such as `copy: *domain`, is still unknown.
 | File providers | Reloaded on file-system events | Reloaded by polling the file every 2 s |
 | A provider `path` outside the home directory, or one that passes through a symlink | Read when `SAFE_PATHS` lists the directory; a symlink is followed | Refused: the apply fails, naming the provider and the path |
 | Default size limit for remote and cached providers, `.mrs` rule sets and Geo databases | No default cap unless `size-limit` is positive; over-limit bodies are truncated with `io.LimitReader` and `.mrs` zstd streams inflate without a cap | Bounded by default: 64 MiB for proxy/rule providers, MITM module resources (remote fetch and local cache reads), `compile_rule_set`, age decryption of a provider and local cache reads, and 128 MiB for Geo databases and `.mrs` zstd inflation (window capped at `min(128 MiB, budget)` so explicit large `size-limit` never raises the window above ruzstd's baseline 128 MiB); over-limit updates fail with an error naming the limit while keeping previous nodes, rules or Geo files intact (oversized `subscription-userinfo` headers over 4096 B are ignored with a warning while keeping the previous `.subscription-info` sidecar intact and letting the provider update succeed). Set a positive `size-limit` (in bytes) on an HTTP provider to raise or lower the cap for its stages |
-| HTTP redirect headers on provider downloads, active probes and QuickJS script HTTP | Strips `Authorization`, `WWW-Authenticate`, `Cookie`, `Cookie2`, `Proxy-Authorization` and `Proxy-Authenticate` when leaving the initial domain and its subdomains (Go `net/http`), ignoring scheme and port, and keeps custom headers | Enforces strict same-origin (`scheme`, `host`, and effective `port` must all match, with no subdomain pass-through) and strips stickily across bounces across resource downloads, active probes and QuickJS script HTTP: once a redirect crosses origin, the six standard auth/cookie headers, `Host`, and all caller-supplied custom headers outside `{User-Agent, Accept, Accept-Encoding, Accept-Language}` are removed (active probes still allow explicit `Host` overrides on the initial request and same-origin redirects and strip `Host` on cross-origin hops; resource downloads always send the target authority); only `301`, `302`, `303`, `307` and `308` are followed (up to 10 total requests / 9 redirects on resource downloads and active probes matching Go `net/http/client.go:845-849`, and up to 20 redirects on script HTTP, where a `301` or `302` turns only a `POST` into a `GET` (Fetch Standard, "HTTP-redirect fetch"); empty `Location` stops following in Go `client.go:653-660` and active probes while resource downloads and QuickJS preserve baseline `Url::join("")` behavior) |
+| HTTP redirect headers on provider downloads, active probes and QuickJS script HTTP | Strips `Authorization`, `WWW-Authenticate`, `Cookie`, `Cookie2`, `Proxy-Authorization` and `Proxy-Authenticate` when leaving the initial domain and its subdomains (Go `net/http`), ignoring scheme and port, and keeps custom headers | Enforces strict same-origin (`scheme`, `host`, and effective `port` must all match, with no subdomain pass-through) and strips stickily across bounces across resource downloads, active probes and QuickJS script HTTP: once a redirect crosses origin, the six standard auth/cookie headers, `Host`, and all caller-supplied custom headers outside `{User-Agent, Accept, Accept-Encoding, Accept-Language}` are removed, and with them the user and password of a download's URL, which are sent as basic `Authorization` as mihomo does (active probes still allow explicit `Host` overrides on the initial request and same-origin redirects and strip `Host` on cross-origin hops; resource downloads always send the target authority); only `301`, `302`, `303`, `307` and `308` are followed (up to 10 total requests / 9 redirects on resource downloads and active probes matching Go `net/http/client.go:845-849`, and up to 20 redirects on script HTTP, where a `301` or `302` turns only a `POST` into a `GET` (Fetch Standard, "HTTP-redirect fetch"); empty `Location` stops following in Go `client.go:653-660` and active probes while resource downloads and QuickJS preserve baseline `Url::join("")` behavior) |
 | A node that fails to parse | The error text often quotes the rejected value (`ss 192.0.2.1:443 obfs mode error: …`) | The error names the node's position, the field and the reason, and never quotes the value, which may be a misplaced password; logs, resource events and API results carry the same text |
 | A duplicated YAML key, or a `GeoSite.dat` record that cannot be built | The error quotes the key or the expression | The error names the line, or the category, record number and field |
 | A certificate or key file a node or listener references, or a local rule set, over 64 MiB | Read whole | Refused |
@@ -163,7 +163,7 @@ mihomo; a key that only uses one, such as `copy: *domain`, is still unknown.
 | A TrustTunnel server that negotiates an ALPN other than `h2` over TCP | HTTP/2 is sent all the same | The connection is refused. A server that negotiates none is taken as HTTP/2, as in mihomo |
 | TrustTunnel connections when the network changes | Kept | Closed, with the tunnels on them, and dialled again for the next tunnel |
 | Tailscale control and relay lookups in `fake-ip` mode | A nameserver pointing at the core's own DNS listener can return a fake address | With or without `dialer-proxy`, the node's local lookups use `proxy-server-nameserver` when configured and the main group otherwise. Only the node's own resolver handles direct plain UDP or TCP queries to the active `dns.listen` internally, including queries to resolve nameserver hosts. This covers the bound IP and port and compatible loopback addresses on a wildcard listener. Concord applies `hosts` and the main DNS policy without running `dns` scripts, generating fake addresses or recording reverse mappings. A repeated question fails only that upstream. If the listener fails to bind, queries still go to the configured server. Apps still receive fake addresses |
-| What a Tailscale node's `dialer-proxy` carries | The node's TCP and its UDP (`adapter/outbound/tailscale.go:147-164`); a node whose UDP listener cannot be opened through the proxy does not come up | Control and DERP. The node's UDP (STUN, direct peer connections, port mapping) and the port mapper's requests to the local gateway leave from the device, so the node comes up whether or not the proxy carries UDP. sing-box's `detour` on a Tailscale endpoint also leaves UDP on the device, but dials DERP from the device as well; Concord keeps DERP on the `dialer-proxy`, so a network that blocks DERP does not cut the node off from its peers |
+| What a Tailscale node's `dialer-proxy` carries | The node's TCP and its UDP (`adapter/outbound/tailscale.go:154-178`); a node whose UDP listener cannot be opened through the proxy does not come up | Control and DERP. The node's UDP (STUN, direct peer connections, port mapping) and the port mapper's requests to the local gateway leave from the device, so the node comes up whether or not the proxy carries UDP. sing-box's `detour` on a Tailscale endpoint also leaves UDP on the device, but dials DERP from the device as well; Concord keeps DERP on the `dialer-proxy`, so a network that blocks DERP does not cut the node off from its peers |
 | Tailscale (`mesh.tailscale` vs `proxies: type: tailscale`) | Configured as a `proxies` entry (`type: tailscale`), routed by rules, with `ts://` DNS upstreams | Configured as a device-level joined network under `mesh.tailscale` (`enable: true` required; default `false`, matching `tun`, `dns`, `sniffer`, and `ntp`); `proxies` entries of `type: tailscale` are set aside with a warning pointing to `mesh.tailscale`, and `ts://`/`tailscale://` DNS upstreams are skipped with a warning. When `mesh.tailscale.enable` is `true`, Concord reserves the built-in `TAILSCALE` outbound (excluded from `include-all`, included in `GLOBAL`, rejected as a duplicate proxy or group name) and claims tailnet names, split-DNS suffixes, tailnet IPs and accepted subnet routes ahead of mode (`rule`, `global`, `direct`) and rules; a domain-only connection meets the subnet routes only through the lookup an IP rule or a final `DIRECT` makes |
 | The TUN's TCP stack | `tun.stack` picks one, by default `mips` (metacubex/mipstack) | Always sing-box's Go stack (sing-tun), so the TUN rows below differ from mihomo's default |
 | A TUN client that completes the handshake with a wrong ACK number | Resets that segment and keeps the half-open connection | An ACK past the SYN-ACK is answered with an ACK; one short of it resets and drops the connection, as in sing-tun |
@@ -185,7 +185,7 @@ certificate and hostname; only an explicit fingerprint sends an HTTP fallback re
 fallback together have a five-second deadline, and caller cancellation can stop them earlier.
 
 XHTTP over HTTP/3 waits for the QUIC handshake before sending requests and does not send 0-RTT data.
-mihomo Alpha `3c0d10a5` can use early data through `DialEarly` (`adapter/outbound/vless.go:690-708`).
+mihomo Alpha `d46a8e8b` can use early data through `DialEarly` (`adapter/outbound/vless.go:696-714`).
 Concord's shared QUIC link does not expose early connections or cache resumable sessions for this transport;
 connection reuse works after the handshake. QUIC DATAGRAM advertisement and HTTP/3 grease are disabled,
 as in mihomo's default xhttp HTTP/3 transport (`transport/xhttp/client.go:167-176`). Keepalive is capped
@@ -217,6 +217,13 @@ automatically restart the VPN or change the user's settings.
 memory limit, holds the userspace TCP stack and the UDP NAT to the sizes sing-tun's iOS build uses, caps the
 receive windows of QUIC and HTTP/2 connections, and applies a profile's `mitm` section as off and its scripts as not
 run.
+
+**Settings a VPN extension cannot carry out.** On iOS and HarmonyOS, `routing-mark` (top level, nodes,
+`mesh.tailscale` and `listeners`) and `dns.listen-routing-mark` are ignored, and `redir-port`, `tproxy-port` and
+`listeners` of `type: redir` or `tproxy` are not opened. HarmonyOS also ignores `interface-name`, so those connections
+leave through the system's default network, as mihomo's do inside an Android app; iOS applies it. Each is reported with
+a warning, nodes from proxy providers included, and the rest of the profile applies. A DNS server bound with `#name` to
+an interface is not used unbound on HarmonyOS: its queries fail.
 
 ## Local storage
 
@@ -387,19 +394,23 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
 
 - **Inbound servers** (`listeners`, `tunnels`, `ss-config`, `vmess-config`, `tuic-server`): the `http`, `socks`,
   `mixed`, `redir`, `tproxy`, `tunnel`, `shadowsocks`, `snell`, `vmess`, `vless`, `trojan`, `tuic`, `hysteria2`,
-  `hysteria2-realm`, `anytls`, `mieru`, `shadowquic` and `naive` types are served, with `users`, `rule`, `proxy`,
+  `hysteria2-realm`, `anytls`, `mieru`, `shadowquic`, `naive` and `trusttunnel` types are served, with `users`, `rule`, `proxy`,
   `routing-mark` and, on the stream protocols, TLS with `client-auth-type`, `ech-key`, `ws-path`, `grpc-service-name` and
   (on `vless`) `xhttp-config` (`auto`, `stream-one`, `stream-up` and `packet-up` over HTTP/1.1 and HTTP/2 on TCP,
   including `x-padding-*`, `session-*`/`seq-*`/`uplink-data-*` placements, `no-sse-header`, `sc-stream-up-server-secs`,
   `sc-max-buffered-posts` and `sc-max-each-post-bytes`; HTTP/3 is not served, matching mihomo).
   Listeners that support TLS client authentication require and verify client certificates when
   `client-auth-cert` is nonempty and `client-auth-type` is omitted, set to `none` or unrecognized.
+  A client certificate flagged as a CA, as `openssl req -x509` makes, is taken when it is itself in `client-auth-cert`
+  and not limited to other uses; mihomo also takes one that a certificate there issued. Without that flag, a
+  certificate in `client-auth-cert` that another CA issued, that is X.509 v1, or whose only extended key usage is
+  `anyExtendedKeyUsage` is refused, where mihomo takes it.
   An AnyTLS listener with those settings and an incomplete server certificate and key pair stays closed
   even with `allow-insecure: true`.
   `IN-NAME`, `IN-TYPE`, `IN-USER` and `IN-PORT` match their flows as in mihomo. A listener of another type, or one
   that asks for something not served (`res-tls`, `tlsmirror-config`,
   `mkcp-config`, `mekya-config`, `kcp-tun`,
-  TLS or `reality-config` on `http`, `socks` or `mixed`, or `ech-key` on QUIC listeners `tuic`, `hysteria2` and `tuic-server`), stays closed with a `listener_skipped` warning while
+  TLS or `reality-config` on `http`, `socks` or `mixed`, or `ech-key` on QUIC listeners `tuic`, `hysteria2`, `tuic-server` and `trusttunnel` with `network: [udp]`), stays closed with a `listener_skipped` warning while
   the rest of the profile loads. `ech-key` on TCP TLS listeners (`vmess`, `vless` including `xtls-rprx-vision`, `trojan`,
   `anytls`, `hysteria2-realm`) accepts inline `ECH KEYS` PEM or a path inside the home directory (one block without header
   lines, as generators write it, with form feeds in its body ignored like other white space; mihomo also takes headers
@@ -411,16 +422,18 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
   is served in v1, v2 and v3 as in mihomo, with `handshake-for-server-name`, `strict-mode` and `wildcard-sni` (`all` lets anyone have the server relay them to port 443 of any host, as in mihomo, so `authed` is the one to use); on
   `shadowsocks` the v3 user names the flow unless the listener's own `users` name it, and the listener's UDP has no
   ShadowTLS in front. TCP `jls-config` in front of `vless`, `vmess`, `trojan`, `anytls`, `snell` and `shadowsocks` is
-  served as mihomo `alpha 3c0d10a5` (`transport/jls` + `metacubex/jls-tls`) serves it, with per-listener random P-256
+  served as mihomo `alpha d46a8e8b` (`transport/jls` + `metacubex/jls-tls`) serves it, with per-listener random P-256
   certificates, zero-byte fallback to `dest` (dialed lazily via `proxy` or rules only on fallback) and `rate-limit`
   throttling; on `shadowsocks` and `snell`, the JLS username feeds `IN-USER` when the inner protocol does not name one,
   and initial ClientHello reading is bounded by the 15 s listener handshake timeout (fallback relay is unbounded).
   `shadowquic` listeners serve QUIC v1 over JLS with zero pre-authentication packet output and rate-limited UDP camouflage forwarding to `jls-upstream` (via `proxy` or rules); `quic-versions` accepts empty, `v1`, or `[v1, v2]` (serving v1 only and forwarding incoming v2 packets transparently to `jls-upstream` without emitting a local Version Negotiation), while `[v2]`-only is rejected at config load with an explicit v1-only error; `zero-rtt` is accepted and emits a post-handshake 1-RTT `NewSessionTicket` without the `early_data` extension, not padded to mihomo's ticket length, so returning clients run clean 1-RTT handshakes; post-authentication QUIC ClientHello checks refuse the handshake without a reply or a fallback, so the client sees it time out: no shared cipher suite or group, or no ECDSA P-256 SHA-256 signature algorithm (a missing `signature_algorithms` included); an invalid key share; no negotiated protocol when ALPN is configured (RFC 9001 §8.1; the h2/http/1.1 allowance is TCP-only); or missing `quic_transport_parameters` (RFC 9001 §8.2). A selected group without a key share, which would need a HelloRetryRequest, still falls back. mihomo's QUIC listener instead forwards such an authenticated violation to `jls-upstream`. At most 256 handshakes awaiting authentication and 256 camouflage relays run per listener socket (16 of each per client address), with no rate limit on opening them; a full table refuses newcomers, a relay ends after 120 s idle, and up to 64 KiB of a handshake's first packets are replayed upstream, so the handshakes a socket is still authenticating hold at most 16 MiB; that bound is per listener socket (a listener on several ports has it once per port), and packets already handed to a relay are bounded by its queues instead.
-  `naive` listeners serve CONNECT over HTTP/2 with TLS and, with `network: [udp]`, over HTTP/3, UDP over TCP included; a
-  listener without a certificate (cleartext HTTP/2 and HTTP/1.1) is not served yet and stays closed, as one with both
-  `ech-key` and `udp` does, and `Upgrade: h2c` is not supported. HTTP/3 takes no 0-RTT, and an unknown
+  `naive` listeners serve CONNECT over HTTP/2 and HTTP/1.1 and, with `network: [udp]`, over HTTP/3, UDP over TCP
+  included. Without a certificate HTTP/2 and HTTP/1.1 are served in cleartext, for a reverse proxy in front to encrypt,
+  with a warning when `listen` is not a loopback address; `Upgrade: h2c` is not supported. A refused HTTP/1.1 request is
+  disconnected without an answer, as in sing-box. A listener with both `ech-key` and `udp` stays closed. HTTP/3 takes no
+  0-RTT, and an unknown
   `congestion-controller` keeps Cubic with a note. The padding type is negotiated with `padding-type-request` as naiveproxy does, and a request without
-  padding headers is served unpadded. A request without valid credentials gets a 407 whatever else is wrong with it, a
+  padding headers is served unpadded. Over HTTP/2 and HTTP/3 a request without valid credentials gets a 407 whatever else is wrong with it, a
   malformed target gets a 400, a request head over 64 KiB is refused, and a connection with no open stream closes after
   3 minutes. `X-Forwarded-For` is ignored: rules see the address that connected.
   JLS listeners, TCP and QUIC, check less of an authenticated ClientHello than jls-tls does, which no mihomo or Concord client notices: key exchange is X25519MLKEM768, X25519 or P-256 (not P-384, P-521 or the other hybrids), taking the first of these the client sent a key share for; the cipher suite is the client's first, or ChaCha20-Poly1305 when the machine lacks AES-GCM hardware; and `early_data`, `renegotiation_info`, older versions in `supported_versions`, and repeated server names or short or miscounted PSK binders are ignored rather than rejected. A client that sends a TLS warning alert before its ClientHello is handed to `dest` at once, where jls-tls would skip up to 16 of them. When a fallback relay fails, both connections are dropped without a clean shutdown.
@@ -449,7 +462,14 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
   its own and accepts both short and `AEAD_*` cipher names (the `go-shadowsocks2` ciphers absent from the crypto crate —
   `aes-192-gcm`, `aes-192-ccm`, `chacha8-ietf-poly1305` and `xchacha8-ietf-poly1305` — are not served). A Shadowsocks server takes the ciphers its
   node does (`aes-192-gcm`, which mihomo's server also takes, is not served) and serves TCP `simple-obfs` (`http` and
-  `tls` modes). A `snell` listener serves v1 through v6 (including v6 `mode`: `default`, `unshaped`, `unsafe-raw`),
+  `tls` modes). A `trusttunnel` listener serves TCP and UDP tunnels over HTTP/2 and, with `network: [udp]`, over HTTP/3,
+  to mihomo's client and the official one; it needs a certificate, and HTTP/1.1 and ICMP tunnels are not served, nor are
+  sing-mux and Mux.Cool, which mihomo takes here: a client must leave `smux` off for the node. Where the
+  official client needs what mihomo's listener does not do, it follows the official endpoint: TLS over TCP negotiates
+  `h2`, a UDP reply names the source address its flow came from, sources in one stream are separate sessions, a 407
+  carries `Proxy-Authenticate`, and a UDP frame of a wrong length is skipped rather than ending the stream. HTTP/3 takes no
+  0-RTT, a client has 15 s to authenticate, and a request without a port gets a 400. A user whose name has a colon,
+  which mihomo keeps but can never match, is left out with a note. A `snell` listener serves v1 through v6 (including v6 `mode`: `default`, `unshaped`, `unsafe-raw`),
   TCP connection reuse, UDP when enabled, `obfs-opts` (`http` and `tls` on v1–v5), and `shadow-tls`. A `hysteria2` listener serves
   Salamander and Gecko obfuscation (`obfs-min-packet-size` / `obfs-max-packet-size`) as well as `realm-opts` NAT hole-punching
   (including `proxy` dialling for the control server); a standalone `hysteria2-realm` listener serves
@@ -610,6 +630,9 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
   neither. A Hysteria2 `realm-opts` node offers the list from its next dial. The list is taken only if the server's
   certificate verifies for the ECH config's `public_name`: `skip-cert-verify`, `name-cert-verify` and `fingerprint` do
   not apply to a rejected handshake.
+  With a `client-fingerprint`, the outer ClientHello of a WebSocket node offers only `http/1.1`, as the hidden inner one
+  does; since `39a03b84` mihomo leaves the browser's `h2,http/1.1` on the outer one. BoringSSL keeps one ALPN list for
+  both.
 - **sing-mux `brutal-opts`:** performs the exchange so the server paces its sends; see above for the client side.
 - **`bbr-profile`:** `standard` is quinn's BBR; `conservative` and `aggressive` apply the profile's gains, startup
   length and drain rule, without overshoot detection or overestimate avoidance.
@@ -862,7 +885,7 @@ again, or every module's; each module's fetch is a `resourceUpdate` of kind `mit
 again on a timer.
 
 Shadowsocks supports `gost-plugin` in WebSocket mode, including TLS and its default per-connection smux v1 stream.
-Gost relay supports TCP, destination-bound UDP, forward mode, TLS and per-connection smux v1.
+Gost relay supports TCP, destination-bound UDP, forward mode, TLS, WebSocket (`ws`, `ws-opts`) and per-connection smux v1.
 As with mihomo, its relay server needs `mux.version: 1` when multiplexing is enabled.
 
 ## Outbounds mihomo Does Not Have

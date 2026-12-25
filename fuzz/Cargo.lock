@@ -920,6 +920,7 @@ dependencies = [
  "hmac",
  "http",
  "http-body-util",
+ "httparse",
  "hyper",
  "hyper-util",
  "indexmap",
@@ -1017,6 +1018,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-util",
  "tracing",
+ "x509-parser",
 ]
 
 [[package]]

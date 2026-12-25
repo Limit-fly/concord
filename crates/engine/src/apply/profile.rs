@@ -212,8 +212,7 @@ fn load_profile(
     modules: ModuleTexts,
 ) -> Result<Profile, ConfigError> {
     let options = LoadOptions {
-        capabilities: capabilities(),
-        platform: context.platform,
+        capabilities: capabilities(context.platform),
         age_secret_key: None,
         modules,
     };

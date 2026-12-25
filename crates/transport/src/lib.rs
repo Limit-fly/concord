@@ -170,7 +170,7 @@ pub enum Layer {
     SimpleObfs(ObfsOptions),
     V2rayPlugin(V2rayPluginOptions),
     GostPlugin(V2rayPluginOptions),
-    /// One smux v1 stream with its own session.
+    /// One smux v1 stream with its own session, kept alive.
     Smux,
     Tls(Arc<TlsConnector>),
     ShadowTls(Arc<ShadowTlsClient>),
@@ -275,7 +275,9 @@ impl TransportStack {
                 (Layer::GostPlugin(opts), Some(stream)) => {
                     gost_plugin::apply(stream, opts, &self.tasks).await?
                 }
-                (Layer::Smux, Some(stream)) => singmux::smux_stream(stream, &self.tasks).await?,
+                (Layer::Smux, Some(stream)) => {
+                    singmux::smux_stream(stream, true, &self.tasks).await?
+                }
                 (Layer::Tls(connector), Some(stream)) => {
                     Box::new(connector.connect_unaligned(stream, target_host).await?)
                 }

@@ -43,6 +43,8 @@ pub(crate) mod commit_tests;
 mod connections;
 #[cfg(test)]
 mod dns_reload_tests;
+#[cfg(test)]
+mod download_tests;
 mod events;
 #[cfg(test)]
 mod fetch_tests;
@@ -77,6 +79,7 @@ mod views;
 pub use crate::accepted::{ControllerPatch, GeneralPatch, SavedController, TunPatch};
 pub use peer_ports::PeerAdmission;
 pub use providers::ListedProxyProvider;
+pub use resource_ops::{DownloadRequest, Downloaded};
 pub use update::is_geox_key;
 
 pub use commit::LifeTicket;
@@ -511,6 +514,17 @@ impl Engine {
         self.install_runtime(&built.runtime);
         self.shared.tunnel.set_status(TunnelStatus::Inner);
         Ok(())
+    }
+
+    /// Waits for the first apply only until that has put the built-in empty config's route in
+    /// place; a download made while the apply goes on takes that route.
+    async fn ensure_own_route(&self) -> Result<(), Failure> {
+        if self.runtime().is_some() {
+            return Ok(());
+        }
+        let _state = self.state.lock().await;
+        let home = self.home().ok_or_else(|| Failure::core(NOT_INITIALIZED))?;
+        self.ensure_bootstrap(&home).await
     }
 
     /// Where work the host starts for the engine runs, such as a delay run; shutdown stops it.

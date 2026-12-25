@@ -27,6 +27,7 @@ members = [
     "crates/proto",
     "crates/api",
     "crates/controller",
+    "crates/message",
     "crates/rpc",
     "crates/ipc",
     "crates/ffi",
@@ -77,6 +78,7 @@ concord-engine = { path = "crates/engine", default-features = false }
 concord-proto = { path = "crates/proto" }
 concord-api = { path = "crates/api" }
 concord-controller = { path = "crates/controller" }
+concord-message = { path = "crates/message" }
 concord-rpc = { path = "crates/rpc" }
 concord-ipc = { path = "crates/ipc" }
 concord-ffi = { path = "crates/ffi" }

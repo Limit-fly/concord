@@ -10,6 +10,7 @@ use crate::error::{ConfigError, Result};
 use crate::general::General;
 use crate::geox::GeoConfig;
 use crate::group::{GroupDef, GroupKind, find_group_cycle, parse_with_filter};
+use crate::host_settings;
 use crate::hosts::{HostsConfig, parse_hosts};
 use crate::mesh::MeshConfig;
 use crate::mitm::ScriptKind;
@@ -37,7 +38,6 @@ const DEFAULT_GROUP_INTERVAL: u32 = 300;
 #[derive(Clone, Debug, Default)]
 pub struct LoadOptions {
     pub capabilities: Capabilities,
-    pub platform: Platform,
     pub age_secret_key: Option<String>,
     /// By name, each module the `mitm` section names by `path`, or why it could not be read.
     pub modules: crate::mitm::modules::ModuleTexts,
@@ -520,21 +520,7 @@ fn note_ignored_sections(raw: &RawConfig, report: &mut LoadReport) {
     }
 }
 
-pub fn load_raw(mut raw: RawConfig, options: &LoadOptions) -> Result<Profile> {
-    let mut report = std::mem::take(&mut raw.report);
-    let mut modules = crate::mitm::modules::read(&mut raw, &options.modules);
-    let shapes = raw.take_shapes()?;
-    let (general, general_notes) = shapes.general;
-    let (dns, dns_notes) = shapes.dns.build(general.ipv6)?;
-    let tun = crate::tun::load(&raw, shapes.tun, options.platform, &mut report)?;
-    let sniffer = shapes.sniffer.build()?;
-    let (ntp, ntp_notes) = shapes.ntp.build()?;
-    let notes = [general_notes, dns_notes, ntp_notes].concat();
-    report.report_ignored("", &notes);
-    let geo = GeoConfig::from_map(&raw.geox_url)?;
-    let hosts = parse_hosts(&raw.hosts, &mut report)?;
-
-    note_ignored_sections(&raw, &mut report);
+fn note_dhcp_upstreams(dns: &DnsConfig, report: &mut LoadReport) {
     if dns.enable {
         for key in dns.dhcp_keys() {
             report.warn(
@@ -545,6 +531,25 @@ pub fn load_raw(mut raw: RawConfig, options: &LoadOptions) -> Result<Profile> {
             );
         }
     }
+}
+
+pub fn load_raw(mut raw: RawConfig, options: &LoadOptions) -> Result<Profile> {
+    let platform = options.capabilities.platform;
+    let mut report = std::mem::take(&mut raw.report);
+    let mut modules = crate::mitm::modules::read(&mut raw, &options.modules);
+    let shapes = raw.take_shapes()?;
+    let (general, general_notes) = shapes.general;
+    let (dns, dns_notes) = shapes.dns.build(general.ipv6)?;
+    let tun = crate::tun::load(&raw, shapes.tun, platform, &mut report)?;
+    let sniffer = shapes.sniffer.build()?;
+    let (ntp, ntp_notes) = shapes.ntp.build()?;
+    let notes = [general_notes, dns_notes, ntp_notes].concat();
+    report.report_ignored("", &notes);
+    let geo = GeoConfig::from_map(&raw.geox_url)?;
+    let hosts = parse_hosts(&raw.hosts, &mut report)?;
+
+    note_ignored_sections(&raw, &mut report);
+    note_dhcp_upstreams(&dns, &mut report);
 
     let mesh = MeshConfig::read(&raw.mesh)?;
     let mut names = Names::initial(&mesh);
@@ -646,10 +651,10 @@ pub fn load_raw(mut raw: RawConfig, options: &LoadOptions) -> Result<Profile> {
     let (rules, sub_rules) =
         checked_rules(rules, &raw.lines.rules, &mut modules, &ctx, &mut report)?;
     check_fake_ip_filter(&dns, &provider_names)?;
-    let inbounds = crate::listener::from_general(raw.general(), options.platform, &mut report)?;
+    let inbounds = crate::listener::from_general(raw.general(), platform, &mut report)?;
     crate::listener::check_refs(&inbounds, &names.known, &names.quarantined, &sub_rules)?;
 
-    Ok(privileged_port::close_in(Profile {
+    let profile = privileged_port::close_in(Profile {
         general,
         dns,
         tun,
@@ -675,9 +680,10 @@ pub fn load_raw(mut raw: RawConfig, options: &LoadOptions) -> Result<Profile> {
         modules: modules.list,
         tls: TlsConfig::from_map(&raw.tls),
         inbounds,
-        platform: options.platform,
+        platform,
         report,
-    }))
+    });
+    Ok(host_settings::empty_in(profile))
 }
 
 fn flag(map: &Map, key: &str) -> bool {

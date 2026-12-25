@@ -55,7 +55,7 @@ const CONN_WINDOW: u32 = 1 << 20;
 const STREAM_WINDOW: u32 = 1 << 20;
 /// metacubex/http `v0.1.8`'s `DefaultMaxHeaderBytes` and the 4096 bytes past it its
 /// `http.Server` reads before refusing a request head (`server.go:896`, `:905-906`).
-pub(crate) const MAX_REQUEST_HEAD: usize = (1 << 20) + 4096;
+pub const MAX_REQUEST_HEAD: usize = (1 << 20) + 4096;
 pub(crate) const PREFACE: Duration = Duration::from_secs(10);
 /// Go's `goAwayTimeout` (`server.go:1345`): how long a connection told to go away lingers.
 pub(crate) const GOAWAY_GRACE: Duration = Duration::from_secs(1);
@@ -116,7 +116,7 @@ pub(crate) enum Carrier<'a> {
 impl HttpCarriers {
     /// The one decision of what answers a request. mihomo chains the handlers as xhttp,
     /// then gun, then the websocket path
-    /// (`listener/sing_vless/server.go:167-239`): xhttp takes the paths under its own
+    /// (`listener/sing_vless/server.go:167-243`): xhttp takes the paths under its own
     /// (`transport/xhttp/server.go:227-244`). Gun is served over HTTP/2 only.
     pub(crate) fn route(&self, target: Target<'_>) -> Carrier<'_> {
         if let Some(xhttp) = &self.xhttp
@@ -182,27 +182,10 @@ pub async fn accept(
     on_stream: OnStream,
 ) -> io::Result<()> {
     let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
-    let mut head = vec![0u8; H2_PREFACE.len()];
-    let mut have = 0;
-    timeout_at(deadline, async {
-        while have < head.len() {
-            let n = stream
-                .read(head.get_mut(have..).unwrap_or_default())
-                .await?;
-            if n == 0 {
-                return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
-            }
-            have += n;
-            if head.get(..have) != H2_PREFACE.get(..have) {
-                break;
-            }
-        }
-        Ok(())
-    })
-    .await
-    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "carrier handshake timed out"))??;
-    head.truncate(have);
-    if head.as_slice() == H2_PREFACE {
+    let (is_h2, head) = timeout_at(deadline, read_preface(&mut stream))
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "carrier handshake timed out"))??;
+    if is_h2 {
         if !carriers.serves_h2() {
             return Err(invalid("HTTP/2 is not served"));
         }
@@ -239,6 +222,26 @@ pub async fn accept(
     }
     // A websocket's one stream is handed on before this returns.
     serving.await
+}
+
+/// Whether the connection opens with HTTP/2's preface, and the bytes read to tell.
+pub(crate) async fn read_preface(stream: &mut BoxStream) -> io::Result<(bool, Vec<u8>)> {
+    let mut head = vec![0u8; H2_PREFACE.len()];
+    let mut have = 0;
+    while have < head.len() {
+        let n = stream
+            .read(head.get_mut(have..).unwrap_or_default())
+            .await?;
+        if n == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        have += n;
+        if head.get(..have) != H2_PREFACE.get(..have) {
+            break;
+        }
+    }
+    head.truncate(have);
+    Ok((head.as_slice() == H2_PREFACE, head))
 }
 
 /// Go's `ServeMux`: pattern and path are compared segment by segment, each unescaped on its
@@ -281,7 +284,7 @@ pub(crate) async fn upgrade_parsed(
     rest: Vec<u8>,
 ) -> io::Result<BoxStream> {
     let key = header_first(headers, "Sec-WebSocket-Key").unwrap_or_default();
-    // `IsV2rayHttpUpdate` (mihomo `transport/vmess/websocket.go:551-553`).
+    // `IsV2rayHttpUpdate` (mihomo `transport/vmess/websocket.go:553-555`).
     let raw = key.is_empty();
     let mut response = String::from(
         "HTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\nUpgrade: websocket\r\n",

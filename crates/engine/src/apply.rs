@@ -456,8 +456,11 @@ async fn fetch_geo(
 
 /// What this build can run: nodes outside it are quarantined, and a rule outside it
 /// refuses the config. mihomo reads a UID only on Linux and Android.
-pub(crate) fn capabilities() -> Capabilities {
-    let mut capabilities = Capabilities::full();
+pub(crate) fn capabilities(platform: concord_config::Platform) -> Capabilities {
+    let mut capabilities = Capabilities {
+        platform,
+        ..Capabilities::full()
+    };
     if !concord_platform::owner::READS_UID {
         capabilities.rule_types.retain(|name| *name != "UID");
     }
@@ -729,7 +732,7 @@ async fn build_outbounds(
         home: home.clone(),
         trust: trust.clone(),
         tasks: ctx.tasks.clone(),
-        factory: Arc::new(ProxyFactory::new(ctx, capabilities())),
+        factory: Arc::new(ProxyFactory::new(ctx, capabilities(shared.host.platform))),
         extra_builtins,
         etag_support: profile.general.etag_support,
     };

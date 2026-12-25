@@ -226,6 +226,7 @@ pub const DNS_T0: &[&str] = &[
     "fake-ip-filter",
     "fake-ip-filter-mode",
     "fake-ip-ttl",
+    "fake-ip-disable-mapping",
     "ipv6",
 ];
 
@@ -416,6 +417,7 @@ pub fn dns_defaults() -> Map {
         "fake-ip-filter": ["dns.msftncsi.com", "www.msftncsi.com", "www.msftconnecttest.com"],
         "fake-ip-filter-mode": "blacklist",
         "fake-ip-ttl": 1,
+        "fake-ip-disable-mapping": false,
         "default-nameserver": ["114.114.114.114", "223.5.5.5", "8.8.8.8", "1.0.0.1"],
         "cache-algorithm": "",
         "cache-max-size": 0,

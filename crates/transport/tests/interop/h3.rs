@@ -152,6 +152,7 @@ async fn xhttp_h3_preserves_headers_padding_modes_and_independent_halves() {
                 headers: vec![],
                 reuse: None,
                 keep_alive_period: -1,
+                stream_window: 0,
                 http1: false,
                 dial: XhttpDial::Tcp(xhttp_dial(server)),
             });

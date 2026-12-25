@@ -30,7 +30,7 @@ pub trait MessageWriter: Send + 'static {
     fn send(&mut self, message: Vec<u8>) -> impl Future<Output = Result<(), SendError>> + Send;
 }
 
-/// All the RPC layer knows of a transport: a message in, a message out, and the end.
+/// All a session knows of a transport: a message in, a message out, and the end.
 pub trait MessageChannel: Send + 'static {
     type Reader: MessageReader;
     type Writer: MessageWriter;

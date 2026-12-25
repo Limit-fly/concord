@@ -6,13 +6,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use concord_api::ControlService;
 use concord_common::sync::lock;
-use concord_proto::types::{HelloParams, HelloResult, Limits};
-use concord_proto::{
-    ApiError, Cap, DEFAULT_BATCH_MS, DEFAULT_CREDIT, Kind, MAX_BATCH_BYTES, METHODS,
-    PROTOCOL_VERSION,
-};
+use concord_proto::types::Limits;
+use concord_proto::{ApiError, DEFAULT_BATCH_MS, DEFAULT_CREDIT, Exec, MAX_BATCH_BYTES};
 use futures_util::FutureExt;
 use serde_json::Value;
 use serde_json::value::RawValue;
@@ -20,10 +16,10 @@ use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{Semaphore, mpsc};
 use tokio_util::sync::CancellationToken;
 
-use crate::dispatch::{Call, Reply, StreamReply, decode, invoke};
 use crate::envelope::{Envelope, error_response, id_key, reply_within, result_room};
 use crate::pump::Pump;
 use crate::server::ServerConfig;
+use crate::service::{Call, Reply, Service, StreamReply};
 
 type SerialJob = Pin<Box<dyn Future<Output = ()> + Send>>;
 
@@ -67,19 +63,14 @@ enum Refusal {
     Duplicate,
 }
 
-#[derive(Clone, Copy)]
-struct Hello {
-    debug: bool,
-}
-
-pub struct Session<S: ControlService> {
+pub struct Session<S: Service> {
     service: Arc<S>,
     limits: ServerConfig,
     outbox: mpsc::Sender<Vec<u8>>,
     admitted: Arc<Mutex<Admitted>>,
     subs: Mutex<HashMap<u64, Arc<Semaphore>>>,
     next_sub: AtomicU64,
-    hello: Mutex<Option<Hello>>,
+    hello: Mutex<Option<S::Hello>>,
     serial: mpsc::UnboundedSender<SerialJob>,
     pub root: CancellationToken,
 }
@@ -93,7 +84,7 @@ fn panic_error(panic: Box<dyn std::any::Any + Send>) -> ApiError {
     ApiError::internal(format!("internal panic: {reason}"))
 }
 
-impl<S: ControlService> Session<S> {
+impl<S: Service> Session<S> {
     pub fn new(
         service: Arc<S>,
         limits: ServerConfig,
@@ -106,7 +97,7 @@ impl<S: ControlService> Session<S> {
             outbox,
             admitted: Arc::default(),
             subs: Mutex::new(HashMap::new()),
-            next_sub: AtomicU64::new(0),
+            next_sub: AtomicU64::new(S::FIRST_SUB),
             hello: Mutex::new(None),
             serial,
             root: CancellationToken::new(),
@@ -147,10 +138,6 @@ impl<S: ControlService> Session<S> {
             self.limits.max_message
         );
         error_response(None, &error)
-    }
-
-    fn hello_state(&self) -> Option<Hello> {
-        *lock(&self.hello)
     }
 
     /// Reads one message. A request is run, queued or started according to its
@@ -199,12 +186,8 @@ impl<S: ControlService> Session<S> {
             tracing::debug!("ignored the notification {name}");
             return None;
         };
-        let spec = match self.gate(name) {
-            Ok(Some(spec)) => spec,
-            Ok(None) => {
-                let error = ApiError::unsupported_method(name);
-                return Some(self.unadmitted(&id, || error_response(Some(&id), &error)));
-            }
+        let exec = match self.route(name) {
+            Ok(exec) => exec,
             Err(error) => {
                 return Some(self.unadmitted(&id, || error_response(Some(&id), &error)));
             }
@@ -223,23 +206,18 @@ impl<S: ControlService> Session<S> {
         };
         let session = self.clone();
 
-        if spec.kind == Kind::Rpc {
+        let Some(exec) = exec else {
             let outcome = self.hello(envelope.params.as_deref());
             drop(input);
             tasks.spawn(async move { session.settle(request, outcome).await });
             return None;
-        }
+        };
         // A sized method splits its answer into batches, which stay as small as a request.
         let batch = self.limits.max_message.min(self.limits.max_reply);
         let room = result_room(&request.id, batch);
-        let Some(call) = invoke(self.service.clone(), name, envelope.params, room) else {
-            drop(input);
-            let error = ApiError::unsupported_method(name);
-            tasks.spawn(async move { session.settle(request, Err(error)).await });
-            return None;
-        };
-        match spec.exec {
-            concord_proto::Exec::Inline => {
+        let call = self.service.call(name, envelope.params, room);
+        match exec {
+            Exec::Inline => {
                 let mut call = call;
                 let ready = (&mut call).now_or_never();
                 match ready {
@@ -252,12 +230,12 @@ impl<S: ControlService> Session<S> {
                     }
                 }
             }
-            concord_proto::Exec::Serial => {
+            Exec::Serial => {
                 let _ = self
                     .serial
                     .send(Box::pin(session.run(request, call, input)));
             }
-            concord_proto::Exec::Concurrent => {
+            Exec::Concurrent => {
                 tasks.spawn(session.run(request, call, input));
             }
         }
@@ -313,69 +291,25 @@ impl<S: ControlService> Session<S> {
         self.settle(request, outcome).await;
     }
 
-    /// The method's spec when this session may call it, `None` for a name no method has.
-    fn gate(&self, name: &str) -> Result<Option<&'static concord_proto::MethodSpec>, ApiError> {
-        let spec = METHODS.iter().find(|spec| spec.name == name);
-        if spec.is_some_and(|spec| spec.kind == Kind::Rpc) {
-            return Ok(spec);
-        }
-        let Some(hello) = self.hello_state() else {
-            return Err(ApiError::conflict(
-                "hello_required",
-                "core.hello must be the first call on a connection",
-            ));
-        };
-        let Some(spec) = spec else {
+    /// None for the hello, which the session answers itself.
+    fn route(&self, name: &str) -> Result<Option<Exec>, ApiError> {
+        if name == S::HELLO {
             return Ok(None);
-        };
-        match spec.capability {
-            Cap::Mitm if !self.service.info().features.mitm => Err(
-                ApiError::unsupported_capability("mitm", "this core has no MITM"),
-            ),
-            Cap::Debug if !(hello.debug && self.service.info().debug) => {
-                Err(ApiError::unsupported_method(name))
-            }
-            Cap::None | Cap::Mitm | Cap::Debug => Ok(Some(spec)),
         }
+        let Some(hello) = lock(&self.hello).clone() else {
+            let message = format!("{} must be the first call on a connection", S::HELLO);
+            return Err(ApiError::conflict("hello_required", message));
+        };
+        self.service.route(name, &hello).map(Some)
     }
 
-    fn hello(&self, raw: Option<&RawValue>) -> Result<Reply, ApiError> {
-        let params: HelloParams = decode(raw)?;
-        if params.protocol.min > PROTOCOL_VERSION || params.protocol.max < PROTOCOL_VERSION {
-            return Err(ApiError::unsupported_capability(
-                "protocol",
-                format!(
-                    "this core speaks protocol {PROTOCOL_VERSION}, the client {}..{}",
-                    params.protocol.min, params.protocol.max
-                ),
-            ));
-        }
-        let info = self.service.info();
-        let debug = params.capabilities.iter().any(|name| name == "debug") && info.debug;
-        *lock(&self.hello) = Some(Hello { debug });
-        let methods = METHODS
-            .iter()
-            .filter(|spec| match spec.capability {
-                Cap::None => true,
-                Cap::Mitm => info.features.mitm,
-                Cap::Debug => debug,
-            })
-            .map(|spec| spec.name.to_string())
-            .collect();
-        let result = HelloResult {
-            protocol: PROTOCOL_VERSION,
-            server: info.server,
-            platform: info.platform,
-            limits: Limits {
-                max_message: self.limits.max_message,
-                max_batch_bytes: MAX_BATCH_BYTES,
-            },
-            methods,
-            features: info.features,
-            engine: info.engine,
+    fn hello(&self, params: Option<&RawValue>) -> Result<Reply, ApiError> {
+        let limits = Limits {
+            max_message: self.limits.max_message,
+            max_batch_bytes: MAX_BATCH_BYTES,
         };
-        let body = serde_json::to_vec(&result)
-            .map_err(|err| ApiError::internal(format!("encode result: {err}")))?;
+        let (hello, body) = self.service.hello(params, limits)?;
+        *lock(&self.hello) = Some(hello);
         Ok(Reply::Unary(body))
     }
 
@@ -440,7 +374,7 @@ impl<S: ControlService> Session<S> {
             snapshot,
             events,
         } = reply;
-        let sub = self.next_sub.fetch_add(1, Ordering::SeqCst) + 1;
+        let sub = self.next_sub.fetch_add(1, Ordering::SeqCst);
         let credit = Arc::new(Semaphore::new(
             usize::try_from(options.credit.unwrap_or(DEFAULT_CREDIT))
                 .unwrap_or(Semaphore::MAX_PERMITS)
@@ -504,39 +438,61 @@ fn still_in_flight(id: &str) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use concord_api::ServiceInfo;
-    use concord_proto::types::{EngineState, EngineStatus, Features, PlatformInfo, ServerInfo};
     use tokio::task::JoinSet;
 
     use super::*;
 
-    struct Bare;
+    #[derive(Default)]
+    struct Bare {
+        asked: Mutex<Vec<String>>,
+    }
 
-    impl ControlService for Bare {
-        fn info(&self) -> ServiceInfo {
-            ServiceInfo {
-                server: ServerInfo {
-                    implementation: "bare".into(),
-                    version: "0".into(),
-                    build: "test".into(),
-                },
-                platform: PlatformInfo {
-                    os: "test".into(),
-                    privileged: false,
-                    capabilities: vec![],
-                },
-                features: Features {
-                    mitm: false,
-                    ech: false,
-                    system_stack: false,
-                },
-                engine: EngineStatus {
-                    state: EngineState::Created,
-                    kind: None,
-                    faults: Vec::new(),
-                },
-                debug: false,
+    impl Service for Bare {
+        type Hello = ();
+        const HELLO: &'static str = "hello";
+
+        fn hello(&self, params: Option<&RawValue>, _: Limits) -> Result<((), Vec<u8>), ApiError> {
+            match params {
+                Some(_) => Ok(((), b"{}".to_vec())),
+                None => Err(ApiError::invalid_params("a hello needs params")),
             }
+        }
+
+        fn route(&self, name: &str, (): &()) -> Result<Exec, ApiError> {
+            lock(&self.asked).push(format!("route {name}"));
+            match name {
+                "known" => Ok(Exec::Inline),
+                _ => Err(ApiError::unsupported_method(name)),
+            }
+        }
+
+        fn call(&self, name: &str, _: Option<Box<RawValue>>, _: usize) -> Call {
+            lock(&self.asked).push(format!("call {name}"));
+            Box::pin(async { Ok(Reply::Unary(b"{}".to_vec())) })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_service_hears_of_no_method_before_a_hello_succeeded() {
+        let (outbox, mut sink) = mpsc::channel(8);
+        let (serial, _jobs) = mpsc::unbounded_channel();
+        let bare = Arc::new(Bare::default());
+        let session = Session::new(bare.clone(), ServerConfig::default(), outbox, serial);
+        let mut tasks = JoinSet::new();
+        for (call, asked) in [
+            (r#""method":"known""#, &[][..]),
+            (r#""method":"hello""#, &[]),
+            (r#""method":"known""#, &[]),
+            (r#""method":"hello","params":{}"#, &[]),
+            (r#""method":"known""#, &["route known", "call known"]),
+        ] {
+            let message = format!(r#"{{"jsonrpc":"2.0","id":1,{call}}}"#);
+            if let Some(reply) = session.handle(message.as_bytes(), &mut tasks) {
+                session.refuse(reply);
+            }
+            sink.recv().await.expect("every call is answered");
+            while tasks.join_next().await.is_some() {}
+            assert_eq!(*lock(&bare.asked), asked, "{call}");
         }
     }
 
@@ -544,13 +500,18 @@ mod tests {
     async fn a_request_before_hello_under_an_id_in_flight_is_not_answered_for_that_id() {
         let (outbox, mut sink) = mpsc::channel(8);
         let (serial, _jobs) = mpsc::unbounded_channel();
-        let session = Session::new(Arc::new(Bare), ServerConfig::default(), outbox, serial);
+        let session = Session::new(
+            Arc::new(Bare::default()),
+            ServerConfig::default(),
+            outbox,
+            serial,
+        );
         let mut tasks = JoinSet::new();
-        let refused = r#"{"jsonrpc":"2.0","id":5,"method":"core.hello","params":{"protocol":{"min":0,"max":0},"client":{"name":"t","version":"0"}}}"#;
+        let refused = r#"{"jsonrpc":"2.0","id":5,"method":"hello"}"#;
         assert!(session.handle(refused.as_bytes(), &mut tasks).is_none());
 
         // The hello's answer is queued by a task that has not run yet.
-        let early = r#"{"jsonrpc":"2.0","id":5,"method":"core.stats"}"#;
+        let early = r#"{"jsonrpc":"2.0","id":5,"method":"stats"}"#;
         let reply = session.handle(early.as_bytes(), &mut tasks).unwrap();
         let reply: serde_json::Value = serde_json::from_slice(&reply).unwrap();
         assert_eq!(reply["id"], serde_json::Value::Null, "{reply}");
@@ -568,13 +529,18 @@ mod tests {
     async fn finished_request_tasks_are_reaped_while_the_connection_lives() {
         let (outbox, mut sink) = mpsc::channel(8);
         let (serial, _jobs) = mpsc::unbounded_channel();
-        let session = Session::new(Arc::new(Bare), ServerConfig::default(), outbox, serial);
+        let session = Session::new(
+            Arc::new(Bare::default()),
+            ServerConfig::default(),
+            outbox,
+            serial,
+        );
         let mut tasks = JoinSet::new();
-        let hello = r#"{"jsonrpc":"2.0","id":0,"method":"core.hello","params":{"protocol":{"min":1,"max":1},"client":{"name":"t","version":"0"}}}"#;
+        let hello = r#"{"jsonrpc":"2.0","id":0,"method":"hello","params":{}}"#;
         assert!(session.handle(hello.as_bytes(), &mut tasks).is_none());
         sink.recv().await.expect("the hello is answered");
         for id in 1..200 {
-            let message = format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"core.stats"}}"#);
+            let message = format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"stats"}}"#);
             if let Some(reply) = session.handle(message.as_bytes(), &mut tasks) {
                 session.refuse(reply);
             }

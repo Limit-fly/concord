@@ -11,8 +11,10 @@ fn read(text: &str) -> Option<ConfigError> {
 
 fn apply_on(text: &str, platform: Platform) -> Result<(), ConfigError> {
     let options = LoadOptions {
-        capabilities: Capabilities::default(),
-        platform,
+        capabilities: Capabilities {
+            platform,
+            ..Capabilities::default()
+        },
         ..LoadOptions::default()
     };
     load_raw(parse_raw_str(text)?, &options).map(drop)

@@ -72,6 +72,21 @@ The library is built without the script engine (`concord-engine`'s `script` feat
 not run, and the iOS host profile applies a profile's `mitm` section as off. Build it on its own, `cargo build --release --target aarch64-apple-ios -p concord-ios`: Cargo
 unifies the features of one build, and another binary in the same build turns the engine back on.
 
+## Settings An Extension Cannot Carry Out
+
+An extension lacks the privilege or the call some settings need. The core empties them as it reads the profile or a
+provider's nodes, by the platform of the `HostProfile`, reports each as a `warning` (`core.lastWarnings`), and applies
+the rest. An empty value or 0 is not reported. The table is `HostSettings::of` in `crates/config/src/host_settings.rs`.
+
+| Setting | iOS | HarmonyOS |
+|---|---|---|
+| `interface-name`: top level, nodes, `mesh.tailscale` | Applied (`IP_BOUND_IF`) | Ignored: connections leave through the system's default network |
+| `routing-mark`: top level, nodes, `mesh.tailscale`, `listeners`; `dns.listen-routing-mark` | Ignored | Ignored |
+| `redir-port`, `tproxy-port`, `listeners` of `type: redir` or `tproxy` | Not opened | Not opened |
+
+A DNS upstream's `#name` that names no outbound is an interface; on HarmonyOS its queries fail rather than leave
+unbound, since the name may be a misspelt outbound. Desktop and Android keep every setting.
+
 ## In Another Process Of The App (VPN Extension)
 
 Where the system runs the tunnel in an extension, which can start with no UI alive, the core runs in the extension and
@@ -83,12 +98,14 @@ which the desktop and Android binaries leave off:
 | `concord_listen(path, token)` | Serve sessions on a Unix socket at `path` (mode 0600, replacing a socket left there) to clients that complete the handshake with `token` |
 | `concord_listen_stop()` | Stop accepting, end the sessions accepted and remove the socket, without waiting for requests already running |
 
-The extension generates nothing: the host makes a new token for every tunnel it starts and hands it over with the
-start options. The app is the initiator (`concord_ipc::initiate`), the core the responder, and the frames are the
-desktop's. Any number of sessions run at once, so an app that reconnects does not wait for its old connection to die,
-and a session ending does not stop the core. A connection that has not finished the handshake within
-`concord_ipc::HANDSHAKE_TIMEOUT` is closed. A core listens on one socket, once: stopping is part of ending the core,
-the next tunnel is a new extension process, and a `concord_listen` after `concord_listen_stop` is refused.
+The core generates no token: its host gives `concord_listen` a new one for every tunnel. The system may start the
+extension without the app (iOS does, on demand or from Settings), so the token is made by the host code in the
+extension, which leaves it where only the app reads it. The app is the initiator (`concord_ipc::initiate`), the core
+the responder, and the frames are the desktop's. Any number of sessions run at once, so an app that reconnects does
+not wait for its old connection to die, and a session ending does not stop the core. A connection that has not
+finished the handshake within `concord_ipc::HANDSHAKE_TIMEOUT` is closed. A core listens on one socket, once: stopping
+is part of ending the core, the next tunnel is a new extension process, and a `concord_listen` after
+`concord_listen_stop` is refused.
 
 ## Session
 
@@ -102,7 +119,7 @@ the higher of its `level` and the profile's `log-level`, unless it sets `ignoreL
 `/logs` does to match mihomo, whose subscribers get every entry. Engine state and the route
 counters are the Core's; the host keeps no shadow copy.
 
-A session admits at most `rpc::session::MAX_INFLIGHT` requests at a time, each from its arrival until its final
+A session admits at most `message::session::MAX_INFLIGHT` requests at a time, each from its arrival until its final
 answer is queued or its stream ends, and the parameters its admitted requests still hold may add up to one message
 (`limits.maxMessage` in the `core.hello` answer). A request past either is answered at once with `unavailable`
 (target `session`) under its own id and never runs; `$/cancel` and `$/credit` are never refused. A message reusing
@@ -268,6 +285,26 @@ A host that handled `providerLoaded` and `geoUpdate` moves to this one event: on
 provider it reads the provider again (its `updatedAt` and subscription numbers change on every fetch, not only the
 first); a geo database's `updating` and outcome replace `geoUpdate`'s `updating` and `skipped`/`error`. The two old
 events are gone, so the host change lands in the same commit as the core it embeds.
+
+## Downloads For The Host
+
+`resource.download` fetches a file the host itself needs, such as a subscription, a script or a module, into `temp/`
+under the home, readable by the home's owner alone, and the host moves it from there. `route: "direct"` asks neither
+the rules nor the mode, and works once `core.init` has answered. `rules` sends it as the core's own connection, which
+rules on the host's process name, a listener or a source address do not match, unlike a request through a proxy port.
+It answers `conflict` `no_rules` until a config has applied, and while the built-in empty config stands in for a
+rejected one: it never leaves directly for want of rules.
+
+- `file` is `temp/` and a plain name of ASCII letters, digits, `.`, `-` and `_` that starts with no `.`.
+- A user and password in `url` are sent as basic authorization. `userAgent` defaults to the profile's `global-ua`.
+- `checkCertificate` is this download's own: the core's `skipCertVerify` is not asked.
+- `maxBytes` holds the body as sent and as inflated; absent or larger, it is 128 MiB. `timeoutMs` covers the whole
+  exchange and defaults to 20 seconds.
+- `status` is that of the answer the redirects led to, and `headers` leaves out `set-cookie`. A status outside 2xx is
+  an answer, not an error, however large its body: `size` is absent and the file is as it was. An error leaves the
+  file as it was too.
+- A body the server compressed without a `Content-Encoding` arrives compressed.
+- No `resourceUpdate` event reports these downloads.
 
 ## Build-Time And Run-Time Settings
 

@@ -8,16 +8,17 @@ use std::time::Duration;
 use aws_lc_rs::constant_time::verify_slices_are_equal;
 use concord_common::addr::split_host_port;
 use concord_common::serve::{InboundCx, OnUdp, Peer, Protocol, ServeFuture, StreamService};
-use concord_common::{Address, InboundKind, basic};
-use concord_config::listener::NaiveServer;
+use concord_common::{Address, BoxStream, InboundKind, basic};
+use concord_config::listener::{NaiveServer, TcpTls};
 use concord_quic::{MAX_IDLE, ObfsSpec, SERVER_STREAMS, configure_datagrams, transport_config};
 use concord_tls::server::TlsServer;
 use concord_transport::connect::{
-    Authenticated, ConnectLimits, Responder, limit_transport, serve_h2, serve_h3,
+    Authenticated, ConnectLimits, Opening, Responder, limit_transport, open, serve_h2, serve_h3,
 };
 use http::header::PROXY_AUTHORIZATION;
 use http::{HeaderMap, Method, Request, StatusCode};
 use quinn::{AsyncUdpSocket, Incoming};
+use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
@@ -28,6 +29,8 @@ use super::quic::{self, BoundSocket, QuicServer};
 use super::{ServerEnv, ServerError, TlsSetup, flows};
 use crate::naive::{Agreed, negotiate};
 use crate::tuic::controller;
+
+mod h1;
 
 const IDLE: Duration = Duration::from_secs(180);
 const MAX_HEAD: u32 = 64 << 10;
@@ -74,19 +77,38 @@ struct Session {
 
 impl Session {
     async fn answer(self, request: Request<()>, responder: Responder) {
-        let Tunnel { user, dst, agreed } = match self.judge(&request) {
+        let tunnel = match self.judge(&request) {
             Ok(tunnel) => tunnel,
             Err(status) => {
                 let _ = responder.refuse(status, HeaderMap::new()).await;
                 return;
             }
         };
-        let Ok(headers) = agreed.headers() else {
+        let Ok(headers) = tunnel.agreed.headers() else {
             return;
         };
-        let Ok(stream) = responder.accept(headers).await else {
+        if let Ok(stream) = responder.accept(headers).await {
+            self.forward(stream, tunnel);
+        }
+    }
+
+    /// As sing-box does over HTTP/1.1, a refused request gets no answer but the end.
+    async fn answer_h1(self, head: &[u8], mut stream: BoxStream) {
+        let tunnel = h1::parse(head).and_then(|request| self.judge(&request).ok());
+        let Some(tunnel) = tunnel else {
+            let _ = stream.shutdown().await;
             return;
         };
+        let Ok(headers) = tunnel.agreed.headers() else {
+            return;
+        };
+        if h1::accept(&mut stream, headers).await.is_ok() {
+            self.forward(stream, tunnel);
+        }
+    }
+
+    fn forward(&self, stream: BoxStream, tunnel: Tunnel) {
+        let Tunnel { user, dst, agreed } = tunnel;
         let stream = agreed.padding.wrap_server(stream);
         let (peer, cx) = (self.peer, &self.cx);
         let inbound = cx.inbound(InboundKind::Naive, peer.local, Some(user));
@@ -153,8 +175,7 @@ pub(super) fn build(
 
 struct Tcp {
     users: Arc<Users>,
-    tls: TlsServer,
-    _cert_watches: CertificateWatches,
+    tls: Option<(TlsServer, CertificateWatches)>,
 }
 
 impl Tcp {
@@ -163,19 +184,29 @@ impl Tcp {
         users: Arc<Users>,
         env: &ServerEnv<'_>,
     ) -> Result<Self, ServerError> {
-        let setup = TlsSetup::new_tcp(&server.tls, env)?;
-        Ok(Tcp {
-            users,
-            tls: TlsServer::new(&setup.options(vec![b"h2".to_vec()]))?,
-            _cert_watches: setup.watches,
-        })
+        let tls = match &server.tls {
+            Some(tls) => {
+                let setup = TlsSetup::new_tcp(tls, env)?;
+                let alpn = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+                Some((TlsServer::new(&setup.options(alpn))?, setup.watches))
+            }
+            None => None,
+        };
+        Ok(Tcp { users, tls })
     }
 }
 
 impl StreamService for Tcp {
     fn serve(self: Arc<Self>, stream: TcpStream, peer: Peer, cx: Arc<InboundCx>) -> ServeFuture {
         Box::pin(async move {
-            let Ok(stream) = self.tls.accept(stream).await else {
+            let stream: BoxStream = match &self.tls {
+                Some((tls, _)) => match tls.accept(stream).await {
+                    Ok(stream) => Box::new(stream),
+                    Err(_) => return,
+                },
+                None => Box::new(stream),
+            };
+            let Ok(opening) = open(stream, MAX_HEAD).await else {
                 return;
             };
             let session = Session {
@@ -184,10 +215,14 @@ impl StreamService for Tcp {
                 peer,
                 cx: cx.clone(),
             };
+            let stream = match opening {
+                Opening::H2(stream) => stream,
+                Opening::H1 { head, stream } => return session.answer_h1(&head, stream).await,
+            };
             let tasks = cx.tasks.clone();
             cx.tasks.spawn(async move {
                 let answer = |request, responder| session.clone().answer(request, responder);
-                serve_h2(Box::new(stream), LIMITS, &tasks, answer).await;
+                serve_h2(stream, LIMITS, &tasks, answer).await;
             });
         })
     }
@@ -205,8 +240,11 @@ impl Quic {
         users: Arc<Users>,
         env: &mut ServerEnv<'_>,
     ) -> Result<Self, ServerError> {
+        let Some(TcpTls { tls, .. }) = &server.tls else {
+            return Err(ServerError::Invalid("naive: QUIC requires TLS".into()));
+        };
         let kept = env.kept();
-        let tls = TlsSetup::new(&server.tls.tls, &kept.self_signed, env)?;
+        let tls = TlsSetup::new(tls, &kept.self_signed, env)?;
         let mut transport = transport_config();
         let streams = u32::try_from(SERVER_STREAMS).unwrap_or(u32::MAX);
         limit_transport(&mut transport, streams);

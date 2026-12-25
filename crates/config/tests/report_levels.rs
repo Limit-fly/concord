@@ -1,4 +1,4 @@
-use concord_config::{Level, LoadOptions, Platform, Profile, load_str};
+use concord_config::{Capabilities, Level, LoadOptions, Platform, Profile, load_str};
 
 const NODES: &str = "\
 proxies:
@@ -9,7 +9,10 @@ proxies:
 /// Linux, where every key mihomo acts on anywhere is acted on.
 fn load(text: &str) -> Profile {
     let options = LoadOptions {
-        platform: Platform::Linux,
+        capabilities: Capabilities {
+            platform: Platform::Linux,
+            ..Capabilities::default()
+        },
         ..LoadOptions::default()
     };
     load_str(text, &options).unwrap()

@@ -71,7 +71,16 @@ pub(crate) fn windows_within(
 }
 
 pub fn client_builder_within(limit: Option<H2WindowLimit>) -> h2::client::Builder {
-    let (stream, connection) = windows_within(STREAM_WINDOW, CONN_WINDOW, limit);
+    client_builder_with(0, limit)
+}
+
+/// As [`client_builder_within`], for a chosen stream window; 0 is the default one.
+pub(crate) fn client_builder_with(
+    stream: u32,
+    limit: Option<H2WindowLimit>,
+) -> h2::client::Builder {
+    let stream = if stream == 0 { STREAM_WINDOW } else { stream };
+    let (stream, connection) = windows_within(stream, CONN_WINDOW, limit);
     let mut builder = h2::client::Builder::new();
     builder
         .initial_window_size(stream)

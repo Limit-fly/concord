@@ -198,7 +198,7 @@ impl Secure {
     }
 }
 
-/// mihomo checks a node's security modes when it builds the node (`adapter/outbound/vless.go:536-555`,
+/// mihomo checks a node's security modes when it builds the node (`adapter/outbound/vless.go:538-557`,
 /// `:770-788` for xhttp's download side).
 fn check_security(tls: &TlsOpts, tls_on: bool, download: bool) -> Result<(), BuildError> {
     let mut modes = Vec::new();
@@ -646,6 +646,9 @@ fn xhttp_layer(
                 path: ds.path.clone().unwrap_or_else(|| opts.path.clone()),
                 headers: headers(ds.headers.as_ref().unwrap_or(&opts.headers)),
                 keep_alive_period: reuse_keep_alive(&reuse),
+                stream_window: ds
+                    .max_receive_buffer_per_stream
+                    .unwrap_or(opts.max_receive_buffer_per_stream),
                 reuse: reuse.as_ref().map(xhttp_reuse),
                 http1,
                 dial,
@@ -678,6 +681,7 @@ fn xhttp_layer(
         sc_min_posts_interval_ms: opts.sc_min_posts_interval_ms.clone(),
         reuse: opts.reuse.as_ref().map(xhttp_reuse),
         keep_alive_period: reuse_keep_alive(&opts.reuse),
+        stream_window: opts.max_receive_buffer_per_stream,
         http1,
         has_reality,
     };
@@ -810,6 +814,63 @@ mod tests {
         assert_eq!(uri.authority().map(|a| a.as_str()), Some("h.test"));
         assert_eq!(uri.path(), "/p");
         assert!(!data.is_empty());
+    }
+
+    /// The stream window the next HTTP/2 client advertises.
+    async fn stream_window(listener: &tokio::net::TcpListener) -> u32 {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let (mut io, _) = listener.accept().await.unwrap();
+        io.write_all(&[0, 0, 0, 4, 0, 0, 0, 0, 0]).await.unwrap();
+        let mut head = [0; 24 + 9];
+        io.read_exact(&mut head).await.unwrap();
+        assert_eq!((&head[..3], head[27]), (b"PRI".as_slice(), 4));
+        let mut settings = vec![0; usize::from(head[26])];
+        io.read_exact(&mut settings).await.unwrap();
+        let window = settings.chunks(6).find(|entry| entry[..2] == [0, 4]);
+        u32::from_be_bytes(window.unwrap()[2..].try_into().unwrap())
+    }
+
+    #[tokio::test]
+    #[allow(clippy::disallowed_methods, reason = "loopback h2c servers")]
+    async fn an_xhttp_receive_buffer_is_the_window_of_each_side() {
+        let key = "max-receive-buffer-per-stream";
+        for (main, download, want) in [
+            (None, None, (4 << 20, 4 << 20)),
+            (Some(8 << 20), None, (8 << 20, 8 << 20)),
+            (Some(8 << 20), Some(0), (8 << 20, 4 << 20)),
+            (None, Some(1 << 20), (4 << 20, 1 << 20)),
+        ] {
+            let up = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let down = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut side =
+                json!({"server": "127.0.0.1", "port": down.local_addr().unwrap().port()});
+            if let Some(bytes) = download {
+                side[key] = json!(bytes);
+            }
+            let mut opts = json!({"path": "/x", "mode": "stream-up", "download-settings": side});
+            if let Some(bytes) = main {
+                opts[key] = json!(bytes);
+            }
+            let outbound = crate::testing::outbound(&json!({"name": "n", "type": "vless",
+                "server": "127.0.0.1", "port": up.local_addr().unwrap().port(),
+                "uuid": "b831381d-6324-4d53-ad4f-8cda48b30811", "network": "xhttp",
+                "xhttp-opts": opts}));
+            let dial = tokio::spawn(async move {
+                let env = crate::testing::test_env();
+                let cx = DialCx::new(&env, Initiator::Direct, None);
+                let _stream = outbound.connect(&cx, &Address::new("10.0.0.1", 80)).await;
+                std::future::pending::<()>().await;
+            });
+            let both = async { tokio::join!(stream_window(&up), stream_window(&down)) };
+            let got = tokio::time::timeout(Duration::from_secs(5), both).await;
+            assert_eq!(
+                got.expect("both sides connect"),
+                want,
+                "{main:?} {download:?}"
+            );
+            dial.abort();
+        }
     }
 
     #[test]

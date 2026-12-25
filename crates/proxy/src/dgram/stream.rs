@@ -12,7 +12,7 @@ use tokio::io::{AsyncRead, AsyncWriteExt, ReadBuf};
 use super::{Decoded, Decoder, Encoder};
 use crate::util::lock;
 
-const INITIAL_READ_BUFFER: usize = 16 * 1024;
+pub(crate) const INITIAL_READ_BUFFER: usize = 16 * 1024;
 const MAX_READ_BUFFER: usize = 2 * 65_536;
 
 /// Frames a send handed over that the writer task has not taken yet.

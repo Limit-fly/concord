@@ -36,6 +36,8 @@ pub(crate) struct Enhancer {
     pub skipper: Option<Skipper>,
     pub fake_ttl: u32,
     pub mapping: Option<Mutex<Mapping>>,
+    /// Off, only `hosts` answers are remembered.
+    pub map_answers: bool,
     pub use_hosts: bool,
     pub ipv6: bool,
 }
@@ -49,6 +51,7 @@ impl Enhancer {
             skipper: None,
             fake_ttl: 1,
             mapping: None,
+            map_answers: true,
             use_hosts,
             ipv6,
         }
@@ -353,7 +356,7 @@ impl Resolver {
     ) -> io::Result<Message> {
         let (resp, queries) = traced(self.resolve_asked(asked, Origin::Listener(initiator))).await;
         let resp = resp?;
-        if msg::is_ip_request(asked.query()) {
+        if self.enhancer.map_answers && msg::is_ip_request(asked.query()) {
             let ips = msg::ips_in(&resp).filter(|ip| concord_platform::is_global_unicast(*ip));
             self.enhancer
                 .insert_mappings(ips, host, queries.last().copied());

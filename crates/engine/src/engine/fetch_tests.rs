@@ -15,6 +15,7 @@ use flate2::Compression;
 use flate2::write::GzEncoder;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+use tokio_rustls::TlsAcceptor;
 
 use super::tests::running;
 use super::tests::running_as;
@@ -22,14 +23,16 @@ use crate::{Engine, EngineConfig};
 
 const PROFILE: &str = "global-ua: ua-of-the-profile\nrules:\n  - MATCH,DIRECT\n";
 
-fn gzip(text: &str) -> Vec<u8> {
+pub(super) fn gzip(text: &str) -> Vec<u8> {
     let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
     encoder.write_all(text.as_bytes()).unwrap();
     encoder.finish().unwrap()
 }
 
 /// An HTTP/1.1 server that answers each path with its canned reply and keeps every request head.
-async fn server(replies: BTreeMap<&'static str, Vec<u8>>) -> (u16, Arc<Mutex<Vec<String>>>) {
+pub(super) async fn server(
+    replies: BTreeMap<&'static str, Vec<u8>>,
+) -> (u16, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let heads = Arc::new(Mutex::new(Vec::new()));
@@ -52,7 +55,7 @@ async fn server(replies: BTreeMap<&'static str, Vec<u8>>) -> (u16, Arc<Mutex<Vec
     (port, heads)
 }
 
-fn reply(status: &str, headers: &str, body: &[u8]) -> Vec<u8> {
+pub(super) fn reply(status: &str, headers: &str, body: &[u8]) -> Vec<u8> {
     let mut out = format!(
         "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
@@ -75,6 +78,22 @@ fn request(port: u16, path: &str, headers: &[(&str, &str)]) -> FetchRequest {
     }
 }
 
+pub(super) fn self_signed() -> TlsAcceptor {
+    let key = rcgen::KeyPair::generate().unwrap();
+    let cert = rcgen::CertificateParams::new(vec!["127.0.0.1".to_string()])
+        .unwrap()
+        .self_signed(&key)
+        .unwrap();
+    let tls_cfg = rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![cert.der().clone()],
+            rustls::pki_types::PrivateKeyDer::Pkcs8(key.serialize_der().into()),
+        )
+        .unwrap();
+    TlsAcceptor::from(Arc::new(tls_cfg))
+}
+
 /// Test-only helper that streams `Fetcher::get_into` into a `Vec<u8>`.
 async fn fetch_collect(
     fetcher: &dyn Fetcher,
@@ -86,7 +105,7 @@ async fn fetch_collect(
 }
 
 /// The head's header lines, names lowercased, without the request line.
-fn lines(head: &str) -> Vec<(String, String)> {
+pub(super) fn lines(head: &str) -> Vec<(String, String)> {
     head.split("\r\n")
         .skip(1)
         .filter_map(|line| line.split_once(": "))
@@ -171,7 +190,7 @@ impl std::io::Write for Logged {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_plain_body_and_a_refusal_after_a_redirect_read_as_sent() {
+async fn a_plain_body_reads_as_sent_and_a_refusal_after_a_redirect_is_left_unread() {
     let (port, _) = server(BTreeMap::from([
         ("/plain", reply("200 OK", "", b"payload: 1\n")),
         ("/moved", reply("302 Found", "Location: /refused\r\n", b"")),
@@ -205,7 +224,7 @@ async fn a_plain_body_and_a_refusal_after_a_redirect_read_as_sent() {
             .await
             .unwrap();
     assert_eq!(refused_head.status, 403);
-    assert_eq!(refused_body, b"<html>blocked</html>");
+    assert!(refused_body.is_empty());
     let logged = String::from_utf8(concord_common::sync::lock(&logged.0).clone()).unwrap();
     assert!(
         logged.contains("302 127.0.0.1 -> 403 127.0.0.1"),
@@ -273,6 +292,39 @@ async fn refused_redirect(location: &str, reason: &str) {
     for text in [failed, error.to_string(), format!("{error:?}")] {
         assert!(text.contains(reason), "{text}");
         assert!(!text.contains("hunter2"), "{text}");
+    }
+    engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_user_and_password_of_a_url_go_to_its_origin_alone() {
+    let landed = || reply("200 OK", "", b"ok");
+    let (other, other_heads) = server(BTreeMap::from([("/to", landed())])).await;
+    let to = |location: String| reply("302 Found", &format!("Location: {location}\r\n"), b"");
+    let (port, heads) = server(BTreeMap::from([
+        ("/to", landed()),
+        ("/same", to("/to".into())),
+        ("/away", to(format!("http://127.0.0.1:{other}/to"))),
+        ("/named", to(format!("http://new:pw@127.0.0.1:{other}/to"))),
+    ]))
+    .await;
+    let (engine, _, _home) = running("rules:\n  - MATCH,DIRECT\n").await;
+    let (given, new) = ("Basic YUBiOmPDqTpk", "Basic bmV3OnB3");
+    for (user, path, heads, expected) in [
+        ("a%40b:c%C3%A9:d@", "/to", &heads, Some(given)),
+        ("a%40b:c%C3%A9:d@", "/same", &heads, Some(given)),
+        ("a%40b:c%C3%A9:d@", "/away", &other_heads, None),
+        ("a%40b:c%C3%A9:d@", "/named", &other_heads, Some(new)),
+        ("user@", "/to", &heads, Some("Basic dXNlcjo=")),
+        ("", "/to", &heads, Some("Bearer own")),
+    ] {
+        let mut asked = request(port, path, &[("authorization", "Bearer own")]);
+        asked.url = format!("http://{user}127.0.0.1:{port}{path}");
+        fetch_collect(&*engine.shared.fetcher, asked).await.unwrap();
+        let sent = lines(lock(heads).last().unwrap());
+        let sent = sent.iter().filter(|(name, _)| name == "authorization");
+        let sent: Vec<_> = sent.map(|(_, value)| value.as_str()).collect();
+        assert_eq!(sent, Vec::from_iter(expected), "{user}{path}");
     }
     engine.shutdown().await;
 }
@@ -704,21 +756,7 @@ async fn cross_origin_redirect_strips_credentials_and_custom_headers_stickily() 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn scheme_only_redirect_on_same_host_and_port_strips_credentials() {
-    use tokio_rustls::TlsAcceptor;
-
-    let key = rcgen::KeyPair::generate().unwrap();
-    let cert = rcgen::CertificateParams::new(vec!["127.0.0.1".to_string()])
-        .unwrap()
-        .self_signed(&key)
-        .unwrap();
-    let tls_cfg = rustls::ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(
-            vec![cert.der().clone()],
-            rustls::pki_types::PrivateKeyDer::Pkcs8(key.serialize_der().into()),
-        )
-        .unwrap();
-    let acceptor = TlsAcceptor::from(Arc::new(tls_cfg));
+    let acceptor = self_signed();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let seen = Arc::new(Mutex::new(Vec::<String>::new()));

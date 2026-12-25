@@ -195,14 +195,19 @@ const LAYERS: &[(&str, Opt, &[&str])] = &[
         ],
     ),
     (
+        "concord-message",
+        Opt::Inherit,
+        &["concord-common", "concord-proto"],
+    ),
+    (
         "concord-rpc",
         Opt::Inherit,
-        &["concord-api", "concord-common", "concord-proto"],
+        &["concord-api", "concord-message", "concord-proto"],
     ),
     (
         "concord-ipc",
         Opt::Inherit,
-        &["concord-rpc", "concord-proto"],
+        &["concord-message", "concord-proto"],
     ),
     (
         "concord-ffi",

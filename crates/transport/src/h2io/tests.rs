@@ -317,6 +317,27 @@ async fn client_builder_advertises_no_more_than_its_window_limit() {
     driver.abort();
 }
 
+#[tokio::test]
+async fn a_chosen_stream_window_is_advertised_within_the_limit() {
+    let limit = concord_common::H2WindowLimit::new(512 << 10, 4 << 20).unwrap();
+    for (chosen, limit, stream) in [
+        (0, None, 4 << 20),
+        (8 << 20, None, 8 << 20),
+        (8 << 20, Some(limit), 512 << 10),
+        (64 << 10, Some(limit), 64 << 10),
+    ] {
+        let (near, mut far) = duplex(1 << 16);
+        let observed = tokio::spawn(async move { client_settings(&mut far).await });
+        let io = Box::new(near) as BoxStream;
+        let builder = client_builder_with(chosen, limit);
+        let (_sender, conn) = builder.handshake::<_, Bytes>(io).await.unwrap();
+        let driver = tokio::spawn(conn);
+        let (settings, _) = observed.await.unwrap();
+        assert_eq!(settings.get(&4), Some(&stream), "{chosen}");
+        driver.abort();
+    }
+}
+
 async fn wait_buffered(reader: &mut H2Reader, want: usize) {
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {

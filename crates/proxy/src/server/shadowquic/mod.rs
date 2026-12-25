@@ -1,4 +1,4 @@
-//! The ShadowQUIC server: `mihomo Alpha 3c0d10a5` `listener/shadowquic/server.go` and
+//! The ShadowQUIC server: `mihomo Alpha d46a8e8b` `listener/shadowquic/server.go` and
 //! `transport/shadowquic/server.go` over QUIC JLS (`metacubex/jls-quic-go`, `metacubex/jls-tls`).
 
 mod classify;

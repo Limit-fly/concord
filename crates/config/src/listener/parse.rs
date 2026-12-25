@@ -13,6 +13,7 @@ mod reality;
 mod shadow_tls;
 mod shadowquic;
 mod snell;
+mod trusttunnel;
 mod unsupported;
 mod xhttp;
 
@@ -26,10 +27,12 @@ use self::reality::reality;
 use self::shadow_tls::shadow_tls;
 use self::shadowquic::shadowquic_server;
 use self::snell::snell_server;
+use self::trusttunnel::trusttunnel_server;
 use super::tunnel::{bind_addr, parse_networks, parse_tunnel};
 use super::*;
 use crate::Map;
 use crate::error::{ConfigError, Result};
+use crate::host_settings::HostSettings;
 use crate::lenient::{Fields, Ignored};
 use crate::net::parse_port_ranges;
 use crate::privileged_port;
@@ -61,7 +64,7 @@ pub const LISTENER_TYPES: &[&str] = &[
     "trusttunnel",
 ];
 
-const UNSUPPORTED_TYPES: &[&str] = &["tun", "sudoku", "trusttunnel"];
+const UNSUPPORTED_TYPES: &[&str] = &["tun", "sudoku"];
 
 /// Why a listener stays closed while the rest of the profile loads.
 struct Skip(String);
@@ -151,7 +154,7 @@ pub fn from_general(
 
 const DEFAULT_TUIC: &str = "DEFAULT-TUIC";
 
-/// The top-level `tuic-server` (`config/config.go:334-347`), which has no client-auth,
+/// The top-level `tuic-server` (`config/config.go:336-349`), which has no client-auth,
 /// `bbr-profile` or `mux-option`, and which mihomo opens as
 /// `DEFAULT-TUIC` on every address of its comma-separated `listen`; one that fails is
 /// logged and left closed (`listener/listener.go:352-394`).
@@ -341,11 +344,15 @@ fn parse_listener(map: &Map, platform: Platform) -> R<(ListenerDef, Vec<Ignored>
     let binds = base_binds(&mut f)?;
     let rule = f.opt_string("rule")?.filter(|rule| !rule.is_empty());
     let proxy = f.opt_string("proxy")?.filter(|proxy| !proxy.is_empty());
-    let routing_mark = f.mark("routing-mark")?;
+    let mut routing_mark = f.mark("routing-mark")?;
+    let settings = HostSettings::of(platform);
     if UNSUPPORTED_TYPES.contains(&type_name.as_str()) {
         return skip(format!(
             "listener type '{type_name}' is not supported by this core"
         ));
+    }
+    if let Some(reason) = settings.closes(type_name) {
+        return skip(reason);
     }
     if let Some(key) = unsupported::blocked_option(&mut f) {
         return skip(format!("option '{key}' is not supported by this core"));
@@ -369,7 +376,8 @@ fn parse_listener(map: &Map, platform: Platform) -> R<(ListenerDef, Vec<Ignored>
         "anytls" => ListenerKind::AnyTls(anytls_server(&mut f)?),
         "mieru" => ListenerKind::Mieru(mieru_server(&mut f, &binds)?),
         "shadowquic" => ListenerKind::ShadowQuic(Box::new(shadowquic_server(&mut f)?)),
-        "naive" => ListenerKind::Naive(naive_server(&mut f)?),
+        "naive" => ListenerKind::Naive(naive_server(&mut f, &binds)?),
+        "trusttunnel" => ListenerKind::TrustTunnel(trusttunnel_server(&mut f)?),
         "tuic" => {
             let tls = quic_tls(&mut f)?;
             let bbr_profile = f.string("bbr-profile")?;
@@ -378,8 +386,9 @@ fn parse_listener(map: &Map, platform: Platform) -> R<(ListenerDef, Vec<Ignored>
         }
         other => return skip(format!("listener type '{other}' is not implemented yet")),
     };
-    let ignored = f.take_ignored();
+    let mut ignored = f.take_ignored();
     f.finish()?;
+    ignored.extend(settings.mark(&mut routing_mark, Cause::HostListenerOption, "routing-mark"));
     Ok((
         ListenerDef {
             name,

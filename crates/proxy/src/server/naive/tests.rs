@@ -20,16 +20,18 @@ use crate::server::quic_testing::{
 use crate::server::{Carried, Keep};
 use crate::util::lock;
 
+mod tcp;
+
 const SOON: Duration = Duration::from_secs(10);
 
 fn server() -> NaiveServer {
     let users = [("alice", "one"), ("bob", "t:wo")];
     NaiveServer {
         users: users.map(|(n, p)| (n.into(), p.into())).to_vec(),
-        tls: TcpTls {
+        tls: Some(TcpTls {
             tls: unnamed_tls(),
             ech_key: String::new(),
-        },
+        }),
         networks: Networks {
             tcp: false,
             udp: true,
@@ -40,10 +42,9 @@ fn server() -> NaiveServer {
     }
 }
 
-/// A listener on loopback that signs its own certificate.
-fn listen() -> Running {
+fn with_env<T>(then: impl FnOnce(&mut ServerEnv<'_>) -> T) -> T {
     let dir = tempfile::tempdir().unwrap();
-    let env = &mut ServerEnv {
+    then(&mut ServerEnv {
         home: &Arc::new(concord_platform::HomeDir::new(dir.path())),
         tasks: &crate::testing::test_tasks(),
         keep: &Keep::Named("in".into()),
@@ -52,8 +53,13 @@ fn listen() -> Running {
         clock: &Arc::new(concord_common::ClockOffset::default()),
         resolver: None,
         trust: None,
-    };
-    let Some(OnUdp::Endpoint(service)) = build(&server(), env).unwrap().udp else {
+    })
+}
+
+/// A listener on loopback that signs its own certificate.
+fn listen() -> Running {
+    let built = with_env(|env| build(&server(), env)).unwrap();
+    let Some(OnUdp::Endpoint(service)) = built.udp else {
         panic!("no endpoint")
     };
     Running::start(service)

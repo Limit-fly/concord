@@ -271,6 +271,20 @@ fn cases() -> Vec<Case> {
             Some(UUID),
         ),
         case(
+            "trusttunnel-h2",
+            &format!("type: trusttunnel, {tls}, users: [{{username: alice, password: pw}}]"),
+            "type: trusttunnel, username: alice, password: pw, sni: localhost, skip-cert-verify: true, udp: true, health-check: true",
+            Some("alice"),
+        ),
+        case(
+            "trusttunnel-h3",
+            &format!(
+                "type: trusttunnel, {tls}, network: [udp], users: [{{username: alice, password: pw}}]"
+            ),
+            "type: trusttunnel, username: alice, password: pw, sni: localhost, skip-cert-verify: true, udp: true, quic: true",
+            Some("alice"),
+        ),
+        case(
             "tuic-v4",
             &format!("type: tuic, {tls}, token: [tk]"),
             "type: tuic, token: tk, sni: localhost, skip-cert-verify: true, udp: true",
@@ -563,7 +577,7 @@ fn reality_cases() -> Vec<Case> {
     ]
 }
 
-/// TCP JLS in front of all six TCP inbounds (`mihomo alpha 3c0d10a5` / `v1.19.34+`).
+/// TCP JLS in front of all six TCP inbounds (`mihomo alpha d46a8e8b` / `v1.19.34+`).
 fn jls_cases() -> Vec<Case> {
     let srv = format!(
         "jls-config: {{enable: true, dest: '{HANDSHAKE}', sni: inner.test, \
@@ -745,10 +759,20 @@ fn ech_cases() -> Vec<Case> {
             &format!("type: anytls, password: pw, udp: true, {trust}, {ech}"),
             Some("alice"),
         ),
+        case(
+            "trusttunnel-mtls-ech",
+            &format!(
+                "type: trusttunnel, {tls}, client-auth-cert: client.crt, users: [{{username: alice, password: pw}}]"
+            ),
+            &format!(
+                "type: trusttunnel, username: alice, password: pw, udp: true, {trust}, certificate: client.crt, private-key: client.key, {ech}"
+            ),
+            Some("alice"),
+        ),
     ]
 }
 
-/// ShadowQUIC server over QUIC JLS (`mihomo alpha 3c0d10a5` / `v1.19.34+`).
+/// ShadowQUIC server over QUIC JLS (`mihomo alpha d46a8e8b` / `v1.19.34+`).
 fn shadowquic_cases() -> Vec<Case> {
     let upstream =
         format!("jls-upstream: {{addr: '{JLS_UDP_UPSTREAM}', sni: sq.test, proxy: DIRECT}}");

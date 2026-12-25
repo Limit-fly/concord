@@ -1,5 +1,5 @@
 mod session;
-mod wire;
+pub(crate) mod wire;
 
 use std::io;
 use std::sync::atomic::AtomicUsize;
@@ -19,6 +19,7 @@ use concord_transport::h2io::StreamGuard;
 use concord_transport::session_pool::{PoolLimits, Pooled as _, SessionPool};
 use http::Request;
 
+pub(crate) use self::session::H3_NO_ERROR;
 use self::session::Session;
 use self::wire::{FromServer, Requests, ToServer};
 use crate::ctx::{BuildCtx, BuildError};
@@ -30,7 +31,7 @@ use crate::tuic::controller;
 use crate::util::bounded;
 
 const DIAL_TIMEOUT: Duration = Duration::from_secs(5);
-const QUIC_IDLE: Duration = Duration::from_secs(74);
+pub(crate) const QUIC_IDLE: Duration = Duration::from_secs(74);
 const STREAM_WINDOW: u64 = 6 * 1024 * 1024;
 const CONN_WINDOW: u64 = 15 * 1024 * 1024;
 /// The pool of a node that sets none of its three options (mihomo

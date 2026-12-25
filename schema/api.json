@@ -440,6 +440,17 @@
       }
     },
     {
+      "name": "resource.download",
+      "kind": "unary",
+      "exec": "concurrent",
+      "params": {
+        "$ref": "#/$defs/ResourceDownloadParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ResourceDownloadResult"
+      }
+    },
+    {
       "name": "geo.update",
       "kind": "unary",
       "exec": "concurrent",
@@ -4215,6 +4226,103 @@
       "required": [
         "behavior",
         "format"
+      ]
+    },
+    "ResourceDownloadParams": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string"
+        },
+        "file": {
+          "type": "string"
+        },
+        "route": {
+          "$ref": "#/$defs/DownloadRoute"
+        },
+        "checkCertificate": {
+          "type": "boolean"
+        },
+        "userAgent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "maxBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "timeoutMs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "url",
+        "file",
+        "route",
+        "checkCertificate"
+      ]
+    },
+    "DownloadRoute": {
+      "type": "string",
+      "enum": [
+        "rules",
+        "direct"
+      ]
+    },
+    "ResourceDownloadResult": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "headers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ResponseHeader"
+          }
+        },
+        "size": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "status",
+        "headers"
+      ]
+    },
+    "ResponseHeader": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string",
+          "description": "A character for each byte sent, since a header need not be UTF-8."
+        }
+      },
+      "required": [
+        "name",
+        "value"
       ]
     },
     "GeoUpdateParams": {

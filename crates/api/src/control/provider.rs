@@ -1,6 +1,10 @@
-use concord_engine::{DelayTarget, NodeStateView, NodeView, ops};
-use concord_proto::ApiError;
+use std::error::Error;
+use std::time::Duration;
+
+use concord_common::budget::BudgetExceeded;
+use concord_engine::{DelayTarget, DownloadRequest, NodeStateView, NodeView, ops};
 use concord_proto::types::*;
+use concord_proto::{ApiError, ErrorData};
 
 use super::{Control, core_error, data_error};
 use crate::convert;
@@ -139,6 +143,44 @@ impl Control {
         Ok(RuleSetInfo {
             behavior: info.behavior.to_string(),
             format: info.format.to_string(),
+        })
+    }
+
+    pub(super) async fn resource_download(
+        &self,
+        params: ResourceDownloadParams,
+    ) -> Result<ResourceDownloadResult, ApiError> {
+        self.require_initialized()?;
+        let request = DownloadRequest {
+            url: params.url,
+            file: params.file,
+            direct: params.route == DownloadRoute::Direct,
+            check_certificate: params.check_certificate,
+            user_agent: params.user_agent,
+            limit: params.max_bytes,
+            timeout: params.timeout_ms.map(|ms| Duration::from_millis(ms.into())),
+        };
+        let done = self.engine.download(request).await.map_err(|failure| {
+            let mut causes =
+                std::iter::successors(Some(&failure as &(dyn Error + 'static)), |err| {
+                    (*err).source()
+                });
+            let exceeded = causes.find_map(|err| err.downcast_ref::<BudgetExceeded>());
+            match exceeded.map(|exceeded| exceeded.limit) {
+                Some(limit) => {
+                    ApiError::new(ErrorData::PayloadTooLarge { limit }, failure.to_string())
+                }
+                None => core_error(failure),
+            }
+        })?;
+        let headers = done.headers.into_iter();
+        let headers = headers.filter(|(name, _)| name != "set-cookie");
+        Ok(ResourceDownloadResult {
+            status: done.status,
+            headers: headers
+                .map(|(name, value)| ResponseHeader { name, value })
+                .collect(),
+            size: done.size,
         })
     }
 

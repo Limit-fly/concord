@@ -165,6 +165,7 @@ pub struct XhttpDownload {
     pub path: Option<String>,
     pub host: Option<String>,
     pub headers: Option<IndexMap<String, String>>,
+    pub max_receive_buffer_per_stream: Option<u32>,
     pub reuse: Option<XhttpReuse>,
     pub server: Option<String>,
     pub port: Option<u16>,
@@ -209,6 +210,8 @@ pub struct XhttpOpts {
     pub uplink_chunk_size: String,
     pub sc_max_each_post_bytes: String,
     pub sc_min_posts_interval_ms: String,
+    /// 0 for the default.
+    pub max_receive_buffer_per_stream: u32,
     pub reuse: Option<XhttpReuse>,
     pub download: Option<Box<XhttpDownload>>,
 }
@@ -243,6 +246,7 @@ pub struct GostRelayOpts {
     pub port: u16,
     pub forward: bool,
     pub mux: bool,
+    pub ws: Option<WsOpts>,
     pub username: String,
     pub password: String,
     pub tls: TlsOpts,

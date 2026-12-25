@@ -81,6 +81,7 @@ pub enum ListenerKind {
     Mieru(MieruServer),
     ShadowQuic(Box<ShadowQuicServer>),
     Naive(NaiveServer),
+    TrustTunnel(TrustTunnelServer),
 }
 
 impl ListenerKind {
@@ -104,6 +105,7 @@ impl ListenerKind {
             ListenerKind::Mieru(_) => "mieru",
             ListenerKind::ShadowQuic(_) => "shadowquic",
             ListenerKind::Naive(_) => "naive",
+            ListenerKind::TrustTunnel(_) => "trusttunnel",
         }
     }
 }
@@ -374,7 +376,8 @@ pub struct AnyTlsServer {
 pub struct NaiveServer {
     /// Name and password; no two share a name.
     pub users: Vec<(String, String)>,
-    pub tls: TcpTls,
+    /// Always there with `networks.udp`.
+    pub tls: Option<TcpTls>,
     pub networks: Networks,
     pub congestion: String,
     pub cwnd: u32,
@@ -520,6 +523,18 @@ pub struct ShadowQuicServer {
     pub mux: MuxServer,
 }
 
+/// mihomo's `listener/config/trusttunnel.go`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrustTunnelServer {
+    /// By name, the password. With none, every request is refused.
+    pub users: IndexMap<String, String>,
+    pub tls: TcpTls,
+    pub networks: Networks,
+    pub congestion: String,
+    pub cwnd: u32,
+    pub bbr_profile: String,
+}
+
 /// Everything a profile opens besides the fixed ports of the general section.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct InboundDefs {
@@ -538,7 +553,7 @@ pub enum SkippedListener {
 
 /// A `proxy` or `rule` naming nothing in the profile is refused, where mihomo falls back to
 /// the main rules or fails each connection (`tunnel/tunnel.go:318-325,716-723`); a tunnel's
-/// `proxy` is refused there too (`config/config.go:737-745`). A quarantined proxy still
+/// `proxy` is refused there too (`config/config.go:739-747`). A quarantined proxy still
 /// exists: its flows are refused when they arrive.
 pub fn check_refs<V>(
     defs: &InboundDefs,

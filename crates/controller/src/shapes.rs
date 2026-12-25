@@ -226,7 +226,7 @@ impl Catalog {
     }
 
     /// mihomo's reserved `default` provider: the profile's own proxies and groups
-    /// (`config/config.go:967-976`).
+    /// (`config/config.go:969-978`).
     pub fn default_provider(&self) -> Value {
         let members = self.default_members().map(|member| self.shape(member));
         Value::Object(Map::from_iter([
@@ -465,7 +465,7 @@ impl Serialize for Rfc3339Time {
 }
 
 /// `C.Metadata` in mihomo's field order: ports are strings, as mihomo keeps
-/// them for old dashboards (`constant/metadata.go:199-202`).
+/// them for old dashboards (`constant/metadata.go:204-207`).
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ConnectionMetadata<'a> {

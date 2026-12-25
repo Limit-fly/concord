@@ -79,7 +79,7 @@ impl Engine {
     }
 
     pub fn capabilities(&self) -> Capabilities {
-        let config = apply::capabilities();
+        let config = apply::capabilities(self.shared.host.platform);
         Capabilities {
             implementation: concord_common::CORE_NAME,
             version: crate::VERSION,

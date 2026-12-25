@@ -28,7 +28,7 @@ const PING_INTERVAL: Duration = Duration::from_secs(30);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const HEALTH_INTERVAL: Duration = Duration::from_secs(7);
 const MAX_FIELD_SECTION: u64 = 10 << 20;
-const H3_NO_ERROR: u32 = 0x100;
+pub(crate) const H3_NO_ERROR: u32 = 0x100;
 
 enum Carrier {
     H2 {

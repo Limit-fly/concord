@@ -315,6 +315,7 @@ fn enhancer(
             enhancer.mode = DnsMode::FakeIp;
             enhancer.skipper = Some(skipper(config, rules)?);
             enhancer.fake_ttl = config.fake_ip_ttl.max(1);
+            enhancer.map_answers = !config.fake_ip_disable_mapping;
             let old4 = previous.and_then(|old| old.enhancer.pool4.as_ref());
             let old6 = previous.and_then(|old| old.enhancer.pool6.as_ref());
             let (v4, v6) = config

@@ -264,7 +264,7 @@ mod tests {
             .cipher(&server_auth)
             .encrypt(&nonce.into(), [7; 16].as_slice())
             .unwrap();
-        // Go 1.27.3, mihomo 3c0d10a5 transport/jls: AES-256-GCM with a 32-byte nonce, key
+        // Go 1.27.3, mihomo d46a8e8b transport/jls: AES-256-GCM with a 32-byte nonce, key
         // SHA-256("secret" || hello), nonce SHA-256("name" || hello), sealing sixteen 7s.
         assert_eq!(
             hex::encode(&sealed),

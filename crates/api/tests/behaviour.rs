@@ -560,6 +560,67 @@ async fn a_large_result_goes_to_the_file_the_caller_names_and_only_inside_the_ho
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_download_answers_what_the_server_said_and_how_it_failed() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut head = [0; 1024];
+            let read = socket.read(&mut head).await.unwrap();
+            if head[..read].starts_with(b"GET /silent") {
+                tokio::spawn(async move { socket.read(&mut [0]).await });
+                continue;
+            }
+            let answer = "HTTP/1.1 200 OK\r\nX-Said: a\r\nX-Said: b\r\nSet-Cookie: id=1\r\n\
+                          Content-Length: 4\r\nConnection: close\r\n\r\nbody";
+            let _ = socket.write_all(answer.as_bytes()).await;
+        }
+    });
+    let ask = |path: &str, more: Value| {
+        let mut params = json!({
+            "url": format!("http://127.0.0.1:{port}/{path}"),
+            "file": "temp/a",
+            "route": "direct",
+            "checkCertificate": true,
+        });
+        let more = more.as_object().unwrap().clone();
+        params.as_object_mut().unwrap().extend(more);
+        serde_json::from_value::<ResourceDownloadParams>(params).unwrap()
+    };
+    let none = || json!({});
+    let (control, _, _) = parts();
+    let early = control.resource_download(ask("", none())).await;
+    let state = Some("created".to_string());
+    assert_eq!(early.unwrap_err().data, ErrorData::Conflict { state });
+
+    let rig = Rig::new().await;
+    let done = rig
+        .control
+        .resource_download(ask("", none()))
+        .await
+        .unwrap();
+    let said = |value: &str| json!({"name": "x-said", "value": value});
+    let done = serde_json::to_value(done).unwrap();
+    assert_eq!((&done["status"], &done["size"]), (&200.into(), &4.into()));
+    let headers = done["headers"].as_array().unwrap();
+    assert!(headers.contains(&said("a")) && headers.contains(&said("b")));
+    assert!(headers.iter().all(|header| header["name"] != "set-cookie"));
+
+    for (path, more, kind) in [
+        ("", json!({"maxBytes": 3}), "payload_too_large"),
+        ("silent", json!({"timeoutMs": 200}), "timeout"),
+        ("", json!({"file": "a"}), "invalid_params"),
+        ("", json!({"route": "rules"}), "conflict"),
+        ("", json!({"url": "http://127.0.0.1:1/"}), "unavailable"),
+    ] {
+        let failed = rig.control.resource_download(ask(path, more)).await;
+        let failed = failed.unwrap_err();
+        assert_eq!(failed.data.kind(), kind, "{failed:?}");
+    }
+    rig.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_rule_set_that_does_not_compile_names_its_reason() {
     let rig = Rig::new().await;
     let rules = rig.home.join("providers").join("rules");

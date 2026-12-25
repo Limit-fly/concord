@@ -27,6 +27,7 @@ mod shadowtls;
 mod snell;
 mod ss;
 mod trojan;
+mod trusttunnel;
 mod tuic;
 mod vless;
 mod vmess;
@@ -258,6 +259,9 @@ pub fn build(
             return Ok(Some(quic_protocol(InboundKind::ShadowQuic, service)));
         }
         ListenerKind::Naive(server) => return Ok(Some(naive::build(server, env)?)),
+        ListenerKind::TrustTunnel(server) => {
+            return Ok(Some(trusttunnel::build(server, env)?));
+        }
         _ => return Ok(None),
     };
     Ok(Some(Protocol {

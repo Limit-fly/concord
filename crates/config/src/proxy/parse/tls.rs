@@ -144,7 +144,7 @@ pub(super) fn tls_without_reality(
 }
 
 /// mihomo ignores `reality-opts` on WebSocket paths when TLS is enabled and no other security
-/// mode conflicts with it (`adapter/outbound/vless.go:157-225`, `:546-556`).
+/// mode conflicts with it (`adapter/outbound/vless.go:159-227`, `:546-556`).
 pub(super) fn ignore_ws_reality(f: &mut Fields<'_>, tls: &TlsOpts, transport: &Transport) {
     if tls.enabled
         && tls.shadow_tls.is_none()

@@ -85,6 +85,8 @@ pub struct CoreSpec {
     pub sha256: String,
     pub size: u64,
     pub version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server: Option<Box<CoreSpec>>,
 }
 
 impl CoreSpec {
@@ -162,6 +164,7 @@ impl CoreSpec {
             sha256: hex::encode(Sha256::digest(&bytes)),
             size: bytes.len() as u64,
             version,
+            server: None,
         })
     }
 }
@@ -337,6 +340,7 @@ pub struct Running {
     pub pid: u32,
     pub entry: Entry,
     pub ready: Duration,
+    pub server: Option<Child>,
     child: Child,
     control: Option<Control>,
 }
@@ -377,8 +381,7 @@ impl Running {
                 std::fs::write(&path, config.to_string()).map_err(|e| e.to_string())?;
                 let mut command = isolate::command(&launch.spec.binary, &launch.placement);
                 command
-                    .arg("run")
-                    .arg("-c")
+                    .args(["run", "-c"])
                     .arg(path)
                     .arg("-D")
                     .arg(&launch.home)
@@ -447,6 +450,7 @@ impl Running {
             pid,
             entry: launch.entry,
             ready: Duration::ZERO,
+            server: None,
             child,
             control,
         };
@@ -495,7 +499,10 @@ impl Running {
     }
 
     pub fn alive(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(None))
+        [Some(&mut self.child), self.server.as_mut()]
+            .into_iter()
+            .flatten()
+            .all(|child| matches!(child.try_wait(), Ok(None)))
     }
 
     /// Asks the core to exit and returns how long it took: Concord leaves when its
@@ -523,7 +530,12 @@ impl Running {
         {
             let _ = self.child.kill().await;
         }
-        started.elapsed()
+        let took = started.elapsed();
+        // The next arm's server binds the same port.
+        if let Some(mut server) = self.server.take() {
+            let _ = server.kill().await;
+        }
+        took
     }
 }
 
@@ -590,6 +602,7 @@ mod tests {
             sha256: String::new(),
             size: 0,
             version: None,
+            server: None,
         };
         singbox_profile(&Launch {
             spec: &spec,
@@ -623,6 +636,7 @@ mod tests {
             sha256: String::new(),
             size: 0,
             version: None,
+            server: None,
         };
         let selected = crate::cases::find("tailscale").unwrap();
         let mut case = crate::cases::build(selected, "10.9.0.2", 21_000, 0, Path::new("certs"));
@@ -766,6 +780,7 @@ mod tests {
             sha256: String::new(),
             size: 0,
             version: None,
+            server: None,
         };
         let on_tun = [core(Kind::Concord, true), core(Kind::Mihomo, true)];
         assert!(check_tun_cores(&on_tun, true, false).is_err());

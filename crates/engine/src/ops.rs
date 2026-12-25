@@ -258,7 +258,7 @@ pub(crate) fn clear_effect(home: &HomeDir, profile_id: i64) -> Result<(), Failur
 }
 
 pub fn validate_proxies(proxies: &[Map]) -> Vec<ValidationIssue> {
-    let capabilities = crate::apply::capabilities();
+    let capabilities = crate::apply::capabilities(Platform::TARGET);
     let mut issues = Vec::new();
     for (index, proxy) in proxies.iter().enumerate() {
         let message = match parse_proxy(proxy, &capabilities) {

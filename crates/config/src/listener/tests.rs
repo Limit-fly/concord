@@ -8,6 +8,7 @@ mod jls;
 mod naive;
 mod reality;
 mod shadowquic;
+mod trusttunnel;
 
 fn maps(items: Value) -> Vec<Map> {
     items

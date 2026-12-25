@@ -1227,6 +1227,46 @@ async fn redir_host_remembers_answers_and_hosts_answer_the_server_path() {
 }
 
 #[tokio::test]
+async fn a_disabled_fake_ip_mapping_forgets_answers_but_not_hosts() {
+    let server = serve_udp(answer_with(Ipv4Addr::new(93, 184, 216, 34)), Duration::ZERO).await;
+    let hosts = HostsConfig {
+        entries: vec![HostEntry {
+            domain: "pinned.test".into(),
+            value: ConfigHostValue::Ips(vec![ip("192.0.2.9")]),
+        }],
+    };
+    for (mode, disabled, remembered) in [
+        (EnhancedMode::FakeIp, false, true),
+        (EnhancedMode::FakeIp, true, false),
+        (EnhancedMode::RedirHost, true, true),
+    ] {
+        let mut cfg = config(&[server.udp_url()]);
+        cfg.enhanced_mode = mode;
+        cfg.fake_ip_range = IpCidr::parse("198.18.0.1/16");
+        cfg.fake_ip_filter = vec!["+.site.test".into()];
+        cfg.fake_ip_disable_mapping = disabled;
+        cfg.use_hosts = true;
+        let (resolver, _) = build_with_hosts(&cfg, &hosts);
+        let reply = ask_a(&resolver, "site.test").await;
+        assert_eq!(first_a(&reply), Some(ip("93.184.216.34")));
+        let found = resolver.find_host_by_ip(ip("93.184.216.34"));
+        assert_eq!(found.is_some(), remembered, "{mode:?} {disabled}");
+        ask_a(&resolver, "pinned.test").await;
+        assert_eq!(
+            resolver.find_host_by_ip(ip("192.0.2.9")).as_deref(),
+            Some("pinned.test")
+        );
+        if mode == EnhancedMode::FakeIp {
+            let fake = first_a(&ask_a(&resolver, "other.test").await).unwrap();
+            assert_eq!(
+                resolver.find_host_by_ip(fake).as_deref(),
+                Some("other.test")
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_hijacked_udp_answer_fits_what_the_client_advertised() {
     let big: Handler = Arc::new(|req: &Message| {
         let query = req.queries.first()?;

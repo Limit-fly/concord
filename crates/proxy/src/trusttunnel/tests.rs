@@ -204,11 +204,16 @@ impl Server {
             tls.alpn_protocols = alpn.iter().map(|alpn| alpn.to_vec()).collect();
             Arc::new(tls)
         };
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
         let quic = quinn::crypto::rustls::QuicServerConfig::try_from(tls(&[b"h3"])).unwrap();
         let config = quinn::ServerConfig::with_crypto(Arc::new(quic));
-        let endpoint = quinn::Endpoint::server(config, addr).unwrap();
+        // Another test may hold the UDP port of the same number.
+        let (listener, addr, endpoint) = loop {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            if let Ok(endpoint) = quinn::Endpoint::server(config.clone(), addr) {
+                break (listener, addr, endpoint);
+            }
+        };
         let seen = Arc::new(Seen::default());
 
         let (accept, shared) = (endpoint.clone(), seen.clone());

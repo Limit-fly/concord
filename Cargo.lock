@@ -1113,6 +1113,7 @@ dependencies = [
  "arc-swap",
  "async-trait",
  "aws-lc-rs",
+ "base64 0.23.1",
  "bytes",
  "concord-common",
  "concord-config",
@@ -1138,6 +1139,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "md-5",
+ "percent-encoding",
  "quinn",
  "rand",
  "rcgen",
@@ -1251,6 +1253,7 @@ version = "0.1.1"
 dependencies = [
  "concord-api",
  "concord-engine",
+ "concord-message",
  "concord-platform",
  "concord-proto",
  "concord-rpc",
@@ -1282,6 +1285,20 @@ dependencies = [
  "serde",
  "serde_json",
  "time",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
+name = "concord-message"
+version = "0.1.1"
+dependencies = [
+ "concord-common",
+ "concord-proto",
+ "futures-util",
+ "serde",
+ "serde_json",
  "tokio",
  "tokio-util",
  "tracing",
@@ -1454,6 +1471,7 @@ dependencies = [
  "hmac",
  "http",
  "http-body-util",
+ "httparse",
  "hyper",
  "hyper-util",
  "indexmap",
@@ -1515,6 +1533,7 @@ dependencies = [
  "concord-api",
  "concord-common",
  "concord-engine",
+ "concord-message",
  "concord-platform",
  "concord-proto",
  "concord-test-support",
@@ -1523,7 +1542,6 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
- "tokio-util",
  "tracing",
  "tracing-subscriber",
 ]
@@ -1595,6 +1613,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-util",
  "tracing",
+ "x509-parser",
 ]
 
 [[package]]

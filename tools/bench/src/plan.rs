@@ -114,6 +114,7 @@ impl Plan {
                             case.name,
                             "ss-gost"
                                 | "gost-relay"
+                                | "vless-reality-vision"
                                 | "openvpn"
                                 | "openvpn-tcp"
                                 | "tailscale"

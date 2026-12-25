@@ -46,6 +46,8 @@ pub struct XhttpOptions {
     pub reuse: Option<XhttpReuse>,
     /// `reuse-settings.h-keep-alive-period` in seconds: 0 for the default, negative to disable.
     pub keep_alive_period: i64,
+    /// The HTTP/2 stream window to advertise: 0 for the default.
+    pub stream_window: u32,
     /// `alpn` is exactly `[http/1.1]`.
     pub http1: bool,
     /// The TLS layer is REALITY, which makes `auto` pick a streaming mode.

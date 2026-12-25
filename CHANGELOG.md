@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Features
+
+- Hosts can fetch a file through the core with `resource.download`, by the rules or directly.
+
+### Fixes
+
+- Provider downloads send the user name and password of a URL as basic authorization, as mihomo does. They replace
+  an `Authorization` set in `header`, and a redirect to another origin drops them.
+- `ruleSet.inspect` and `ruleSet.compile` can download a rule set before the first `config.apply`.
+
 ## 0.1.1
 
 ### Compatibility changes

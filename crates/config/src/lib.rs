@@ -11,6 +11,7 @@ pub mod filter;
 pub mod general;
 pub mod geox;
 pub mod group;
+mod host_settings;
 pub mod hosts;
 pub mod keys;
 pub mod lenient;

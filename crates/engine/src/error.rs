@@ -65,6 +65,7 @@ pub enum Failure {
     Compose(crate::compose::ComposeError),
     HostEffectsOff,
     NoRecipe,
+    NoRules,
     Io(io::Error),
     Core(String),
 }
@@ -101,6 +102,7 @@ impl std::fmt::Display for Failure {
                 f.write_str("the recipe in force has host-effects off, which a patch does not undo")
             }
             Failure::NoRecipe => f.write_str("the config in force was not made from a recipe"),
+            Failure::NoRules => f.write_str("no config that applied is in force to route by"),
             Failure::Io(err) => write!(f, "{err}"),
         }
     }
@@ -131,6 +133,7 @@ impl std::error::Error for Failure {
             | Failure::NoSavedApply { .. }
             | Failure::HostEffectsOff
             | Failure::NoRecipe
+            | Failure::NoRules
             | Failure::Core(_) => None,
         }
     }

@@ -2,7 +2,8 @@ use super::super::tunnel::parse_networks;
 use super::{R, server_tls, skip, user_list};
 use crate::error::ConfigError;
 use crate::lenient::Fields;
-use crate::listener::{ClientAuth, NaiveServer};
+use crate::listener::{Binds, ClientAuth, NaiveServer, TcpTls};
+use crate::report::Cause;
 
 const CLIENT_AUTH: [&str; 4] = [
     "request",
@@ -15,7 +16,7 @@ const CONGESTION: [&str; 5] = ["cubic", "new_reno", "bbr", "bbr_meta_v1", "bbr_m
 
 /// mihomo refuses here what its other listeners let pass (`listener/naive/server.go:55-121`):
 /// half a certificate pair, an unknown client-auth type and a verification without a CA.
-pub(super) fn naive_server(f: &mut Fields<'_>) -> R<NaiveServer> {
+pub(super) fn naive_server(f: &mut Fields<'_>, binds: &Binds) -> R<NaiveServer> {
     f.require("users");
     f.unset()?;
     let users = user_list(f, "users", |u| {
@@ -42,14 +43,15 @@ pub(super) fn naive_server(f: &mut Fields<'_>) -> R<NaiveServer> {
     if !client_auth.is_empty() && !CLIENT_AUTH.contains(&client_auth.as_str()) {
         return skip(format!("naive: invalid client-auth-type {client_auth:?}"));
     }
-    let Some(tls) = server_tls(f)? else {
-        return skip("naive: a listener without a certificate is not served yet");
-    };
-    let verifies = matches!(
-        tls.tls.client_auth,
-        ClientAuth::VerifyIfGiven | ClientAuth::RequireAndVerify
-    );
-    if verifies && tls.tls.client_auth_cert.is_empty() {
+    let tls = server_tls(f)?;
+    let without_ca = tls.as_ref().is_some_and(|TcpTls { tls, .. }| {
+        let verifies = matches!(
+            tls.client_auth,
+            ClientAuth::VerifyIfGiven | ClientAuth::RequireAndVerify
+        );
+        verifies && tls.client_auth_cert.is_empty()
+    });
+    if without_ca {
         return skip("naive: client-auth-cert is required for client certificate verification");
     }
     let mut names = f.strings("network")?;
@@ -60,8 +62,22 @@ pub(super) fn naive_server(f: &mut Fields<'_>) -> R<NaiveServer> {
     let Ok(networks) = parse_networks(lower.iter().map(String::as_str)) else {
         return skip(format!("naive: unsupported network in {names:?}"));
     };
-    if networks.udp && !tls.ech_key.is_empty() {
-        return skip("option 'ech-key' is not supported on QUIC listeners yet");
+    match &tls {
+        None if networks.udp => {
+            return skip("naive: QUIC requires a certificate and private-key");
+        }
+        Some(tls) if networks.udp && !tls.ech_key.is_empty() => {
+            return skip("option 'ech-key' is not supported on QUIC listeners yet");
+        }
+        None if !binds
+            .addrs()
+            .iter()
+            .all(|a| a.ip().to_canonical().is_loopback()) =>
+        {
+            let why = "none set: passwords and traffic cross the network unencrypted";
+            f.warn_skipped(Cause::ListenerWithoutTls, "certificate", why);
+        }
+        _ => {}
     }
     let congestion = f.string("congestion-controller")?;
     if !congestion.is_empty() && !CONGESTION.contains(&congestion.as_str()) {
