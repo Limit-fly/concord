@@ -1424,10 +1424,13 @@ async fn elevated_engine_callers_reject_hard_links_and_symlink_parents() {
     .unwrap();
     std::fs::write(rules_dir.join("ok.yaml"), rule_body).unwrap();
     assert!(
-        engine.compile_rule_set("hard.yaml", "").await.is_err(),
+        engine
+            .compile_rule_set("hard.yaml", "", false)
+            .await
+            .is_err(),
         "compile_rule_set must reject hard link when elevated"
     );
-    assert!(engine.compile_rule_set("ok.yaml", "").await.is_ok());
+    assert!(engine.compile_rule_set("ok.yaml", "", false).await.is_ok());
 
     // 6. RuleProviders initial/pull reject hard-linked file and post-init symlink-parent swap.
     let rp_sub = dir.path().join("rp/sub");
@@ -2663,10 +2666,10 @@ async fn inspecting_a_rule_set_names_its_type_and_compiles_nothing() {
     let rules = home.path().join("providers/rules");
     std::fs::create_dir_all(&rules).unwrap();
     std::fs::write(rules.join("ips"), "10.0.0.0/8\n").unwrap();
-    let info = engine.inspect_rule_set("ips", "").await.unwrap();
+    let info = engine.inspect_rule_set("ips", "", false).await.unwrap();
     assert_eq!((info.behavior, info.format), ("ipcidr", "text"));
     assert!(!rules.join("ips.mrs").exists());
-    assert!(engine.inspect_rule_set("../ips", "").await.is_err());
+    assert!(engine.inspect_rule_set("../ips", "", false).await.is_err());
 }
 
 #[tokio::test]

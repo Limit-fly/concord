@@ -1,3 +1,9 @@
+//! What a subscription has left, as the server that sent its nodes tells it.
+
+/// After the path of a provider's file, names the file its header is kept in.
+pub const INFO_SUFFIX: &str = ".subscription-info";
+pub const INFO_LIMIT: u64 = 4096;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SubscriptionInfo {
     pub upload: i64,

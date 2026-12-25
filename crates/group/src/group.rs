@@ -10,6 +10,7 @@ use std::time::Duration;
 use arc_swap::ArcSwap;
 use concord_common::sync::lock;
 use concord_common::{CoreError, FlowMeta, OutboundKind, is_refused};
+use concord_config::group::GroupKind;
 use concord_config::members::Selection;
 use concord_platform::is_local_exhaustion;
 use tokio::time::Instant;
@@ -184,11 +185,11 @@ impl Group {
 
     pub fn type_name(&self) -> &'static str {
         match self.parts.policy {
-            Policy::Select { .. } => "Selector",
-            Policy::UrlTest { .. } => "URLTest",
-            Policy::Smart { .. } => "Smart",
-            Policy::Fallback => "Fallback",
-            Policy::LoadBalance(_) => "LoadBalance",
+            Policy::Select { .. } => GroupKind::Select.display_name(),
+            Policy::UrlTest { .. } => GroupKind::UrlTest.display_name(),
+            Policy::Smart { .. } => GroupKind::Smart.display_name(),
+            Policy::Fallback => GroupKind::Fallback.display_name(),
+            Policy::LoadBalance(_) => GroupKind::LoadBalance.display_name(),
             Policy::Relay => "Relay",
         }
     }
@@ -370,13 +371,8 @@ impl Group {
                 .collect(),
             _ => Box::new([]),
         };
-        let emptiness = if !nodes.is_empty() {
-            Emptiness::NotEmpty
-        } else if (!ghosts.is_empty() || parts.refused) && !parts.explicit_fallback {
-            Emptiness::Quarantined
-        } else {
-            Emptiness::Fallback
-        };
+        let any_dropped = !ghosts.is_empty() || parts.refused;
+        let emptiness = Emptiness::of(nodes.is_empty(), any_dropped, parts.explicit_fallback);
         let id = self.next_members_id.fetch_add(1, Ordering::Relaxed);
         let watch = if self.watches_health() {
             for node in &nodes {

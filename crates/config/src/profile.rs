@@ -210,14 +210,11 @@ fn parse_provider_proxies(
     report: &mut LoadReport,
 ) -> Result<()> {
     for provider in providers {
-        let payload = match &provider.source {
-            ProxySource::Inline { payload } => payload,
-            _ => &provider.fallback,
-        };
+        let payload = provider.initial_payload();
         if provider.override_.expr || payload.is_empty() {
             continue;
         }
-        let selected = provider.select_proxies(payload.clone()).map_err(|err| {
+        let selected = provider.select_proxies(payload.to_vec()).map_err(|err| {
             err.prefixed(&format!("parse proxy provider {} error: ", provider.name))
         })?;
         for (index, mapping) in selected.iter().enumerate() {

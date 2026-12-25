@@ -121,9 +121,9 @@ async fn a_core_no_config_was_applied_to_reads_a_remote_rule_set() {
     for compiles in [false, true] {
         let (engine, home) = initialized().await;
         let read = if compiles {
-            engine.compile_rule_set("r", &url).await
+            engine.compile_rule_set("r", &url, false).await
         } else {
-            engine.inspect_rule_set("r", &url).await
+            engine.inspect_rule_set("r", &url, false).await
         };
         assert_eq!(read.unwrap().behavior, "domain");
         assert!(home.path().join("providers/rules/r").exists());

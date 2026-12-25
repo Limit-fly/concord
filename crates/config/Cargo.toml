@@ -28,6 +28,7 @@ hex = { workspace = true }
 http = { workspace = true }
 ipnetwork = { workspace = true }
 uuid = { workspace = true }
+tracing = { workspace = true }
 
 [dev-dependencies]
 age = { workspace = true, features = ["legacy"] }

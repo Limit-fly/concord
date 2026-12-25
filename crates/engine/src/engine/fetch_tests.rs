@@ -1155,7 +1155,10 @@ async fn compile_rule_set_remote_oversized_mrs_returns_limit_error_and_preserves
     std::fs::write(&dest, b"kept-existing-rules").unwrap();
 
     let url = format!("http://127.0.0.1:{port}/big.mrs");
-    let err = engine.compile_rule_set("bigset", &url).await.unwrap_err();
+    let err = engine
+        .compile_rule_set("bigset", &url, false)
+        .await
+        .unwrap_err();
     assert!(
         matches!(
             err,

@@ -12,6 +12,25 @@ pub trait Candidate: Clone {
     fn type_name(&self) -> &str;
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Emptiness {
+    NotEmpty,
+    /// Nothing to pick, and the empty fallback answers.
+    Fallback,
+    /// Every member that would match is a node the core dropped.
+    Quarantined,
+}
+
+impl Emptiness {
+    pub fn of(is_empty: bool, any_dropped: bool, explicit_fallback: bool) -> Emptiness {
+        match (is_empty, any_dropped && !explicit_fallback) {
+            (false, _) => Emptiness::NotEmpty,
+            (true, true) => Emptiness::Quarantined,
+            (true, false) => Emptiness::Fallback,
+        }
+    }
+}
+
 /// How a group picks and orders its members.
 pub struct Selection {
     use_position: IndexMap<String, i32>,

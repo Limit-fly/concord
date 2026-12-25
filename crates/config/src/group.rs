@@ -102,6 +102,27 @@ pub struct GroupDef {
     pub builtin_global: bool,
 }
 
+impl GroupDef {
+    /// `of_providers` are the URLs its providers are checked at, in their order.
+    pub fn test_url<'a>(
+        &'a self,
+        of_providers: impl IntoIterator<Item = &'a TestUrl>,
+        default: &'a TestUrl,
+    ) -> &'a TestUrl {
+        let url = self.url.as_ref();
+        url.or_else(|| of_providers.into_iter().next())
+            .unwrap_or(default)
+    }
+
+    /// The node that stands in while there is nothing to pick, and whether the group asks for it.
+    pub fn fallback(&self, is_node: impl Fn(&str) -> bool) -> (&str, bool) {
+        match is_node(&self.empty_fallback) {
+            true => (&self.empty_fallback, self.explicit_empty_fallback),
+            false => ("COMPATIBLE", false),
+        }
+    }
+}
+
 fn format_error() -> ConfigError {
     ConfigError::new("format error")
 }

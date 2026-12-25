@@ -276,6 +276,7 @@ async fn elevated_control_rpcs_reject_outside_home_hard_links_and_symlink_parent
         .rule_set_compile(RuleSetCompileParams {
             name: "ok.yaml".into(),
             url: None,
+            refuse_empty: false,
         })
         .await
         .unwrap();

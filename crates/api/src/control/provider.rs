@@ -119,9 +119,10 @@ impl Control {
         params: RuleSetCompileParams,
     ) -> Result<RuleSetInfo, ApiError> {
         self.require_initialized()?;
+        let url = params.url.unwrap_or_default();
         let info = self
             .engine
-            .compile_rule_set(&params.name, &params.url.unwrap_or_default())
+            .compile_rule_set(&params.name, &url, params.refuse_empty)
             .await
             .map_err(core_error)?;
         Ok(RuleSetInfo {
@@ -135,9 +136,10 @@ impl Control {
         params: RuleSetCompileParams,
     ) -> Result<RuleSetInfo, ApiError> {
         self.require_initialized()?;
+        let url = params.url.unwrap_or_default();
         let info = self
             .engine
-            .inspect_rule_set(&params.name, &params.url.unwrap_or_default())
+            .inspect_rule_set(&params.name, &url, params.refuse_empty)
             .await
             .map_err(core_error)?;
         Ok(RuleSetInfo {

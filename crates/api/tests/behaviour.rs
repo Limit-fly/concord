@@ -636,6 +636,7 @@ async fn a_rule_set_that_does_not_compile_names_its_reason() {
         .rule_set_compile(RuleSetCompileParams {
             name: "broken.mrs".to_string(),
             url: None,
+            refuse_empty: false,
         })
         .await
         .unwrap_err();

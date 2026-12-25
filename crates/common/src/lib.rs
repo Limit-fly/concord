@@ -54,6 +54,7 @@ pub mod linger;
 pub mod mesh;
 #[cfg(feature = "io")]
 pub mod outbound;
+mod outbound_kind;
 #[cfg(feature = "io")]
 mod owned_tcp;
 #[cfg(feature = "io")]
@@ -113,8 +114,9 @@ pub use flow::{
 #[cfg(feature = "io")]
 pub use outbound::{
     DialCx, DialEnv, Found, HostResolver, LookupIps, MeshName, NodeDialer, Outbound, OutboundInfo,
-    OutboundKind, SockOpts, SocketFactory, Underlay, arrange, candidates,
+    SockOpts, SocketFactory, Underlay, arrange, candidates,
 };
+pub use outbound_kind::OutboundKind;
 #[cfg(feature = "io")]
 pub use owned_tcp::{Guarded, OwnedTcp, TcpRead};
 #[cfg(feature = "io")]

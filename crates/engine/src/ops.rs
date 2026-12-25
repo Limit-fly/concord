@@ -42,7 +42,11 @@ pub(crate) async fn on_parse_stack<T: Send + 'static>(
 
 pub(crate) enum RuleSetSource {
     Downloaded(concord_download::Spilled),
-    Local(Arc<HomeDir>, PathBuf),
+    Local {
+        home: Arc<HomeDir>,
+        path: PathBuf,
+        allow_empty: bool,
+    },
 }
 
 /// Runs `read` over the source, telling it whether an empty set is acceptable: a download
@@ -60,11 +64,15 @@ pub(crate) async fn read_rule_set<T: Send + 'static>(
             drop(mapped);
             Ok((Some(spilled), value))
         }
-        RuleSetSource::Local(home, path) => {
+        RuleSetSource::Local {
+            home,
+            path,
+            allow_empty,
+        } => {
             let bytes = home
                 .read_bounded(path, concord_common::budget::DEFAULT_RESOURCE_LIMIT)
                 .map_err(Failure::from)?;
-            let value = read(&bytes, true).map_err(Failure::RuleSet)?;
+            let value = read(&bytes, allow_empty).map_err(Failure::RuleSet)?;
             Ok((None, value))
         }
     })
@@ -599,7 +607,11 @@ mod tests {
         );
         assert!(
             read_rule_set(
-                RuleSetSource::Local(elevated_home.clone(), ok_yaml.clone()),
+                RuleSetSource::Local {
+                    home: elevated_home.clone(),
+                    path: ok_yaml.clone(),
+                    allow_empty: true,
+                },
                 concord_rules::compile_rule_set,
             )
             .await
@@ -638,7 +650,11 @@ mod tests {
             assert!(configured_proxy(&elevated_home, bad, "p1").is_err());
             assert!(
                 read_rule_set(
-                    RuleSetSource::Local(elevated_home.clone(), bad.clone()),
+                    RuleSetSource::Local {
+                        home: elevated_home.clone(),
+                        path: bad.clone(),
+                        allow_empty: true,
+                    },
                     concord_rules::compile_rule_set,
                 )
                 .await

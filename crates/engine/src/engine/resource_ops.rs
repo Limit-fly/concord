@@ -90,8 +90,13 @@ impl Engine {
         })
     }
 
-    pub async fn compile_rule_set(&self, name: &str, url: &str) -> Result<RuleSetInfo, Failure> {
-        let (home, source, from) = self.rule_set_source(name, url).await?;
+    pub async fn compile_rule_set(
+        &self,
+        name: &str,
+        url: &str,
+        refuse_empty: bool,
+    ) -> Result<RuleSetInfo, Failure> {
+        let (home, source, from) = self.rule_set_source(name, url, refuse_empty).await?;
         let (spilled, compiled) = ops::read_rule_set(from, concord_rules::compile_rule_set).await?;
         if let Some(spilled) = spilled {
             spilled.store(&home, &source)?;
@@ -109,8 +114,13 @@ impl Engine {
 
     /// As `compile_rule_set` without writing an `.mrs`: what a provider that declares neither
     /// behavior nor format would read the source as.
-    pub async fn inspect_rule_set(&self, name: &str, url: &str) -> Result<RuleSetInfo, Failure> {
-        let (home, source, from) = self.rule_set_source(name, url).await?;
+    pub async fn inspect_rule_set(
+        &self,
+        name: &str,
+        url: &str,
+        refuse_empty: bool,
+    ) -> Result<RuleSetInfo, Failure> {
+        let (home, source, from) = self.rule_set_source(name, url, refuse_empty).await?;
         let (spilled, info) = ops::read_rule_set(from, concord_rules::inspect_rule_set).await?;
         if let Some(spilled) = spilled {
             spilled.store(&home, &source)?;
@@ -127,6 +137,7 @@ impl Engine {
         &self,
         name: &str,
         url: &str,
+        refuse_empty: bool,
     ) -> Result<(Arc<HomeDir>, PathBuf, RuleSetSource), Failure> {
         let home = self.home().ok_or_else(|| Failure::core(NOT_INITIALIZED))?;
         if !is_plain_name(name) {
@@ -136,7 +147,11 @@ impl Engine {
         }
         let source = home.join("providers").join("rules").join(name);
         let from = if url.is_empty() {
-            RuleSetSource::Local(home.clone(), source.clone())
+            RuleSetSource::Local {
+                home: home.clone(),
+                path: source.clone(),
+                allow_empty: !refuse_empty,
+            }
         } else {
             self.ensure_own_route().await?;
             RuleSetSource::Downloaded(

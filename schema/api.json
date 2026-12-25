@@ -4218,6 +4218,11 @@
             "null"
           ],
           "description": "Empty compiles the file already stored under that name."
+        },
+        "refuseEmpty": {
+          "type": "boolean",
+          "description": "Refuses a stored file without rules, as a download always is: the host downloaded it.",
+          "default": false
         }
       },
       "required": [

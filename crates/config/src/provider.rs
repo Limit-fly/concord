@@ -327,6 +327,23 @@ pub(crate) fn read_proxy_provider(
 }
 
 impl ProxyProviderDef {
+    /// Of a file's bytes.
+    pub fn limit(&self) -> u64 {
+        match &self.source {
+            ProxySource::Http(source) => source.limit(),
+            ProxySource::File { .. } | ProxySource::Inline { .. } => None,
+        }
+        .unwrap_or(DEFAULT_RESOURCE_LIMIT)
+    }
+
+    /// Its nodes until a load succeeds.
+    pub fn initial_payload(&self) -> &[Map] {
+        match &self.source {
+            ProxySource::Inline { payload } => payload,
+            _ => &self.fallback,
+        }
+    }
+
     pub fn select_proxies(&self, mut proxies: Vec<Map>) -> Result<Vec<Map>> {
         let excluded_types = (!self.exclude_type.is_empty()).then(|| self.exclude_type.split('|'));
         let mut seen = std::collections::HashSet::new();
@@ -334,12 +351,7 @@ impl ProxyProviderDef {
         // A mapping's latest selection stays in `proxies`, where later segments match and
         // rewrite it; only a second selection needs the first as a copy.
         let mut slots = vec![None; proxies.len()];
-        let limit = match &self.source {
-            ProxySource::Http(source) => source.limit(),
-            ProxySource::File { .. } | ProxySource::Inline { .. } => None,
-        }
-        .unwrap_or(DEFAULT_RESOURCE_LIMIT);
-        let mut name_bytes = ByteBudget::new(limit.min(max_slice_bytes()));
+        let mut name_bytes = ByteBudget::new(self.limit().min(max_slice_bytes()));
         for part in self.filters.include.1.parts() {
             for (mapping, slot) in proxies.iter_mut().zip(&mut slots) {
                 if let Some(mut types) = excluded_types.clone()

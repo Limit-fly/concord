@@ -149,22 +149,15 @@ impl Builder<'_> {
     }
 
     fn empty_fallback(&self, def: &GroupDef) -> Result<EmptyFallback, GroupError> {
-        let fallback_leaf = match self.table.get(def.empty_fallback.as_str()) {
-            Some(Entry::Leaf(leaf)) => Some(leaf.clone()),
-            _ => None,
-        };
-        let explicit_fallback = def.explicit_empty_fallback && fallback_leaf.is_some();
-        let empty_fallback = match fallback_leaf {
-            Some(leaf) => leaf,
-            None => match self.table.get("COMPATIBLE") {
-                Some(Entry::Leaf(leaf)) => leaf.clone(),
-                _ => return Err(ConfigError::new("COMPATIBLE is missing").into()),
-            },
-        };
-        Ok(EmptyFallback {
-            leaf: empty_fallback,
-            explicit: explicit_fallback,
-        })
+        let is_leaf = |name: &str| matches!(self.table.get(name), Some(Entry::Leaf(_)));
+        let (name, explicit) = def.fallback(is_leaf);
+        match self.table.get(name) {
+            Some(Entry::Leaf(leaf)) => Ok(EmptyFallback {
+                leaf: leaf.clone(),
+                explicit,
+            }),
+            _ => Err(ConfigError::new(format!("{name} is missing")).into()),
+        }
     }
 
     fn build_group(&mut self, def: &GroupDef) -> Result<Arc<Group>, GroupError> {
@@ -172,12 +165,8 @@ impl Builder<'_> {
         let uses = self.resolve_providers(def)?;
 
         let shared = self.shared.clone();
-        let url = def
-            .url
-            .as_ref()
-            .or_else(|| uses.iter().find_map(|provider| provider.health_check_url()))
-            .unwrap_or(&shared.default_url)
-            .clone();
+        let checked_at = uses.iter().filter_map(|used| used.health_check_url());
+        let url = def.test_url(checked_at, &shared.default_url).clone();
         let expected = StatusRanges::parse(&def.expected_status).unwrap_or_default();
 
         let empty_fallback = self.empty_fallback(def)?;
@@ -225,7 +214,7 @@ impl Builder<'_> {
             expected_text: def.expected_status.clone(),
             expected,
             disable_udp: def.disable_udp,
-            hidden: def.hidden,
+            hidden: def.hidden || def.builtin_global,
             icon: def.icon.clone(),
             empty_fallback: empty_fallback.leaf,
             explicit_fallback: empty_fallback.explicit,
