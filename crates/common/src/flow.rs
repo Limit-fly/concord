@@ -69,12 +69,31 @@ pub trait FlowHandler: Send + Sync + 'static {
 /// Dedicated UDP association handle bound to one inbound association (such as SOCKS5 UDP
 /// ASSOCIATE). Every flow handed to it carries a `conn` that is this association's alone.
 ///
-/// Closing or dropping it refuses further packets and starts no further send or reply write. It
+/// Closing it refuses further packets and starts no further send or reply write. It
 /// waits for nothing, so it is safe from any callback; work another thread is already running
-/// may finish, and the sessions, their connection events included, end shortly after.
+/// may finish, and the sessions, their connection events included, end shortly after. When
+/// the handler tracks associations, dropping one unclosed ends it the same way, once the
+/// datagrams it was handed have been given to the outbound or have failed.
 pub trait UdpAssoc: Send + Sync + 'static {
     fn handle(&self, flow: UdpFlow<'_>, payload: UdpPayload<'_>, reply: &Arc<dyn UdpReply>);
     fn close(&self);
+}
+
+/// Stands in for the association of a handler that tracks none, so its `close` does nothing.
+struct Untracked(Arc<dyn FlowHandler>);
+
+impl UdpAssoc for Untracked {
+    fn handle(&self, flow: UdpFlow<'_>, payload: UdpPayload<'_>, reply: &Arc<dyn UdpReply>) {
+        self.0.handle_udp(flow, payload, reply);
+    }
+
+    fn close(&self) {}
+}
+
+pub fn open_udp_assoc(handler: Arc<dyn FlowHandler>) -> Arc<dyn UdpAssoc> {
+    handler
+        .open_udp_assoc()
+        .unwrap_or_else(|| Arc::new(Untracked(handler)))
 }
 
 /// Puts the echo reply for one request on the device.

@@ -544,6 +544,43 @@ async fn serves_in_a_profile(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_served_udp_flow_ends_with_the_stream_that_carried_it_and_no_other_does() {
+    let udp = udp_echo().await;
+    let port = port_to_bind_later();
+    let rig = Rig::new();
+    rig.apply(&format!(
+        "proxies:\n  - {{name: out, type: vless, server: 127.0.0.1, port: {port}, uuid: {UUID}, udp: true}}\nlisteners:\n  - {{name: in, type: vless, listen: 127.0.0.1, port: {port}, allow-insecure: true, users: [{{username: u, uuid: {UUID}}}]}}\nrules:\n  - IN-NAME,in,DIRECT\n  - MATCH,out\n"
+    ))
+    .await
+    .unwrap();
+    rig.engine.start_listeners().await;
+    let served = || {
+        let records = rig.engine.connections();
+        let served = records
+            .iter()
+            .filter(|record| &*record.meta.inbound.name == "in");
+        served.count()
+    };
+    let (ending, staying) = (associate(rig.mixed).await, associate(rig.mixed).await);
+    for client in [&ending, &staying] {
+        assert!(client.echoes(udp).await, "no echo\n{}", flows(&rig));
+    }
+    assert_eq!(served(), 2);
+
+    drop(ending);
+    timeout(Duration::from_secs(5), async {
+        while served() != 1 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the ended stream's UDP flow stayed open");
+    assert!(staying.echoes(udp).await, "the other stream's flow ended");
+    assert_eq!(served(), 1);
+    rig.engine.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_quic_listener_whose_obfuscation_changes_serves_the_new_key_after_a_reload() {
     let _ = tracing_subscriber::fmt()
         .with_max_level(tracing::Level::ERROR)

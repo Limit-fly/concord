@@ -187,6 +187,9 @@ async fn write_out<S: Send + 'static>(guard: WriterDropGuard<S>, mut io: BoxWrit
         })
         .await;
         let Some(batch) = batch else {
+            // Some transports reset a stream dropped before its shutdown, which abandons bytes
+            // they took but have not delivered.
+            let _ = io.shutdown().await;
             return;
         };
         let written = match io.write_all(&batch).await {

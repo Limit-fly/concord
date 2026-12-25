@@ -9,8 +9,8 @@ use concord_common::packet::SendFuture;
 use concord_common::sync::lock;
 use concord_common::waiters::{Ticket, Waiters, send_future};
 use concord_common::{
-    Address, FlowHandler, InboundInfo, InboundKind, PacketBuf, UdpAssoc, UdpFlow, UdpPayload,
-    UdpReply, next_conn,
+    Address, InboundInfo, InboundKind, PacketBuf, UdpAssoc, UdpFlow, UdpPayload, UdpReply,
+    next_conn, open_udp_assoc,
 };
 use tokio::io::AsyncReadExt;
 use tokio::net::{TcpStream, UdpSocket};
@@ -59,25 +59,6 @@ fn ip_family(ip: IpAddr) -> IpFamily {
     } else {
         IpFamily::V6
     }
-}
-
-/// Adapter pinning one relay to a single generation of a `FlowHandler` that does not implement
-/// [`FlowHandler::open_udp_assoc`]; `close()` is a no-op because that handler has no association
-/// teardown hook.
-struct BoundHandler(Arc<dyn FlowHandler>);
-
-impl UdpAssoc for BoundHandler {
-    fn handle(&self, flow: UdpFlow<'_>, payload: UdpPayload<'_>, reply: &Arc<dyn UdpReply>) {
-        self.0.handle_udp(flow, payload, reply);
-    }
-
-    fn close(&self) {}
-}
-
-fn open_assoc(handler: Arc<dyn FlowHandler>) -> Arc<dyn UdpAssoc> {
-    handler
-        .open_udp_assoc()
-        .unwrap_or_else(|| Arc::new(BoundHandler(handler)))
 }
 
 struct Active {
@@ -479,7 +460,7 @@ impl DedicatedRelay {
     }
 
     pub(crate) async fn run(mut self, mut control: TcpStream) {
-        let tunnel_assoc = open_assoc(self.assoc.ctx.snapshot.handler.clone());
+        let tunnel_assoc = open_udp_assoc(self.assoc.ctx.snapshot.handler.clone());
         let guard = StopOnDrop(RelayOut::new(&self.socket, tunnel_assoc));
         let out = &guard.0;
         let closed = async {
@@ -518,7 +499,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::task::Waker;
 
-    use concord_common::Tasks;
+    use concord_common::{FlowHandler, Tasks};
     use tokio::io::AsyncWriteExt;
     use tokio::time::{advance, pause, timeout};
 
@@ -796,7 +777,7 @@ mod tests {
         let capture = Arc::new(Capture::default());
         let (mut relay, _) = relay(&capture);
         let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let out = RelayOut::new(&relay.socket, open_assoc(capture.clone()));
+        let out = RelayOut::new(&relay.socket, open_udp_assoc(capture.clone()));
         udp.send_to(UPLINK, relay.relay_local).await.unwrap();
         let (packet, from) = receive_packet(&relay.socket).await;
         pause();
@@ -812,7 +793,7 @@ mod tests {
     async fn invalid_packets_neither_steer_replies_nor_refresh_while_valid_ones_do_from_any_port() {
         let capture = Arc::new(Capture::default());
         let (mut relay, _) = relay(&capture);
-        let out = RelayOut::new(&relay.socket, open_assoc(capture.clone()));
+        let out = RelayOut::new(&relay.socket, open_udp_assoc(capture.clone()));
         let bad = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let good = UdpSocket::bind("127.0.0.1:0").await.unwrap();
 
@@ -899,7 +880,7 @@ mod tests {
         }
 
         let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
-        let out = RelayOut::new(&socket, open_assoc(Arc::new(Capture::default())));
+        let out = RelayOut::new(&socket, open_udp_assoc(Arc::new(Capture::default())));
         lock(&out.active).client = Some("127.0.0.1:9".parse().unwrap());
         let reply = SocksUdpReply {
             out: Arc::downgrade(&out),

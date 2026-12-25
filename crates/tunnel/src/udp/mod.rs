@@ -28,6 +28,7 @@ use tokio::time::timeout;
 use tokio::time::{Instant, timeout_at};
 use tokio_util::sync::CancellationToken;
 
+use self::assoc::AssocScope;
 pub(crate) use self::assoc::open_assoc;
 pub(crate) use self::batch::BatchRound;
 use self::batch::{flush_batch, forget_round_flow, is_staged, stage, take_round_flow};
@@ -401,7 +402,7 @@ impl Restores {
 
 struct Session {
     /// The association the session was made for, whose close is why it ends.
-    scope: Option<CancellationToken>,
+    scope: Option<Weak<AssocScope>>,
     key: SessionKey,
     /// Holds the allocation `key.outbound` is the address of, so no later outbound gets it.
     _leaf: Weak<dyn Outbound>,

@@ -1,6 +1,7 @@
 use dashmap::mapref::entry::Entry;
 use tokio::task::coop::consume_budget;
 
+use super::assoc::AssocScope;
 use super::session::{aborted, dispatch, send};
 use super::*;
 
@@ -18,7 +19,7 @@ pub(super) struct BoundFlow {
 pub(super) struct FlowInit {
     pub(super) runtime: Arc<Runtime>,
     pub(super) flow: Arc<Flow>,
-    pub(super) scope: Option<CancellationToken>,
+    pub(super) scope: Option<Arc<AssocScope>>,
     pub(super) id: FlowId,
     pub(super) state: FlowState,
     pub(super) reply: Arc<dyn UdpReply>,
@@ -140,7 +141,7 @@ impl UdpNat {
         if session
             .scope
             .as_ref()
-            .is_some_and(CancellationToken::is_cancelled)
+            .is_some_and(|scope| scope.upgrade().is_none_or(|scope| scope.0.is_cancelled()))
         {
             session.end(ConnEnd::new(EndReason::Local));
         }
@@ -263,7 +264,7 @@ pub(crate) fn handle(
 /// `scope` is the association a new flow belongs to; its key is its own by `conn`.
 pub(super) fn handle_scoped(
     inner: &Arc<Inner>,
-    scope: Option<&CancellationToken>,
+    scope: Option<&Arc<AssocScope>>,
     flow: UdpFlow<'_>,
     payload: UdpPayload<'_>,
     reply: &Arc<dyn UdpReply>,
@@ -352,7 +353,7 @@ fn spawn_established(inner: &Arc<Inner>, init: FlowInit) {
 fn start_flow(
     inner: &Arc<Inner>,
     runtime: Arc<Runtime>,
-    scope: Option<CancellationToken>,
+    scope: Option<Arc<AssocScope>>,
     id: FlowId,
     meta: FlowMeta,
     payload: UdpPayload<'_>,
@@ -406,7 +407,7 @@ pub(super) async fn establish(inner: Arc<Inner>, mut init: FlowInit) {
     };
     let set_up = until_cancelled(&closing, set_up);
     let res = match &scope {
-        Some(scope) => until_cancelled(scope, set_up).await.flatten(),
+        Some(scope) => until_cancelled(&scope.0, set_up).await.flatten(),
         None => set_up.await,
     };
     if !matches!(res, Some(Ok(()))) {

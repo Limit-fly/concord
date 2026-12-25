@@ -129,10 +129,17 @@ where
 }
 
 fn quic_node(port: u16) -> Arc<dyn Outbound> {
-    let raw = json!({
+    quic_node_with(port, json!({}))
+}
+
+fn quic_node_with(port: u16, extra: serde_json::Value) -> Arc<dyn Outbound> {
+    let mut raw = json!({
         "name": "naive", "type": "naive", "server": "127.0.0.1", "port": port, "quic": true,
         "username": "user", "password": "pass", "sni": "localhost", "skip-cert-verify": true,
     });
+    raw.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
     let ProxyParse::Ok(def) = parse_proxy(raw.as_object().unwrap(), &Capabilities::full()).unwrap()
     else {
         panic!("naive was quarantined");
@@ -240,6 +247,29 @@ async fn a_closed_quic_tunnel_sends_its_writes_then_resets_the_stream() {
     assert_eq!(held.got.len(), data.len());
     assert!(held.got == data);
     cancelled(&held);
+}
+
+#[tokio::test]
+async fn a_datagram_sent_right_before_its_quic_tunnel_session_closes_arrives() {
+    let (hold, mut held) = tokio::sync::mpsc::unbounded_channel();
+    let (_seen, port, _endpoint) = h3_server(Some(hold)).await;
+    let node = quic_node_with(port, json!({"udp": true, "udp-over-tcp": true}));
+    let env = test_env();
+    let cx = DialCx::new(&env, Initiator::Direct, None);
+    let dst = Address::Domain("example.com".into(), 53);
+    let session = node.associate(&cx, &dst).await.unwrap();
+    let mut packet = concord_common::PacketBuf::with_headroom(session.headroom());
+    packet.extend_from_slice(b"last words");
+    concord_common::send_packet(&*session, &mut packet, &dst)
+        .await
+        .unwrap();
+    session.close();
+    drop(session);
+    let held = tokio::time::timeout(Duration::from_secs(5), held.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(held.got.ends_with(b"last words"), "{:?}", held.got);
 }
 
 /// The server read the client's data to a RESET_STREAM H3_REQUEST_CANCELLED rather than a FIN, and

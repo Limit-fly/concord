@@ -1438,6 +1438,7 @@ where
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs CONCORD_MIHOMO"]
 async fn mihomo_clients_reach_every_concord_server() {
+    concord_platform::raise_fd_limit();
     let binary = concord_test_support::peer("CONCORD_MIHOMO");
     let cases = cases();
     assert!(!cases.is_empty(), "CONCORD_CASE names no case");

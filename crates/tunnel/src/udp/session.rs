@@ -4,6 +4,7 @@ use concord_common::PacketSessionExt as _;
 use concord_net::LoopbackGuard;
 use dashmap::mapref::entry::Entry;
 
+use super::assoc::AssocScope;
 use super::recv::start_receiving;
 use super::*;
 use crate::runtime::LiveOptions;
@@ -17,7 +18,7 @@ pub(super) struct SessionSpec<'a> {
     /// The options `decision` was routed under.
     pub(super) live: &'a LiveOptions,
     pub(super) reply: &'a Arc<dyn UdpReply>,
-    pub(super) scope: Option<&'a CancellationToken>,
+    pub(super) scope: Option<&'a Arc<AssocScope>>,
     pub(super) target: UdpTarget,
     pub(super) via: Via,
     pub(super) closes: u64,
@@ -177,16 +178,15 @@ fn create(inner: &Arc<Inner>, keyed: Keyed<'_>, mut wire: PendingWire) -> Option
 
     let destination = server_host(&leaf.info().addr);
     let mut record = new_record(state, decision, destination, Some(spec.target.addr.ip()));
-    let scope = spec.scope.cloned();
-    if let Some(scope) = &scope {
+    if let Some(scope) = spec.scope {
         let record = Arc::get_mut(&mut record).expect("a new record has one owner");
-        record.cancel = scope.child_token();
+        record.cancel = scope.0.child_token();
     }
     let registration = inner.table.register_since(record, spec.closes)?;
     let reply = SessionReply::open(reply);
     let now = inner.nat.now();
     Some(Arc::new(Session {
-        scope,
+        scope: spec.scope.map(Arc::downgrade),
         key,
         _leaf: Arc::downgrade(leaf),
         inner: wire.0.take().expect("the new session takes the wire once"),
@@ -441,12 +441,13 @@ pub(super) fn hand_over(
     unsent: impl DoubleEndedIterator<Item = (Queued, UdpTarget)>,
 ) {
     if session.overflow.hand_over(unsent) {
-        let task = drain_overflow(inner.clone(), session.clone());
+        let scope = session.scope.as_ref().and_then(Weak::upgrade);
+        let task = drain_overflow(inner.clone(), session.clone(), scope);
         inner.tasks.spawn_to_end(task);
     }
 }
 
-async fn drain_overflow(inner: Arc<Inner>, session: Arc<Session>) {
+async fn drain_overflow(inner: Arc<Inner>, session: Arc<Session>, _scope: Option<Arc<AssocScope>>) {
     let closed = session.registration.tracked().record.cancel.clone();
     loop {
         let Some((queued, target)) = session.overflow.pop() else {

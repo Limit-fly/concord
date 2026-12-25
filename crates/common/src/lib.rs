@@ -102,7 +102,7 @@ pub use event::{
 #[cfg(feature = "io")]
 pub use flow::{
     Answer, FlowHandler, IcmpAnswer, Replies, ReplyOut, ReplySource, SocketWatch, SocketWatcher,
-    UdpAssoc, UdpReply,
+    UdpAssoc, UdpReply, open_udp_assoc,
 };
 #[cfg(feature = "io")]
 pub use outbound::{
