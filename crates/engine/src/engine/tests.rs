@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use concord_common::{CoreEvent, CoreOptions, ResourcePhase};
@@ -28,12 +29,19 @@ impl EventSink for NoEvents {
 
 impl Engine {
     pub(crate) async fn lock_state_for_test(&self) -> tokio::sync::MutexGuard<'_, Exclusive> {
-        self.state.lock().await
+        self.config.turn.lock().await
     }
 
     pub(crate) async fn hold_tun_close(&self) -> Arc<Gate> {
         let (starting, gate) = gated(Op::Delete, 1);
-        self.state.lock().await.tun.admit(starting).await.unwrap();
+        self.config
+            .turn
+            .lock()
+            .await
+            .tun
+            .admit(starting)
+            .await
+            .unwrap();
         gate
     }
 }
@@ -110,19 +118,26 @@ async fn a_hosts_memory_budget_stands_over_the_profiles_and_under_the_hosts_opti
     .await;
     let state = engine.lock_state_for_test().await;
     let applied = state.applied.as_ref().unwrap();
-    let started = engine.watchdog_config_for(applied);
+    let started = engine
+        .memory
+        .wanted(true, &engine.env.options.current.load(), &applied.general)
+        .unwrap();
     assert!(started.enabled);
     assert_eq!(
         (started.memory_limit, started.safety_margin),
         (44 << 20, 6 << 20)
     );
-    let patched = engine.watchdog_config_for_options(
-        &CoreOptions {
-            memory_limit: Some(30 << 20),
-            ..Default::default()
-        },
-        applied,
-    );
+    let patched = engine
+        .memory
+        .wanted(
+            true,
+            &CoreOptions {
+                memory_limit: Some(30 << 20),
+                ..Default::default()
+            },
+            &applied.general,
+        )
+        .unwrap();
     assert_eq!(patched.memory_limit, 30 << 20);
     assert_eq!(patched.safety_margin, 6 << 20);
     drop(state);
@@ -165,24 +180,9 @@ async fn the_loopback_guard_is_on_where_the_host_profile_says() {
             },
             ..quiet_config()
         });
-        assert_eq!(engine.shared.loopback.is_some(), loopback_guard);
+        assert_eq!(engine.env.loopback.is_some(), loopback_guard);
         engine.shutdown().await;
     }
-}
-
-#[tokio::test]
-async fn a_panicked_holder_of_the_answer_token_still_lets_first_loads_wait() {
-    let engine = Engine::new(EngineConfig {
-        sink: Arc::new(NoEvents),
-        host: crate::HostProfile::native(),
-        platform: Arc::new(NativePlatform::new()),
-    });
-    concord_test_support::poison(&engine.answered);
-    let answering = engine.hold_first_loads();
-    let held = lock(&engine.answered).clone();
-    assert!(!held.is_cancelled(), "the next apply's first loads wait");
-    drop(answering);
-    assert!(held.is_cancelled());
 }
 
 #[tokio::test]
@@ -369,7 +369,7 @@ pub(super) fn bare_engine() -> Arc<Engine> {
 #[tokio::test]
 async fn shutdown_stops_the_proxy_tasks_and_waits_for_their_teardown() {
     let engine = bare_engine();
-    let tasks = engine.shared.proxy_tasks.tasks();
+    let tasks = engine.env.proxy_tasks.tasks();
     let torn_down = Arc::new(AtomicBool::new(false));
     tasks.spawn(std::future::pending());
     tasks.spawn_detached(std::future::pending());
@@ -384,7 +384,7 @@ async fn shutdown_stops_the_proxy_tasks_and_waits_for_their_teardown() {
     engine.shutdown().await;
     assert!(torn_down.load(Ordering::SeqCst));
     assert!(engine.tasks.is_empty());
-    let next = engine.shared.proxy_tasks.tasks();
+    let next = engine.env.proxy_tasks.tasks();
     let (ran, done) = tokio::sync::oneshot::channel();
     next.spawn(async move {
         let _ = ran.send(());
@@ -399,7 +399,7 @@ async fn shutdown_stops_the_proxy_tasks_and_waits_for_their_teardown() {
 async fn shutdown_returns_at_its_bound_when_a_task_never_ends() {
     let engine = bare_engine();
     engine
-        .shared
+        .env
         .proxy_tasks
         .tasks()
         .spawn_to_end(std::future::pending());
@@ -424,7 +424,8 @@ async fn configured_follows_applied_through_home_switch_and_teardown() {
         .await
         .unwrap();
     let applied_stop = engine
-        .state
+        .config
+        .turn
         .lock()
         .await
         .applied
@@ -459,7 +460,7 @@ async fn configured_follows_applied_through_home_switch_and_teardown() {
     );
     assert_eq!(
         engine.is_configured(),
-        engine.state.lock().await.applied.is_some()
+        engine.config.turn.lock().await.applied.is_some()
     );
 }
 
@@ -551,7 +552,7 @@ async fn staged(
     else {
         return None;
     };
-    match apply::read_profile(&engine.shared, home, *source, false).await {
+    match apply::read_profile(&engine.env, home, *source, false).await {
         Ok(Ok(apply::Read { profile, .. })) => Some(profile),
         _ => None,
     }
@@ -637,8 +638,8 @@ async fn a_profile_that_fails_to_build_leaves_geo_urls_user_agent_and_trust_in_f
         "global-ua: in-force\ngeox-url:\n  mmdb: http://a.test/country.mmdb\nrules:\n  - MATCH,DIRECT\n",
     )
     .await;
-    let identity = engine.shared.fetcher.identity.load_full();
-    let urls = engine.shared.geo.urls.load_full();
+    let identity = engine.resources.fetcher().identity.load_full();
+    let urls = engine.resources.geo().urls.load_full();
     assert_eq!(identity.user_agent, "in-force");
     assert_eq!(urls.mmdb, "http://a.test/country.mmdb");
     std::fs::write(
@@ -653,7 +654,8 @@ async fn a_profile_that_fails_to_build_leaves_geo_urls_user_agent_and_trust_in_f
         .await
         .unwrap();
     let built = apply::build(
-        &engine.shared,
+        &engine.env,
+        &engine.resources,
         None,
         &home_dir,
         profile,
@@ -663,10 +665,10 @@ async fn a_profile_that_fails_to_build_leaves_geo_urls_user_agent_and_trust_in_f
     .await;
     assert!(built.is_err(), "the country database cannot be downloaded");
     assert!(Arc::ptr_eq(
-        &engine.shared.fetcher.identity.load_full(),
+        &engine.resources.fetcher().identity.load_full(),
         &identity
     ));
-    assert!(Arc::ptr_eq(&engine.shared.geo.urls.load_full(), &urls));
+    assert!(Arc::ptr_eq(&engine.resources.geo().urls.load_full(), &urls));
     engine.shutdown().await;
 }
 
@@ -939,23 +941,23 @@ fn fake_ip_resolver(engine: &Engine, ipv6: bool) -> Arc<concord_dns::Resolver> {
         &Default::default(),
     )
     .unwrap();
-    let upstreams = engine.shared.tunnel.dns_upstreams();
+    let upstreams = engine.env.tunnel.dns_upstreams();
     Resolver::new(
         &profile.dns,
         &profile.hosts,
         ResolverDeps {
-            sockets: engine.shared.sockets.clone(),
+            sockets: engine.env.sockets.clone(),
             trust: concord_tls::TrustStore::new(&[], Vec::new()),
-            events: engine.shared.events.clone(),
-            platform: engine.shared.platform.clone(),
+            events: engine.env.events.clone(),
+            platform: engine.env.platform.clone(),
             rules: Arc::new(NoRules),
             dialer: upstreams.general(),
             sock_opts: Default::default(),
             ipv6,
             store_fake_ip: true,
             cache_entries: None,
-            tasks: engine.shared.proxy_tasks.tasks(),
-            scripts: engine.shared.scripts.clone(),
+            tasks: engine.env.proxy_tasks.tasks(),
+            scripts: engine.env.scripts.clone(),
             mesh: None,
             own_dialer: upstreams.own(),
         },
@@ -1000,7 +1002,7 @@ async fn a_restore_saves_what_is_pending_into_the_home_it_came_from() {
     let pending = allocate_in_each_pool(&saving, "pending.test");
     fake_ip_store::start(
         store.clone(),
-        &engine.shared.proxy_tasks.tasks(),
+        &engine.env.proxy_tasks.tasks(),
         from.clone(),
         saving,
         stop.clone(),
@@ -1028,7 +1030,7 @@ async fn a_restore_reads_only_the_pools_it_is_handed_after_the_saver_wrote_them(
     let stop = tokio_util::sync::CancellationToken::new();
     let saving = fake_ip_resolver(&engine, true);
     let pending = allocate_in_each_pool(&saving, "pending.test");
-    let tasks = engine.shared.proxy_tasks.tasks();
+    let tasks = engine.env.proxy_tasks.tasks();
     fake_ip_store::start(store.clone(), &tasks, home.clone(), saving, stop.clone());
     tokio::task::yield_now().await;
 
@@ -1050,7 +1052,7 @@ async fn a_saver_retired_has_made_its_last_write_before_the_next_one_starts() {
     let store = Arc::new(FakeIpStore::default());
     let start = |dns| {
         let stop = tokio_util::sync::CancellationToken::new();
-        let tasks = engine.shared.proxy_tasks.tasks();
+        let tasks = engine.env.proxy_tasks.tasks();
         let (store, home) = (store.clone(), home.clone());
         fake_ip_store::start(store, &tasks, home, dns, stop.clone());
         stop
@@ -1120,13 +1122,18 @@ async fn elevated_engine_geo_store_and_file_digest_reject_links_while_unprivileg
         .await
         .unwrap();
     assert!(
-        unpriv_engine.shared.geo.store.ensure(GeoFile::Mmdb).is_ok(),
+        unpriv_engine
+            .resources
+            .geo()
+            .store
+            .ensure(GeoFile::Mmdb)
+            .is_ok(),
         "unprivileged mode must allow symlinked Country.mmdb"
     );
     assert!(
         unpriv_engine
-            .shared
-            .geo
+            .resources
+            .geo()
             .store
             .site_slot("cn")
             .unwrap()
@@ -1176,11 +1183,16 @@ async fn elevated_engine_geo_store_and_file_digest_reject_links_while_unprivileg
     )
     .unwrap();
     assert!(
-        elev_engine.shared.geo.store.ensure(GeoFile::Mmdb).is_err(),
+        elev_engine
+            .resources
+            .geo()
+            .store
+            .ensure(GeoFile::Mmdb)
+            .is_err(),
         "elevated GeoStore must reject hard-linked Country.mmdb"
     );
     assert!(
-        elev_engine.shared.geo.store.site_slot("cn").is_err(),
+        elev_engine.resources.geo().store.site_slot("cn").is_err(),
         "elevated GeoStore must reject hard-linked GeoSite.dat"
     );
     assert!(
@@ -1206,8 +1218,15 @@ async fn elevated_engine_geo_store_and_file_digest_reject_links_while_unprivileg
         elev_dir.path().join("GeoSite.dat"),
     )
     .unwrap();
-    assert!(elev_engine.shared.geo.store.ensure(GeoFile::Mmdb).is_err());
-    assert!(elev_engine.shared.geo.store.site_slot("cn").is_err());
+    assert!(
+        elev_engine
+            .resources
+            .geo()
+            .store
+            .ensure(GeoFile::Mmdb)
+            .is_err()
+    );
+    assert!(elev_engine.resources.geo().store.site_slot("cn").is_err());
     assert!(
         file_digest(
             &elev_home,
@@ -1222,11 +1241,18 @@ async fn elevated_engine_geo_store_and_file_digest_reject_links_while_unprivileg
     std::fs::remove_file(elev_dir.path().join("GeoSite.dat")).unwrap();
     std::fs::write(elev_dir.path().join("Country.mmdb"), &mmdb).unwrap();
     std::fs::write(elev_dir.path().join("GeoSite.dat"), &geosite).unwrap();
-    assert!(elev_engine.shared.geo.store.ensure(GeoFile::Mmdb).is_ok());
     assert!(
         elev_engine
-            .shared
-            .geo
+            .resources
+            .geo()
+            .store
+            .ensure(GeoFile::Mmdb)
+            .is_ok()
+    );
+    assert!(
+        elev_engine
+            .resources
+            .geo()
             .store
             .site_slot("cn")
             .unwrap()
@@ -1361,6 +1387,8 @@ async fn elevated_engine_callers_reject_hard_links_and_symlink_parents() {
     // 4. Reading the module index ignores a hard-linked module-resources.json and takes a single-link one.
     {
         use crate::engine::mitm::ModuleResources;
+        let sink = Arc::new(concord_common::NullSink);
+        let ordered = events::OrderedEvents::new(sink, engine.own.clone());
         let store_dir = tempfile::tempdir().unwrap();
         let store_meta = std::fs::metadata(store_dir.path()).unwrap();
         let store_home = Arc::new(HomeDir::with_owner(
@@ -1382,10 +1410,10 @@ async fn elevated_engine_callers_reject_hard_links_and_symlink_parents() {
         std::fs::hard_link(store_dir.path().join("orig_index.json"), &index_file).unwrap();
         let hard_store = ModuleResources::open(super::mitm::StoreHandles {
             home: store_home.clone(),
-            fetcher: engine.shared.fetcher.clone(),
-            events: engine.ordered_events.clone(),
+            fetcher: engine.resources.fetcher().clone(),
+            events: ordered.clone(),
             table: engine.table.clone(),
-            io_tasks: engine.shared.proxy_tasks.tasks(),
+            io_tasks: engine.env.proxy_tasks.tasks(),
             gate: Arc::default(),
         });
         assert_eq!(
@@ -1398,10 +1426,10 @@ async fn elevated_engine_callers_reject_hard_links_and_symlink_parents() {
         std::fs::write(&index_file, &index_body).unwrap();
         let ok_store = ModuleResources::open(super::mitm::StoreHandles {
             home: store_home,
-            fetcher: engine.shared.fetcher.clone(),
-            events: engine.ordered_events.clone(),
+            fetcher: engine.resources.fetcher().clone(),
+            events: ordered.clone(),
             table: engine.table.clone(),
-            io_tasks: engine.shared.proxy_tasks.tasks(),
+            io_tasks: engine.env.proxy_tasks.tasks(),
             gate: Arc::default(),
         });
         let expected = format!("managed/{name}");
@@ -1453,11 +1481,11 @@ async fn elevated_engine_callers_reject_hard_links_and_symlink_parents() {
         RuleProviders::new(
             vec![def.clone()],
             &rp_store,
-            &engine.shared.geo,
+            engine.resources.geo(),
             home.clone(),
-            engine.shared.fetcher.clone(),
+            engine.resources.fetcher().clone(),
             Arc::new(concord_common::NullSink),
-            engine.shared.route.clone(),
+            engine.env.route.clone(),
         )
         .unwrap()
     };
@@ -1633,7 +1661,7 @@ async fn inbound_https_forward_uses_installed_trust_and_ignores_failed_candidate
         running(&yaml_with_cert(&pem1, "rules:\n  - MATCH,DIRECT\n")).await;
     // The engine reads the OS roots once, at its first handshake. With every engine of a full run
     // reading them at once that took over 5 s, which the GETs' budget is not meant to measure.
-    let trust = engine.shared.trust.for_custom(Vec::new());
+    let trust = engine.env.trust.for_custom(Vec::new());
     tokio::task::spawn_blocking(move || trust.anchors().len())
         .await
         .unwrap();
@@ -1664,7 +1692,8 @@ async fn inbound_https_forward_uses_installed_trust_and_ignores_failed_candidate
         .await
         .unwrap();
     let built = apply::build(
-        &engine.shared,
+        &engine.env,
+        &engine.resources,
         None,
         &home_dir,
         profile,
@@ -2307,9 +2336,8 @@ async fn a_selection_change_of_a_config_taken_over_is_not_reported_after_the_one
         let task = tokio::spawn(super::proxies::report_selection_changes(
             store,
             outbounds.clone(),
-            engine.shared.tunnel.clone(),
-            engine.intent.clone(),
-            engine.ordered_events.clone(),
+            engine.env.tunnel.clone(),
+            engine.config.changes.clone(),
             stop.clone(),
         ));
         (task, stop)
@@ -2443,7 +2471,8 @@ async fn replays_of(
     keep: concord_proxy::server::Keep,
 ) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
     engine
-        .state
+        .config
+        .turn
         .lock()
         .await
         .applied
@@ -2741,7 +2770,7 @@ async fn memory_stats_require_a_live_initialized_engine() {
         .init_async(home.path().to_str().unwrap(), 0)
         .await
         .unwrap();
-    let guard = engine.state.lock().await;
+    let guard = engine.config.turn.lock().await;
     let stats = engine.extended_memory_stats(true).await.unwrap();
     assert!(stats.detail.unwrap().tun.is_none());
     let detail = stats.detail.unwrap();
@@ -2784,7 +2813,7 @@ async fn memory_stats_follow_the_live_tun_generation() {
     let options = TunOptions::default();
     let (device, net) = fake_device(8, 2048);
     let starting = start_fake_device(&options, Default::default(), TestDevice(device)).unwrap();
-    let mut state = engine.state.lock().await;
+    let mut state = engine.config.turn.lock().await;
     state.tun.admit(starting).await.unwrap();
     assert!(net.inject(&[0; 20]));
     until("TUN did not read the packet", || {

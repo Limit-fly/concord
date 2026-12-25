@@ -86,7 +86,15 @@ async fn after_ready(fault: Fault) {
     };
     let starting = start_fake_device(&TunOptions::default(), Default::default(), device).unwrap();
     let finished = starting.finished();
-    engine.state.lock().await.tun.admit(starting).await.unwrap();
+    engine
+        .config
+        .turn
+        .lock()
+        .await
+        .tun
+        .admit(starting)
+        .await
+        .unwrap();
 
     let mut standing = engine.standing();
     engine.start_listeners().await;
@@ -205,7 +213,7 @@ async fn a_late_failure_cannot_mark_a_replacement_tunnel() {
     let owner = engine.clone();
     // The device wakes this task before its end wakes the one that reports the failure.
     let closed = tokio::spawn(async move {
-        let mut state = owner.state.lock().await;
+        let mut state = owner.config.turn.lock().await;
         state.tun.admit(start(device)).await.unwrap();
         probe.armed.store(true, Ordering::SeqCst);
         assert!(old.inject(&ECHO));
@@ -218,7 +226,7 @@ async fn a_late_failure_cannot_mark_a_replacement_tunnel() {
     });
     closed.await.unwrap();
     let (inner, fresh) = fake_device(8, 2048);
-    let mut state = engine.state.lock().await;
+    let mut state = engine.config.turn.lock().await;
     state
         .tun
         .admit(start(DeviceWithFault {

@@ -194,6 +194,22 @@ The control plane is layered: `proto` (types, errors, the method registry with e
 a Unix socket, named pipe or loopback port) or `ffi` (C ABI for in-process hosts). Core work never blocks on event
 delivery.
 
+### The config's locks
+
+`engine/config.rs` owns three async locks and MITM a fourth. They are taken in this order: `turn`, then `target` and
+MITM `gate`, then `changes`.
+
+| Lock | Guards | Taken by |
+| --- | --- | --- |
+| `turn` | The applied config, the listeners, the TUN and `dns.listen` | Every apply, patch, start, stop, init and shutdown, one at a time as under mihomo's `configMu`; reads of the applied config. Never by a pick |
+| `target` | What the config in force was accepted as, under a host | A pick and a patch while they save; an apply to copy it for its plan, then from its save until its announcement; a replay from its plan until then; a node's definition to copy it; a shutdown |
+| MITM `gate` | The module resources in force | An apply from its MITM preparation until it has written the modules' index, after `dns.listen` and the TUN are handed over; a module refresh while it publishes; a home switch and a shutdown |
+| `changes` | The number of the last change a host keeps | Whoever sets such a value, to publish it: only its guard can; `general` to read the number; a shutdown while it clears the runtime. Never held across a probe or a load |
+
+A replay takes `target` before `gate` and any other apply `gate` before `target`. Both hold `turn`, so they never meet;
+a task without `turn` holds one of the two at most. A pick takes `target` and `changes` alone, so it is answered while an
+apply other than a replay prepares.
+
 ## Settled Decisions
 
 `quic/src/congestion.rs` and `quic/src/socket.rs` already use `concord_common::sync::lock`.

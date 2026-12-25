@@ -21,7 +21,7 @@ pub struct Providers<'a> {
 
 impl<'a> Providers<'a> {
     fn rule_providers(&self) -> Option<Arc<RuleProviders>> {
-        self.engine.shared.rule_providers.load_full()
+        self.engine.resources.rule_providers()
     }
 
     fn outbounds(&self) -> Option<Arc<Outbounds>> {
@@ -391,15 +391,15 @@ mod tests {
             RuleProviders::new(
                 defs,
                 &store,
-                &engine.shared.geo,
+                engine.resources.geo(),
                 home,
                 fetcher.clone(),
                 Arc::new(NullSink),
-                engine.shared.route.clone(),
+                engine.env.route.clone(),
             )
             .unwrap(),
         );
-        engine.shared.rule_providers.store(Some(providers));
+        engine.resources.take_rule_providers(providers);
 
         // 1. Cancel `Providers::update` while awaiting fetch inside claim.
         {

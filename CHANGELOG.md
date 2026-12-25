@@ -4,7 +4,6 @@
 
 ### Features
 
-- Hosts can fetch a file through the core with `resource.download`, by the rules or directly.
 - Hosts can give `source.whole` a `sha256` in `config.apply`. A file without that digest is refused, and the config in
   force stays. A core that checks it answers `features.checksProfileSha256` in `core.hello`.
 - Hosts can set `refuseEmpty` in `ruleSet.inspect` and `ruleSet.compile`. A stored file without rules is then refused

@@ -1,6 +1,4 @@
 use std::sync::Arc;
-#[cfg(windows)]
-use std::sync::atomic::Ordering;
 
 use concord_platform::HomeDir;
 use concord_tunnel::TunnelStatus;
@@ -13,7 +11,7 @@ use crate::error::Failure;
 impl Engine {
     fn home_for(&self, home_dir: &str) -> HomeDir {
         #[cfg(windows)]
-        if self.profile_controller.load(Ordering::Relaxed) {
+        if self.config.is_standalone() {
             return HomeDir::unprivileged(home_dir);
         }
         HomeDir::new(home_dir)
@@ -41,7 +39,7 @@ impl Engine {
         sdk_version: i32,
     ) -> Result<(), Failure> {
         self.life.reopen_once_ended().await?;
-        let state = self.state.clone().lock_owned().await;
+        let state = self.config.turn.clone().lock_owned().await;
         self.life.reopen_queued()?;
         let engine = Arc::clone(self);
         self.own
@@ -76,7 +74,7 @@ impl Engine {
     /// cleared there. The teardown runs on a task of its own, so a caller that stops waiting,
     /// such as one bounded by a timeout at exit, leaves it to finish.
     pub async fn shutdown(self: &Arc<Self>) {
-        match self.pressure.seal() {
+        match self.memory.pressure().seal() {
             None => {}
             Some(Claim::Ours(teardown)) => {
                 let engine = Arc::clone(self);
@@ -98,38 +96,33 @@ impl Engine {
     }
 
     pub(super) async fn teardown(&self, teardown: Teardown) {
-        let mut state = self.state.lock().await;
+        let mut state = self.config.turn.lock().await;
         // Rebound to drop before the lock does: an unfinished teardown is owed before an init
         // can take the config.
         let teardown = teardown;
-        self.watchdog.stop();
-        self.shared.mesh.halt();
+        self.memory.stop();
+        self.env.mesh.halt();
         self.set_running(false);
         self.mitm.shutdown().await;
         self.route.watch(false);
-        self.listeners.stop_all(&self.own).await;
-        state.host.system_proxy = None;
+        state.listeners.stop().await;
         state.tun.close().await;
-        if let Some(stopped) = state.dns_server.take() {
-            stopped.stop().await;
-        }
-        self.shared.mesh.drained().await;
-        self.shared.geo.close();
-        self.shared.rule_providers.store(None);
+        state.dns.stop().await;
+        self.env.mesh.drained().await;
+        self.resources.close();
         if let Some(applied) = &state.applied {
             applied.stop.cancel();
         }
         self.set_applied(&mut state.applied, None);
-        *self.accepted.lock().await = None;
-        self.warnings.store(Arc::default());
-        self.shared.proxy_tasks.stop();
+        self.config.clear().await;
+        self.env.proxy_tasks.stop();
         self.table.close_all();
-        self.shared.tunnel.set_status(TunnelStatus::Suspended);
+        self.env.tunnel.set_status(TunnelStatus::Suspended);
         {
-            let _seq = self.intent.lock().await;
-            self.shared.tunnel.clear();
+            let _changes = self.config.changes.lock().await;
+            self.env.tunnel.clear();
         }
-        self.selected_file.close().await;
+        self.config.selected_file.close().await;
         self.tasks.close();
         if tokio::time::timeout(SHUTDOWN_GRACE, self.tasks.wait())
             .await

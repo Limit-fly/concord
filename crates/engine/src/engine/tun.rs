@@ -152,16 +152,20 @@ impl Engine {
         exclusion: Option<Arc<dyn SelfExclusion>>,
         sets: RouteSets,
     ) -> Starting {
-        let tasks = self.shared.proxy_tasks.tasks();
+        let tasks = self.env.proxy_tasks.tasks();
         start_runner(
-            &self.shared.tunnel,
-            &self.shared.sockets,
+            &self.env.tunnel,
+            &self.env.sockets,
             options,
             source,
             congestion,
             Hooks {
                 exclusion,
-                address_sets: sets.watch(&self.shared.rule_providers, &self.route, &tasks),
+                address_sets: sets.watch(
+                    self.resources.watch_rule_providers(),
+                    &self.route,
+                    &tasks,
+                ),
             },
             tasks,
         )
@@ -185,7 +189,7 @@ impl Engine {
                 &desired.config,
                 desired.inet4,
                 desired.ipv6,
-                &self.shared.host.resources,
+                &self.env.host.resources,
             )
         };
         if asked && desired.redirect == Ok(None) {
@@ -194,7 +198,7 @@ impl Engine {
                 tracing::warn!("{message}");
             }
         }
-        let providers = self.shared.rule_providers.load();
+        let providers = self.resources.rule_providers();
         let sets = RouteSets::of(&desired.config, providers.as_deref());
         drop(providers);
         let refused = desired.redirect.clone().err();
@@ -211,9 +215,9 @@ impl Engine {
         };
         let congestion = congestion_of(&applied.tun.congestion_controller);
         let exclusion = Arc::new(KeepOffDevice {
-            platform: self.shared.platform.clone(),
-            sockets: self.shared.sockets.clone(),
-            tunnel: self.shared.tunnel.clone(),
+            platform: self.env.platform.clone(),
+            sockets: self.env.sockets.clone(),
+            tunnel: self.env.tunnel.clone(),
             auto_detect: applied.tun.auto_detect_interface,
         });
         let starting = self.begin_tun(
@@ -247,7 +251,7 @@ impl Engine {
         inherited: InheritedTun,
     ) -> Result<(), TunStartError> {
         tun.close().await;
-        let (options, congestion) = vpn_options(&inherited, &self.shared.host.resources)?;
+        let (options, congestion) = vpn_options(&inherited, &self.env.host.resources)?;
         let starting = self.begin_tun(
             &options,
             DeviceSource::Adopt(fd),
@@ -272,7 +276,7 @@ impl Engine {
     ) -> Result<(), TunStartError> {
         let refused = |failure: Failure| TunStartError::Unavailable(failure.to_string());
         let ticket = self.life_ticket().map_err(refused)?;
-        self.shared.sockets.protect_held().await;
+        self.env.sockets.protect_held().await;
         let mut state = self.admitted(ticket).await.map_err(refused)?;
         let engine = Arc::clone(self);
         let started = self.own.spawn_to_end_join(async move {
@@ -297,7 +301,7 @@ impl Engine {
     }
 
     pub async fn stop_vpn_tun(self: &Arc<Self>) {
-        let mut state = self.state.clone().lock_owned().await;
+        let mut state = self.config.turn.clone().lock_owned().await;
         let engine = Arc::clone(self);
         let stopped = self.own.spawn_to_end_join(async move {
             state.tun.close().await;

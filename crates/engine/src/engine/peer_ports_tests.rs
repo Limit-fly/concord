@@ -138,7 +138,7 @@ async fn a_hosts_core_warns_about_a_profile_table_and_does_not_read_it() {
     let rig = Rig::new(false).await;
     let profile = with_table("{tcp: not-even-a-list}", "");
     rig.apply(&profile, PeerAdmission::default()).await.unwrap();
-    let warnings = rig.engine.warnings.load_full();
+    let warnings = rig.engine.config.warnings();
     let warned = warnings
         .read()
         .iter()

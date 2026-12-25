@@ -39,7 +39,7 @@ async fn a_commit_starts_its_watchdog_only_once_it_installs() {
     fx.engine.start_listeners().await;
 
     // The commit plans its watchdog step, saves the profile and then waits here to install.
-    let held = fx.engine.intent.lock().await;
+    let held = fx.engine.config.changes.lock().await;
     let text = b"mixed-port: 0\nmemory-limit: 1073741824\n";
     let setup = tokio::spawn({
         let engine = fx.engine.clone();

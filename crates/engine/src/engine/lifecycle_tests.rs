@@ -174,7 +174,7 @@ async fn listening(ports: Ports) -> Listening {
 
 /// As [`listening`]; when a port answers while the core should not listen, prints that at once,
 /// then, within a few seconds and as far as it gets, the sockets `lsof` finds on the ports in any
-/// process and the listeners and DNS server the engine says it runs. They are taken after the
+/// process and the DNS server the engine says it runs. They are taken after the
 /// connect, so a pid is a lead to whose listener answered, not proof. (A test process gets no TCP
 /// lines from macOS `netstat`.)
 async fn listening_checked(engine: &Arc<Engine>, ports: Ports) -> Listening {
@@ -197,12 +197,8 @@ async fn listening_checked(engine: &Arc<Engine>, ports: Ports) -> Listening {
                 .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
                 .unwrap_or_else(|err| format!("lsof: {err}"));
             eprintln!("{sockets}");
-            let bound = engine.listeners.bound().await;
-            let dns = engine.shared.dns_endpoint.load_full();
-            eprintln!(
-                "running={} engine.bound={bound:?} engine.dns={dns:?}",
-                engine.is_running()
-            );
+            let dns = engine.env.dns_endpoint.get();
+            eprintln!("running={} engine.dns={dns:?}", engine.is_running());
         })
         .await;
         if gathered.is_err() {
@@ -421,7 +417,7 @@ async fn a_declined_flow_replays_the_prefix_and_dials_with_its_original_runtime(
 
     let (engine, port, home) = running("rules:\n  - MATCH,DIRECT\n").await;
     let peek = Arc::new(Peek(Notify::new()));
-    engine.shared.tunnel.set_interceptor(peek.clone());
+    engine.env.tunnel.set_interceptor(peek.clone());
     let (mut client, _) = socks(port, 1, tcp_echo().await).await;
     timeout(PATIENCE, peek.0.notified()).await.unwrap();
     std::fs::write(
@@ -762,7 +758,7 @@ rules:
         .map(|m| m.name)
         .collect();
     assert_eq!(mods_after, vec!["mod-a".to_string()]);
-    let opts_after = engine.shared.options.current.load();
+    let opts_after = engine.env.options.current.load();
     assert!(opts_after.mitm_capture);
     assert_eq!(opts_after.mitm_trusted_ca.as_deref(), Some("aa:bb:cc"));
     assert_eq!(opts_after.test_url.as_deref(), Some("https://keep.test"));
@@ -1322,15 +1318,10 @@ async fn mitm_old_gen_download_finishing_inside_a_setup_never_reaches_the_new_pr
     let home_dir = engine.home().unwrap();
     let crate::apply::Read {
         profile: profile_b, ..
-    } = crate::apply::read_profile(
-        &engine.shared,
-        &home_dir,
-        crate::apply::Source::Working,
-        false,
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    } = crate::apply::read_profile(&engine.env, &home_dir, crate::apply::Source::Working, false)
+        .await
+        .unwrap()
+        .unwrap();
     let limits_b = concord_mitm::resolve_limits(profile_b.mitm.limits).unwrap();
     let term_b = engine.mitm().snapshot_active().unwrap();
     let trust_b = engine.mitm().current_mitm().unwrap().current_trust();
@@ -1343,7 +1334,7 @@ async fn mitm_old_gen_download_finishing_inside_a_setup_never_reaches_the_new_pr
             limits_b,
             trust_b,
             Default::default(),
-            engine.shared.proxy_tasks.tasks(),
+            engine.env.proxy_tasks.tasks(),
         )
         .await
         .unwrap();
@@ -2105,15 +2096,11 @@ rules:
     )
     .unwrap();
     let home_dir = engine.home().unwrap();
-    let crate::apply::Read { profile, .. } = crate::apply::read_profile(
-        &engine.shared,
-        &home_dir,
-        crate::apply::Source::Working,
-        false,
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    let crate::apply::Read { profile, .. } =
+        crate::apply::read_profile(&engine.env, &home_dir, crate::apply::Source::Working, false)
+            .await
+            .unwrap()
+            .unwrap();
     let limits = concord_mitm::resolve_limits(profile.mitm.limits).unwrap();
     let staged = engine
         .mitm()
@@ -2124,7 +2111,7 @@ rules:
             limits,
             engine.mitm().current_mitm().unwrap().current_trust(),
             Default::default(),
-            engine.shared.proxy_tasks.tasks(),
+            engine.env.proxy_tasks.tasks(),
         )
         .await
         .unwrap();
@@ -2141,7 +2128,7 @@ rules:
     let other_path = other_home.path().to_str().unwrap().to_string();
     let switch_task = tokio::spawn(async move { switch_engine.init_async(&other_path, 42).await });
     timeout(PATIENCE, async {
-        while engine.state.try_lock().is_ok() {
+        while engine.config.turn.try_lock().is_ok() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
@@ -2198,12 +2185,12 @@ async fn setup_cancelled_before_handover_preserves_old_services_options_and_even
     impl AppliedCounter {
         async fn wait_fifo(&self, engine: &Engine) {
             {
-                let mut seq = engine.intent.lock().await;
+                let mut seq = engine.config.changes.lock().await;
                 let fence = Change::Selected {
                     group: String::new(),
                     proxy: String::new(),
                 };
-                engine.publish_change(&mut seq, Origin::Host, fence);
+                seq.publish(Origin::Host, fence);
             }
             timeout(PATIENCE, self.drained.notified())
                 .await
@@ -2275,7 +2262,8 @@ rules:
     let applied_before = events.applied.load(Ordering::SeqCst);
     assert_eq!(applied_before, 1, "initial Applied event delivered");
     let old_stop = engine
-        .state
+        .config
+        .turn
         .lock()
         .await
         .applied
@@ -2344,7 +2332,7 @@ rules:
         "cancelled setup waiting on gate must not mutate mitm_trusted_ca"
     );
     assert_eq!(
-        engine.shared.options.current.load().test_url.as_deref(),
+        engine.env.options.current.load().test_url.as_deref(),
         Some("http://127.0.0.1:1/old")
     );
     assert_eq!(events.applied.load(Ordering::SeqCst), applied_before);
@@ -2637,7 +2625,7 @@ async fn init_async_dropped_while_closing_the_old_store_still_completes_the_swit
         let engine = Arc::clone(engine);
         async move {
             timeout(PATIENCE, async {
-                while engine.state.try_lock().is_err() {
+                while engine.config.turn.try_lock().is_err() {
                     sleep(Duration::from_millis(10)).await;
                 }
             })
@@ -2907,7 +2895,7 @@ async fn dropping_tunnel_assoc_handle_without_close_tears_down_session_and_count
     let echo = concord_test_support::udp_echo().await;
     let (engine, _port, _home) = running("rules:\n  - MATCH,DIRECT\n").await;
     let assoc = engine
-        .shared
+        .env
         .tunnel
         .open_udp_assoc()
         .expect("Tunnel must provide UdpAssoc handle");
@@ -3320,12 +3308,12 @@ async fn of_two_overlapping_setups_the_one_admitted_later_stays() {
     let first = setup("m-first");
     timeout(PATIENCE, read_rx).await.unwrap().unwrap();
     assert!(
-        engine.state.try_lock().is_err(),
+        engine.config.turn.try_lock().is_err(),
         "a setup let go of the config before committing"
     );
-    let holders = Arc::strong_count(&engine.state);
+    let holders = Arc::strong_count(&engine.config.turn);
     let second = setup("m-second");
-    wait_for_clone(&engine.state, holders)
+    wait_for_clone(&engine.config.turn, holders)
         .await
         .expect("the second setup did not queue for the config");
     resume_tx.send(()).unwrap();

@@ -138,6 +138,11 @@ is closed unread otherwise; it needs no login, whatever `authentication` holds. 
 as one on the mixed port, and a request with the `hostCredential` is the host's there too. An `engine.start` without
 `systemProxy` closes it. An address the core cannot bind is a service fault, and the run goes on without it.
 
+`engine.start` answers without an error when a listener or the TUN did not start; the reasons are in the `faults` of
+the engine state by then, read with `core.info` or a new `engine.state`. `engine.stop` clears those of the listeners
+and the TUN, and a shutdown that of `dns.listen` too, so a host that gives a run up over one reads them first: an
+open `engine.state` stream carries the latest state only and may skip one that was replaced at once.
+
 A session admits at most `message::session::MAX_INFLIGHT` requests at a time, each from its arrival until its final
 answer is queued or its stream ends, and the parameters its admitted requests still hold may add up to one message
 (`limits.maxMessage` in the `core.hello` answer). A request past either is answered at once with `unavailable`
@@ -313,26 +318,6 @@ A host that handled `providerLoaded` and `geoUpdate` moves to this one event: on
 provider it reads the provider again (its `updatedAt` and subscription numbers change on every fetch, not only the
 first); a geo database's `updating` and outcome replace `geoUpdate`'s `updating` and `skipped`/`error`. The two old
 events are gone, so the host change lands in the same commit as the core it embeds.
-
-## Downloads For The Host
-
-`resource.download` fetches a file the host itself needs, such as a subscription, a script or a module, into `temp/`
-under the home, readable by the home's owner alone, and the host moves it from there. `route: "direct"` asks neither
-the rules nor the mode, and works once `core.init` has answered. `rules` sends it as the core's own connection, which
-rules on the host's process name, a listener or a source address do not match, unlike a request through a proxy port.
-It answers `conflict` `no_rules` until a config has applied, and while the built-in empty config stands in for a
-rejected one: it never leaves directly for want of rules.
-
-- `file` is `temp/` and a plain name of ASCII letters, digits, `.`, `-` and `_` that starts with no `.`.
-- A user and password in `url` are sent as basic authorization. `userAgent` defaults to the profile's `global-ua`.
-- `checkCertificate` is this download's own: the core's `skipCertVerify` is not asked.
-- `maxBytes` holds the body as sent and as inflated; absent or larger, it is 128 MiB. `timeoutMs` covers the whole
-  exchange and defaults to 20 seconds.
-- `status` is that of the answer the redirects led to, and `headers` leaves out `set-cookie`. A status outside 2xx is
-  an answer, not an error, however large its body: `size` is absent and the file is as it was. An error leaves the
-  file as it was too.
-- A body the server compressed without a `Content-Encoding` arrives compressed.
-- No `resourceUpdate` event reports these downloads.
 
 ## Build-Time And Run-Time Settings
 

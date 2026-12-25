@@ -67,7 +67,7 @@ impl Engine {
                         .map(|r| r.geo.memory_usage())
                         .filter(|geo| *geo != Default::default()),
                     dns: runtime.as_ref().map(|r| r.dns.memory_usage()),
-                    connections: self.shared.tunnel.connection_memory(),
+                    connections: self.env.tunnel.connection_memory(),
                     tun: self.tun_stats(),
                     workers: metrics.num_workers(),
                     alive_tasks: metrics.num_alive_tasks(),
@@ -78,7 +78,7 @@ impl Engine {
     }
 
     pub fn capabilities(&self) -> Capabilities {
-        let config = concord_config::Capabilities::of_build(self.shared.host.platform);
+        let config = concord_config::Capabilities::of_build(self.env.host.platform);
         Capabilities {
             implementation: concord_common::CORE_NAME,
             version: crate::VERSION,
@@ -97,9 +97,9 @@ impl Engine {
     }
 
     pub async fn general(&self) -> Option<GeneralView> {
-        let state = self.state.lock().await;
+        let state = self.config.turn.lock().await;
         let applied = state.applied.as_ref()?;
-        let seq = *self.intent.lock().await;
+        let seq = self.config.changes.lock().await.last();
         Some(self.general_view(applied, seq))
     }
 
@@ -118,7 +118,7 @@ impl Engine {
     /// change without it.
     pub(super) fn settings(&self, applied: &Applied) -> GeneralView {
         let general = &applied.general;
-        let urls = self.shared.geo.urls.load();
+        let urls = self.resources.geo().urls.load();
         GeneralView {
             seq: 0,
             port: general.port,
@@ -211,7 +211,7 @@ impl Engine {
     }
 
     pub fn warnings(&self) -> Vec<WarningView> {
-        self.warnings.load().read()
+        self.config.warnings().read()
     }
 
     pub fn route_view(&self) -> RouteView {

@@ -265,9 +265,8 @@ impl Fetcher for FetchAs<'_> {
                                 || (*name != http::header::CONTENT_ENCODING
                                     && *name != http::header::CONTENT_LENGTH)
                         })
-                        .map(|(name, value)| {
-                            let value = value.as_bytes().iter().map(|byte| char::from(*byte));
-                            (name.to_string(), value.collect())
+                        .filter_map(|(name, value)| {
+                            Some((name.to_string(), value.to_str().ok()?.to_string()))
                         })
                         .collect(),
                 };

@@ -201,15 +201,15 @@ impl EngineFixture {
         Self { dir, engine }
     }
 
-    fn watchdog(&self, source: Arc<dyn MemorySource>) -> (MemoryWatchdog, TaskTracker) {
+    fn watchdog(&self, source: Arc<dyn MemorySource>) -> (Memory, TaskTracker) {
         let tracker = TaskTracker::new();
         let host = EngineWatchdogHost {
             table: self.engine.table.clone(),
-            tunnel: self.engine.shared.tunnel.clone(),
-            pressure: self.engine.pressure.clone(),
+            tunnel: self.engine.env.tunnel.clone(),
+            pressure: self.engine.memory.pressure().clone(),
             tasks: Tasks::current(tracker.clone(), CancellationToken::new()),
         };
-        (MemoryWatchdog::new(host, source), tracker)
+        (Memory::new(host, source), tracker)
     }
 
     fn write_yaml(&self, yaml: &str) {
@@ -277,17 +277,17 @@ impl EngineFixture {
     }
 
     fn install_spy_outbounds(&self) -> Arc<AtomicUsize> {
-        let runtime = self.engine.shared.tunnel.runtime().unwrap();
+        let runtime = self.engine.env.tunnel.runtime().unwrap();
         let resets = Arc::new(AtomicUsize::new(0));
         let mut profile = concord_config::Profile::rejected_empty();
         let base_env = runtime.outbounds.env();
         let deps = GroupDeps {
             selections: Arc::default(),
             env: Arc::new(move |_| (*base_env).clone()),
-            fetcher: self.engine.shared.fetcher.clone(),
-            events: self.engine.shared.events.clone(),
+            fetcher: self.engine.resources.fetcher().clone(),
+            events: self.engine.env.events.clone(),
             route: Arc::new(NoopRoute),
-            options: self.engine.shared.options.clone(),
+            options: self.engine.env.options.clone(),
             default_url: Default::default(),
             home: self.engine.home().unwrap(),
             trust: concord_tls::TrustStore::new(&[], Vec::new()),
@@ -308,11 +308,11 @@ impl EngineFixture {
             geo: runtime.geo.clone(),
             platform: runtime.platform.clone(),
             scripts: runtime.scripts.clone(),
-            upstreams: self.engine.shared.tunnel.dns_upstreams(),
+            upstreams: self.engine.env.tunnel.dns_upstreams(),
             live: concord_tunnel::LiveOptions::default(),
             refuse_all: false,
         });
-        self.engine.shared.tunnel.install(spy_runtime);
+        self.engine.env.tunnel.install(spy_runtime);
         resets
     }
 }

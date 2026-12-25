@@ -275,7 +275,7 @@ impl Engine {
         &self,
         ticket: LifeTicket,
     ) -> Result<OwnedMutexGuard<Exclusive>, Failure> {
-        let state = self.state.clone().lock_owned().await;
+        let state = self.config.turn.clone().lock_owned().await;
         self.life.still(ticket)?;
         if !self.is_initialized() {
             return Err(Failure::core(super::NOT_INITIALIZED));

@@ -166,7 +166,6 @@ macro_rules! with_methods {
             { kind: unary, fun: rule_set_dump, name: "ruleSet.dump", exec: Concurrent, params: $crate::types::RuleSetDumpParams, result: $crate::types::TextResult, event: (), policy: None, cap: None }
             { kind: unary, fun: rule_set_compile, name: "ruleSet.compile", exec: Concurrent, params: $crate::types::RuleSetCompileParams, result: $crate::types::RuleSetInfo, event: (), policy: None, cap: None }
             { kind: unary, fun: rule_set_inspect, name: "ruleSet.inspect", exec: Concurrent, params: $crate::types::RuleSetCompileParams, result: $crate::types::RuleSetInfo, event: (), policy: None, cap: None }
-            { kind: unary, fun: resource_download, name: "resource.download", exec: Concurrent, params: $crate::types::ResourceDownloadParams, result: $crate::types::ResourceDownloadResult, event: (), policy: None, cap: None }
             { kind: unary, fun: geo_update, name: "geo.update", exec: Concurrent, params: $crate::types::GeoUpdateParams, result: $crate::types::Empty, event: (), policy: None, cap: None }
 
             { kind: stream, fun: traffic_watch, name: "traffic.watch", exec: Inline, params: $crate::types::TrafficWatchParams, result: $crate::types::Traffic, event: $crate::types::Traffic, policy: Latest, cap: None }

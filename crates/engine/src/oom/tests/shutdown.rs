@@ -16,7 +16,7 @@ async fn engine_drop_with_active_watchdog_clears_published_pressure() {
     fx.engine.start_listeners().await;
     wait_for_pressure(MemoryPressure::Critical).await;
     let engine = Arc::downgrade(&fx.engine);
-    let arbiter = Arc::downgrade(&fx.engine.pressure);
+    let arbiter = Arc::downgrade(fx.engine.memory.pressure());
     drop(fx);
     assert!(engine.upgrade().is_none());
     assert_eq!(

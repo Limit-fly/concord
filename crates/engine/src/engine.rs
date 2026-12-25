@@ -1,32 +1,30 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use concord_common::mesh::{MeshClaims, MeshControl};
 use concord_common::sync::lock;
-use concord_common::{Change, ClockOffset, CoreOptions, EventSink, Origin, RouteView, Tasks};
+use concord_common::{ClockOffset, CoreOptions, EventSink, Origin, RouteView, Tasks};
 use concord_config::Profile;
 use concord_dns::{QueryError, QueryView};
 use concord_group::{Outbounds, SelectionStore};
-use concord_inbound::Listeners;
 use concord_net::{LoopbackGuard, Sockets};
 use concord_platform::{CallerScope, HomeDir, Platform};
 use concord_rules::geo::GeoStore;
 use concord_tls::TrustStore;
 use concord_tun::{StackStats, StatsSnapshot};
 use concord_tunnel::{ConnTable, Tunnel, TunnelStatus};
-use tokio::sync::{Mutex as AsyncMutex, watch};
+use tokio::sync::watch;
 use tokio_util::sync::{CancellationToken, DropGuard};
 use tokio_util::task::TaskTracker;
 
-use crate::apply::{self, Applied, Options, Shared};
-use crate::dns_server::DnsServer;
+use crate::apply::{self, Applied, BuildEnv, Options};
 use crate::error::Failure;
-use crate::oom::{MemoryWatchdog, PressureArbiter};
+use crate::oom::Memory;
 use crate::ops;
 use crate::probe::Prober;
 use crate::probe_env::TunnelProbes;
@@ -34,17 +32,15 @@ use crate::proxy_tasks::ProxyTasks;
 use crate::resources::{BoundedGeoOpener, GeoUpdater, Identity, TunnelFetcher};
 use crate::route::RouteCounters;
 use crate::trust::TrustCache;
-use crate::views::*;
 
 mod candidate;
 mod commit;
 #[cfg(test)]
 pub(crate) mod commit_tests;
+mod config;
 mod connections;
 #[cfg(test)]
 mod dns_reload_tests;
-#[cfg(test)]
-mod download_tests;
 mod events;
 #[cfg(test)]
 mod fetch_tests;
@@ -52,6 +48,7 @@ mod install;
 mod lifecycle;
 #[cfg(test)]
 mod lifecycle_tests;
+mod listeners;
 #[cfg(test)]
 mod mesh_tests;
 mod mitm;
@@ -60,6 +57,7 @@ mod providers;
 mod proxies;
 mod reconcile;
 mod resource_ops;
+mod resources;
 #[cfg(test)]
 mod saved_tests;
 mod selected_file;
@@ -73,6 +71,9 @@ pub(crate) mod tests;
 mod tun;
 #[cfg(all(test, unix))]
 mod tun_tests;
+use config::Config;
+use listeners::{DnsListen, ListenerSet};
+pub(crate) use resources::Resources;
 use status::Status;
 use tun::TunDevice;
 mod update;
@@ -81,7 +82,6 @@ mod views;
 pub use crate::accepted::{ControllerPatch, GeneralPatch, SavedController, TunPatch};
 pub use peer_ports::PeerAdmission;
 pub use providers::ListedProxyProvider;
-pub use resource_ops::{DownloadRequest, Downloaded};
 pub use update::is_geox_key;
 
 pub use commit::LifeTicket;
@@ -213,50 +213,27 @@ struct RuntimeSettings {
     rule_stats: bool,
 }
 
-/// What the host has of the proxy listeners, which they take at the next reconcile. An apply
-/// keeps it, as with the controller.
-#[derive(Default)]
-struct HostListening {
-    /// Carried by the host's own requests. A host sets it through `config.patch`.
-    credential: Option<(String, String)>,
-    /// What the run listens on for the system's proxy setting, from its start to its stop.
-    system_proxy: Option<SocketAddr>,
-}
-
 /// What only the holder of the config guard reaches.
 pub(crate) struct Exclusive {
     applied: Option<Applied>,
-    dns_server: Option<DnsServer>,
-    host: HostListening,
+    dns: DnsListen,
+    listeners: ListenerSet,
     tun: TunDevice,
 }
 
 pub struct Engine {
     status: Arc<Status>,
     route: Arc<RouteCounters>,
-    pub(crate) shared: Shared,
+    pub(crate) env: BuildEnv,
+    pub(crate) resources: Resources,
     pub(crate) table: Arc<ConnTable>,
-    listeners: Listeners,
-    /// `configMu`: one apply or update at a time, with what is in force.
-    ///
-    /// Async lock order: `state`, `accepted` and MITM `gate`, `intent`. Of the middle two a replay
-    /// takes `accepted` first, any other setup `gate`. So a task may hold both only while it
-    /// holds `state`; without it, one at most.
-    pub(crate) state: Arc<AsyncMutex<Exclusive>>,
-    /// What the config in force was accepted as, under a host. A pick takes it without `state`,
-    /// so it does not wait while an apply other than a replay prepares. A replay's guard
-    /// outlives the request that takes it.
-    accepted: Arc<AsyncMutex<Option<crate::accepted::Target>>>,
+    pub(crate) config: Config,
     tun_stats: watch::Receiver<Option<Arc<StackStats>>>,
-    warnings: ArcSwap<ConfigWarnings>,
     runtime_settings: StdMutex<RuntimeSettings>,
     dns_update_seq: AtomicU64,
     pub(crate) mitm: Arc<MitmService>,
-    pub(crate) ordered_events: events::OrderedEvents,
     pub(super) life: Arc<Lifecycle>,
-    pub(crate) pressure: Arc<PressureArbiter>,
-    pub(crate) watchdog: MemoryWatchdog,
-    pub(super) cli_watchdog: ArcSwap<CoreOptions>,
+    pub(crate) memory: Memory,
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) pause_after_setup_read_before_prepare: StdMutex<
         Option<(
@@ -270,19 +247,7 @@ pub struct Engine {
     /// Every background task the engine starts; shutdown ends them and waits, so nothing
     /// outlives the engine.
     tasks: TaskTracker,
-    /// The last change of state a host keeps. Held only to set a value and publish its change,
-    /// never across a probe or a load.
-    pub(crate) intent: Arc<AsyncMutex<u64>>,
-    /// Whether the profile's `external-controller` and `secret` count, as they do
-    /// when the core runs on its own; a host sets them through `config.patch`.
-    profile_controller: AtomicBool,
-    selected_file: selected_file::SelectedFile,
     usage: Arc<crate::usage::UsageStore>,
-    pub(crate) started_from: std::sync::Mutex<StartedFrom>,
-    /// Released once the apply in progress has answered; until then each
-    /// provider's first load keeps its outcome to itself. Released when no
-    /// apply holds it.
-    answered: StdMutex<CancellationToken>,
 }
 
 pub(crate) const NOT_INITIALIZED: &str = "not initialized";
@@ -306,7 +271,7 @@ impl Engine {
     /// The device's mesh controller for `mesh.*` status, watch, and runtime controls.
     /// Always available: reports `Stopped` when `mesh.tailscale` is not enabled.
     pub fn mesh_control(&self) -> Arc<dyn MeshControl> {
-        self.shared.mesh.clone()
+        self.env.mesh.clone()
     }
 
     fn build(config: EngineConfig, mesh: Option<Arc<dyn MeshClaims>>) -> Arc<Self> {
@@ -354,19 +319,19 @@ impl Engine {
             fetcher.clone(),
             ordered_events.clone(),
         ));
-        let pressure = Arc::new(PressureArbiter::new(
+        let numbering = events::Numbering::new(ordered_events);
+        let memory = Memory::for_engine(
+            table.clone(),
+            tunnel.clone(),
             mitm.clone(),
             own.clone(),
             life.clone(),
-        ));
-        let watchdog = MemoryWatchdog::for_engine(
-            table.clone(),
-            tunnel.clone(),
-            pressure.clone(),
-            own.clone(),
+            config.host.resources.startup_options(),
         );
         let trust = TrustCache::new(clock.clone());
-        let shared = Shared {
+        let geo = GeoUpdater::new(geo_store, events.clone(), route.clone(), tasks.clone());
+        let resources = Resources::new(geo, fetcher);
+        let env = BuildEnv {
             mesh: make_mesh(config.platform.clone(), own.clone()),
             platform: config.platform.clone(),
             sockets,
@@ -374,60 +339,48 @@ impl Engine {
             peer_handler: Arc::new(tunnel.clone()),
             tunnel,
             route: route.clone(),
-            options: Arc::new(Options {
-                current: options,
-                unified_delay: AtomicBool::new(false),
-            }),
+            options: Arc::new(Options::new(options)),
             trust,
             clock,
-            geo: GeoUpdater::new(geo_store, events.clone(), route.clone(), tasks.clone()),
             events,
-            fetcher,
-            rule_providers: Arc::default(),
-            dns_endpoint: Arc::default(),
+            dns_endpoint: Default::default(),
             fake_ip_store: Arc::default(),
             host: config.host,
             proxy_tasks,
             scripts: Arc::default(),
             test_mesh: mesh,
         };
-        let startup_options = shared.host.resources.startup_options();
-        let status = Status::new(life.clone(), shared.mesh.clone());
+        let status = Status::new(life.clone(), env.mesh.clone());
+        let endpoint = env.dns_endpoint.clone();
+        let dns = DnsListen::new(endpoint, status.clone(), own.clone());
+        let listeners = ListenerSet::new(config.platform, status.clone(), own.clone());
         let tun = TunDevice::new(status.clone(), own.clone());
+        let tun_stats = tun.watch_stats();
+        let exclusive = Exclusive {
+            applied: None,
+            dns,
+            listeners,
+            tun,
+        };
         Arc::new(Engine {
             status,
             route,
-            shared,
+            env,
+            resources,
             table: table.clone(),
-            listeners: Listeners::native(config.platform),
-            tun_stats: tun.watch_stats(),
-            state: Arc::new(AsyncMutex::new(Exclusive {
-                applied: None,
-                dns_server: None,
-                host: HostListening::default(),
-                tun,
-            })),
-            accepted: Arc::new(AsyncMutex::new(None)),
-            warnings: ArcSwap::default(),
+            tun_stats,
+            config: Config::new(exclusive, numbering),
             runtime_settings: StdMutex::default(),
             dns_update_seq: AtomicU64::new(0),
             mitm,
-            ordered_events,
             life,
-            pressure,
-            watchdog,
-            cli_watchdog: ArcSwap::from_pointee(startup_options),
+            memory,
             #[cfg(any(test, feature = "test-support"))]
             pause_after_setup_read_before_prepare: StdMutex::new(None),
             own,
             prober,
             tasks,
-            intent: Arc::new(AsyncMutex::new(0)),
-            profile_controller: AtomicBool::new(false),
-            selected_file: Default::default(),
             usage: Default::default(),
-            started_from: Default::default(),
-            answered: StdMutex::new(released()),
         })
     }
 
@@ -457,7 +410,7 @@ impl Engine {
             .ok_or_else(|| Failure::core("the engine is not initialized"))?;
         let reader = home.clone();
         let read = self
-            .shared
+            .env
             .proxy_tasks
             .tasks()
             .spawn_blocking_independent(move || read(&reader))
@@ -470,14 +423,14 @@ impl Engine {
     pub fn load_context(&self) -> crate::ops::LoadContext {
         crate::ops::LoadContext {
             home: self.home(),
-            platform: self.shared.host.platform,
-            script_heap: self.shared.host.resources.profile_script_heap,
-            mitm: self.shared.host.resources.mitm,
+            platform: self.env.host.platform,
+            script_heap: self.env.host.resources.profile_script_heap,
+            mitm: self.env.host.resources.mitm,
         }
     }
 
     fn runtime(&self) -> Option<Arc<concord_tunnel::Runtime>> {
-        self.shared.tunnel.runtime()
+        self.env.tunnel.runtime()
     }
 
     pub(crate) fn outbounds(&self) -> Option<Arc<Outbounds>> {
@@ -520,7 +473,8 @@ impl Engine {
             return Ok(());
         }
         let built = apply::build(
-            &self.shared,
+            &self.env,
+            &self.resources,
             None,
             home,
             Profile::rejected_empty(),
@@ -529,9 +483,9 @@ impl Engine {
         )
         .await
         .map_err(|err| Failure::core(err.to_string()))?;
-        built.globals.put_in_force(&self.shared);
+        built.globals.put_in_force(&self.env, &self.resources);
         self.install_runtime(&built.runtime);
-        self.shared.tunnel.set_status(TunnelStatus::Inner);
+        self.env.tunnel.set_status(TunnelStatus::Inner);
         Ok(())
     }
 
@@ -541,14 +495,14 @@ impl Engine {
         if self.runtime().is_some() {
             return Ok(());
         }
-        let _state = self.state.lock().await;
+        let _state = self.config.turn.lock().await;
         let home = self.home().ok_or_else(|| Failure::core(NOT_INITIALIZED))?;
         self.ensure_bootstrap(&home).await
     }
 
     /// Where work the host starts for the engine runs, such as a delay run; shutdown stops it.
     pub fn tasks(&self) -> Tasks {
-        self.shared.proxy_tasks.tasks()
+        self.env.proxy_tasks.tasks()
     }
 
     pub fn is_running(&self) -> bool {
@@ -585,25 +539,17 @@ impl Engine {
         self.own.spawn_to_end(update);
     }
 
-    fn publish_change(&self, seq: &mut u64, origin: Origin, change: Change) {
-        self.ordered_events.enqueue_state(seq, origin, change);
-    }
-
     /// Holds back the outcome of the first load of every provider the next
     /// apply makes until the guard drops, so a host that answers its own caller
     /// after the apply hears of a provider only once it knows of it.
     pub fn hold_first_loads(&self) -> DropGuard {
-        let token = CancellationToken::new();
-        {
-            let mut answered = lock(&self.answered);
-            answered.cancel();
-            *answered = token.clone();
-        }
-        token.drop_guard()
+        self.resources.hold_first_loads()
     }
 
+    /// Whether the profile's `external-controller` and `secret` count, as they do when the core
+    /// runs on its own; a host sets them through `config.patch`.
     pub fn set_profile_controller(&self, owned: bool) {
-        self.profile_controller.store(owned, Ordering::Relaxed);
+        self.config.set_standalone(owned);
     }
 
     pub async fn dns_query(&self, name: &str, qtype: &str) -> Result<QueryView, Failure> {
@@ -650,7 +596,7 @@ impl Engine {
     /// A DNS connection opened over the network the device left may stay open and never answer,
     /// so the upstream connections go with the cached answers.
     pub fn network_changed(&self) {
-        self.shared.platform.network_changed();
+        self.env.platform.network_changed();
         self.reset_resolver_connections();
         self.clear_dns_cache();
         self.mitm.network_changed();
@@ -678,10 +624,4 @@ impl Engine {
     pub fn watch_route(&self, watched: bool) -> RouteView {
         self.route.watch(watched)
     }
-}
-
-fn released() -> CancellationToken {
-    let token = CancellationToken::new();
-    token.cancel();
-    token
 }

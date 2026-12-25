@@ -112,12 +112,6 @@ impl Spilled {
     pub fn store(&self, home: &HomeDir, path: impl AsRef<Path>) -> io::Result<()> {
         Ok(self.replace(home, path)?)
     }
-
-    /// [`store`](Self::store) through [`HomeDir::write_private_with`].
-    pub fn store_private(&self, home: &HomeDir, path: impl AsRef<Path>) -> io::Result<()> {
-        (&self.file).rewind()?;
-        home.write_private_with(path, |out| io::copy(&mut &self.file, out).map(drop))
-    }
 }
 
 struct SpillSink {

@@ -611,7 +611,6 @@ pub fn api_error(failure: Failure, blame: Blame) -> ApiError {
         Failure::Compose(err) => compose_rejected(&err, false),
         Failure::HostEffectsOff => ApiError::conflict("host_effects", message),
         Failure::NoRecipe => ApiError::conflict("no_recipe", message),
-        Failure::NoRules => ApiError::conflict("no_rules", message),
         Failure::Request {
             timed_out: true, ..
         } => ApiError::new(concord_proto::ErrorData::Timeout { after: None }, message),

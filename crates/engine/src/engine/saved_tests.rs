@@ -28,7 +28,7 @@ fn replay_request() -> SetupRequest {
 /// The pick of `G` in force, in the target the engine holds, and in the header on disk.
 async fn picks(engine: &Engine, home: &std::path::Path) -> [Option<String>; 3] {
     let live = engine.selections().get("G").cloned();
-    let held = engine.accepted.lock().await;
+    let held = engine.config.target.lock().await;
     let target = held
         .as_ref()
         .and_then(|target| target.header.selection.get("G").cloned());
@@ -277,21 +277,26 @@ async fn lets_in_anonymously(port: u16) -> bool {
     client.read_exact(&mut chosen).await.is_ok() && chosen == [5, 0]
 }
 
+/// Whether `port` is open on `::1`, which a listener on every address serves and one on
+/// `127.0.0.1` does not.
+#[expect(clippy::disallowed_methods, reason = "a client outside the core")]
+async fn answers_on_ipv6(port: u16) -> bool {
+    TcpStream::connect(("::1", port)).await.is_ok()
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_port_a_config_drops_lets_no_one_in_once_it_is_announced() {
     let old = "allow-lan: true\nbind-address: '*'\nauthentication: [\"user:pass\"]\n";
     let (engine, port, home) = running(old).await;
-    let bound = engine.listeners.bound().await;
-    assert!(bound.iter().any(|bound| bound.addr.ip().is_unspecified()));
+    assert!(answers_on_ipv6(port).await, "`*` is every address");
     let begun = greeted(port).await.expect("the listener asks for a login");
     let guessing = greeted(port).await.expect("the listener asks for a login");
 
     let new = "allow-lan: false\n";
     let (applying, held) = announced(&engine, (home.path(), port), new).await;
-    let bound = engine.listeners.bound().await;
     assert!(
-        bound.iter().all(|bound| bound.addr.ip().is_loopback()),
-        "a port the config dropped still listened once it was announced: {bound:?}"
+        !answers_on_ipv6(port).await,
+        "a port the config dropped still listened once it was announced"
     );
     assert!(
         !logs_in(begun, "user", "pass").await,
@@ -425,7 +430,7 @@ async fn the_next_core_builds_with_the_geo_urls_the_patches_left_in_force() {
     let engine = core_on(home.path()).await;
     engine.setup(super::tests::setup_request()).await.unwrap();
     patch_mmdb(&engine, &served).await;
-    assert_eq!(engine.shared.geo.urls.load().mmdb, served);
+    assert_eq!(engine.resources.geo().urls.load().mmdb, served);
     engine.shutdown().await;
     assert_eq!(saved_geox(home.path()), serde_json::json!({"mmdb": served}));
 
@@ -434,7 +439,7 @@ async fn the_next_core_builds_with_the_geo_urls_the_patches_left_in_force() {
     next.setup(replay_request()).await.unwrap();
     assert!(!next.general().await.unwrap().fell_back);
     assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
-    assert_eq!(next.shared.geo.urls.load().mmdb, served);
+    assert_eq!(next.resources.geo().urls.load().mmdb, served);
     next.shutdown().await;
 }
 
@@ -458,7 +463,7 @@ async fn the_built_in_default_is_replayed_with_the_geo_urls_the_patches_left_in_
     let next = core_on(home.path()).await;
     next.setup(replay_request()).await.unwrap();
     assert!(next.general().await.unwrap().fell_back);
-    assert_eq!(next.shared.geo.urls.load().mmdb, served);
+    assert_eq!(next.resources.geo().urls.load().mmdb, served);
     next.shutdown().await;
 }
 

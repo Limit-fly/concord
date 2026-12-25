@@ -6,7 +6,7 @@ use concord_platform::{HomeDir, ReplaceError};
 
 use sha2::Digest as _;
 
-use super::{ApplyError, Shared};
+use super::{ApplyError, BuildEnv};
 use crate::compose::{ComposeError, ComposeReport, Document, Made, Stage};
 use crate::error::Failure;
 use crate::ops::{LoadContext, PROFILE_FILE_LIMIT, on_parse_stack};
@@ -98,13 +98,13 @@ pub(crate) fn host_text(raw: &RawConfig) -> Vec<u8> {
 /// and does not load is a `Failure`; the built-in default may stand in for one rejected with an
 /// `ApplyError`. `host` saves the text a host's apply keeps.
 pub(crate) async fn read_profile(
-    shared: &Shared,
+    env: &BuildEnv,
     home: &Arc<HomeDir>,
     source: Source,
     host: bool,
 ) -> Result<Result<Read, ApplyError>, Failure> {
-    let platform = shared.host.platform;
-    let ceilings = shared.host.resources.mitm;
+    let platform = env.host.platform;
+    let ceilings = env.host.resources.mitm;
     let home = home.clone();
     on_parse_stack(move || {
         let path = home.join("config.yaml");

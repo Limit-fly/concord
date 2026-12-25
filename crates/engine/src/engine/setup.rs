@@ -121,7 +121,7 @@ impl Engine {
     }
 
     pub fn host(&self) -> &crate::HostProfile {
-        &self.shared.host
+        &self.env.host
     }
 
     pub async fn setup(self: &Arc<Self>, request: SetupRequest) -> Result<(), Failure> {
@@ -185,7 +185,7 @@ impl Engine {
         if read_in.is_some_and(|read_in| !Arc::ptr_eq(&read_in, &home)) {
             return Err(Failure::core("the home changed after the profile was read"));
         }
-        let standalone = self.profile_controller.load(Ordering::Relaxed);
+        let standalone = self.config.is_standalone();
         let previous = state.applied.as_ref();
         let (requested, stood_in) = self.started_or_last(&home, requested, previous).await?;
         let replay = matches!(requested, Requested::Replay(_));
@@ -245,7 +245,7 @@ impl Engine {
                 mitm_limits,
                 built.trust.clone(),
                 pins,
-                self.shared.proxy_tasks.tasks(),
+                self.env.proxy_tasks.tasks(),
             )
             .await?;
 
@@ -291,11 +291,11 @@ impl Engine {
         request: (Requested, BTreeMap<String, String>, &CoreOptions, Host<'_>),
     ) -> Result<(Plan, Option<HeldTarget>), Failure> {
         if let Requested::Replay(_) = request.0 {
-            let held = self.accepted.clone().lock_owned().await;
+            let held = self.config.target.clone().lock_owned().await;
             let plan = self.plan(home, standalone, request, &held).await?;
             return Ok((plan, Some(held)));
         }
-        let current = self.accepted.lock().await.clone();
+        let current = self.config.target.lock().await.clone();
         Ok((self.plan(home, standalone, request, &current).await?, None))
     }
 

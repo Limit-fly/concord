@@ -65,7 +65,7 @@ impl Engine {
         requested: Requested,
         running: Option<&Applied>,
     ) -> Result<(Requested, Option<crate::views::WarningView>), Failure> {
-        let starts = running.is_none() && !self.profile_controller.load(Ordering::Relaxed);
+        let starts = running.is_none() && !self.config.is_standalone();
         let over = match &requested {
             Requested::Profile(own) if starts => own.over_memory(),
             _ => None,
@@ -156,7 +156,7 @@ impl Engine {
         };
         loop {
             self.life.still(ticket)?;
-            let seen = (self.state.lock().await.applied.as_ref())
+            let seen = (self.config.turn.lock().await.applied.as_ref())
                 .and_then(|applied| applied.recipe.clone());
             let keeps = update.is_some() || seen.as_ref().is_some_and(|seen| seen.runtime);
             let requested = update.clone().map_or(Requested::Started, Requested::Update);
@@ -202,7 +202,7 @@ impl Engine {
     }
 
     async fn started(&self) -> Result<(Requested, Option<Arc<HomeDir>>), Failure> {
-        let StartedFrom { file, compose } = lock(&self.started_from).clone();
+        let StartedFrom { file, compose } = lock(&self.config.started_from).clone();
         let working = file.is_none();
         let (home, read) = self
             .read_in_home(move |home| {
@@ -334,7 +334,7 @@ impl Engine {
         update: Option<crate::compose::RecipeUpdate>,
     ) -> Result<Result<Document, ConfigError>, Failure> {
         let home = Arc::clone(home);
-        let host = self.shared.host.clone();
+        let host = self.env.host.clone();
         ops::on_parse_stack(move || {
             let dir = path
                 .as_deref()
@@ -360,7 +360,7 @@ impl Engine {
         let home = self.home_dir()?;
         let maker = Arc::clone(&home);
         let recipe = in_force.recipe.clone();
-        let host = self.shared.host.clone();
+        let host = self.env.host.clone();
         let made = ops::on_parse_stack(move || {
             crate::compose::in_home(&maker, &host, |reads| {
                 crate::compose::compose(reads, &recipe, None)

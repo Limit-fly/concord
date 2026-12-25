@@ -100,11 +100,6 @@ impl Runtime {
         }
     }
 
-    /// Whether this is the built-in empty config, which has no rules.
-    pub fn refuses_all(&self) -> bool {
-        self.refuse_all
-    }
-
     /// The core's own flows stay open: what the next config downloads goes through this one.
     pub(crate) fn refuses(&self, kind: InboundKind) -> bool {
         self.refuse_all && kind != InboundKind::Inner

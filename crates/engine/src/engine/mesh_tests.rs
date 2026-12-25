@@ -345,9 +345,9 @@ async fn production_mesh_follows_engine_lifecycle_and_wires_tailscale_builtin() 
         .unwrap();
     engine.setup(setup_request()).await.unwrap();
 
-    assert!(engine.shared.mesh.configured());
+    assert!(engine.env.mesh.configured());
     assert!(
-        !engine.shared.mesh.running(),
+        !engine.env.mesh.running(),
         "mesh must wait for start_listeners"
     );
     let runtime = engine.runtime().unwrap();
@@ -365,7 +365,7 @@ async fn production_mesh_follows_engine_lifecycle_and_wires_tailscale_builtin() 
     );
 
     engine.start_listeners().await;
-    assert!(engine.shared.mesh.configured());
+    assert!(engine.env.mesh.configured());
 
     // Re-applying with unchanged mesh.tailscale keeps the mesh configured without resetting it.
     std::fs::write(
@@ -374,13 +374,13 @@ async fn production_mesh_follows_engine_lifecycle_and_wires_tailscale_builtin() 
     )
     .unwrap();
     engine.setup(setup_request()).await.unwrap();
-    assert!(engine.shared.mesh.configured());
+    assert!(engine.env.mesh.configured());
 
     // Removing mesh.tailscale clears it immediately.
     std::fs::write(dir.path().join("config.yaml"), "rules:\n  - MATCH,DIRECT\n").unwrap();
     engine.setup(setup_request()).await.unwrap();
-    assert!(!engine.shared.mesh.configured());
-    assert!(!engine.shared.mesh.running());
+    assert!(!engine.env.mesh.configured());
+    assert!(!engine.env.mesh.running());
     assert!(
         engine
             .runtime()
@@ -393,10 +393,10 @@ async fn production_mesh_follows_engine_lifecycle_and_wires_tailscale_builtin() 
     // Restoring mesh.tailscale while running configures it again; stop_listeners stops it.
     std::fs::write(dir.path().join("config.yaml"), cfg("    hostname: box\n")).unwrap();
     engine.setup(setup_request()).await.unwrap();
-    assert!(engine.shared.mesh.configured());
+    assert!(engine.env.mesh.configured());
     engine.stop_listeners().await;
-    assert!(engine.shared.mesh.configured());
-    assert!(!engine.shared.mesh.running());
+    assert!(engine.env.mesh.configured());
+    assert!(!engine.env.mesh.running());
 
     engine.shutdown().await;
 }
@@ -601,7 +601,7 @@ async fn failed_mesh_same_config_reload_settles_without_hanging() {
 
     // Wait for initial startup to reach Failed (libconcord_tsnet absent in unit test).
     tokio::time::timeout(Duration::from_secs(3), async {
-        while engine.shared.mesh.error().is_none() {
+        while engine.env.mesh.error().is_none() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -886,7 +886,7 @@ async fn exit_node_filtered_split_route_hands_back_to_concord_dns() {
     // Rust concord_tsnet::on_event -> Bridge::event(Event::Netmap) -> Tailnet::update.
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let snap = engine.shared.mesh.snapshot();
+            let snap = engine.env.mesh.snapshot();
             if snap.digest.running()
                 && snap.digest.dns.forward.iter().any(|s| s == "corp.example")
                 && snap.digest.dns.forward.iter().any(|s| s == "keep.example")
@@ -924,13 +924,13 @@ async fn exit_node_filtered_split_route_hands_back_to_concord_dns() {
     // Trigger real ipnlocal EditPrefs(ExitNodeID) over production MeshControl::set_exit_node -> FFI cts_control.
     // This runs dnsConfigForNetmap + useWithExitNodeRoutes -> manager.Set -> attachDNSConfigHook
     // -> digestLoop -> CTS_EVENT_NETMAP -> Rust on_event -> Bridge -> Tailnet.
-    concord_common::mesh::MeshControl::set_exit_node(&*engine.shared.mesh, "exit-node-1")
+    concord_common::mesh::MeshControl::set_exit_node(&*engine.env.mesh, "exit-node-1")
         .await
         .unwrap();
 
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let snap = engine.shared.mesh.snapshot();
+            let snap = engine.env.mesh.snapshot();
             if snap.digest.exit_node == "exit-node-1"
                 && !snap.digest.dns.forward.iter().any(|s| s == "corp.example")
                 && snap.digest.dns.forward.iter().any(|s| s == "keep.example")
@@ -1059,7 +1059,7 @@ async fn start_mesh_dns_listener<T>(
             .unwrap();
         candidate.setup(setup_request()).await.unwrap();
         candidate.start_listeners().await;
-        if candidate.shared.dns_endpoint.load().is_some() {
+        if candidate.env.dns_endpoint.get().is_some() {
             return (candidate, port, fixture);
         }
         let faults = candidate.status.services.list();
@@ -1438,12 +1438,12 @@ async fn live_reload_binds_dns_exchange_dns_listen_and_tailscale_outbound_per_ge
     let wait_node_ready = |expected_peer: Ipv4Addr| {
         let engine = engine.clone();
         async move {
-            let mut watch = engine.shared.mesh.watch();
+            let mut watch = engine.env.mesh.watch();
             let peer_ip = IpAddr::V4(expected_peer);
             tokio::time::timeout(Duration::from_secs(10), async {
                 loop {
                     let _ = watch.borrow_and_update();
-                    let snap = engine.shared.mesh.snapshot();
+                    let snap = engine.env.mesh.snapshot();
                     if snap.digest.running()
                         && snap.digest.dns.forward.iter().any(|s| s == "corp.example")
                         && snap.digest.peers.iter().any(|p| p.addrs.contains(&peer_ip))
@@ -1572,7 +1572,7 @@ async fn live_reload_binds_dns_exchange_dns_listen_and_tailscale_outbound_per_ge
     let asked_b_before_c = asked_b.load(Ordering::SeqCst);
     let packets_b_before_c = packets_b.load(Ordering::SeqCst);
     let staged_c = engine
-        .shared
+        .env
         .mesh
         .stage(
             &concord_config::mesh::TailscaleMesh {
@@ -1687,7 +1687,7 @@ async fn go_async_failed_same_config_reload_keeps_remembered_suffix_waiting_unti
         loop {
             if lock(&bridge1_slot).is_some()
                 && engine
-                    .shared
+                    .env
                     .mesh
                     .snapshot()
                     .digest
@@ -1710,7 +1710,7 @@ async fn go_async_failed_same_config_reload_keeps_remembered_suffix_waiting_unti
         .unwrap()
         .emit_failed("control plane disconnected");
     tokio::time::timeout(Duration::from_secs(2), async {
-        while engine.shared.mesh.error().is_none() {
+        while engine.env.mesh.error().is_none() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -1985,7 +1985,7 @@ async fn go_async_failed_between_stage_and_reconcile_keeps_remembered_suffix_wai
         loop {
             if lock(&bridge1_slot).is_some()
                 && engine
-                    .shared
+                    .env
                     .mesh
                     .snapshot()
                     .digest
@@ -2014,7 +2014,7 @@ async fn go_async_failed_between_stage_and_reconcile_keeps_remembered_suffix_wai
     let bridge1 = lock(&bridge1_slot).as_ref().unwrap().clone();
     bridge1.emit_failed("control plane lost mid-reload");
     tokio::time::timeout(Duration::from_secs(2), async {
-        while engine.shared.mesh.error().is_none() {
+        while engine.env.mesh.error().is_none() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
@@ -2123,7 +2123,7 @@ async fn reconcile_stalled_past_dns_deadline_fails_without_upstream_leak() {
 
     tokio::time::timeout(Duration::from_secs(3), async {
         while !engine
-            .shared
+            .env
             .mesh
             .snapshot()
             .digest
@@ -2144,7 +2144,7 @@ async fn reconcile_stalled_past_dns_deadline_fails_without_upstream_leak() {
     let bridge1 = lock(&bridge1_slot).as_ref().unwrap().clone();
     bridge1.emit_failed("mid-reload failure");
     tokio::time::timeout(Duration::from_secs(2), async {
-        while engine.shared.mesh.error().is_none() {
+        while engine.env.mesh.error().is_none() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
@@ -2254,7 +2254,7 @@ async fn starter_sync_error_and_early_go_failed_across_stage_never_leak_and_alwa
         // Now let attempt 1 fail synchronously while reconcile is still held.
         fail1.notify_one();
         tokio::time::timeout(Duration::from_secs(2), async {
-            while engine.shared.mesh.error().is_none() {
+            while engine.env.mesh.error().is_none() {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })
@@ -2390,7 +2390,7 @@ async fn starter_sync_error_and_early_go_failed_across_stage_never_leak_and_alwa
 
         if matches!(mode, Mode::SyncBeforeStage) {
             tokio::time::timeout(Duration::from_secs(2), async {
-                while engine.shared.mesh.error().is_none() {
+                while engine.env.mesh.error().is_none() {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
             })
@@ -2414,7 +2414,7 @@ async fn starter_sync_error_and_early_go_failed_across_stage_never_leak_and_alwa
                 // Let `run_start` return and attempt `RegisterLaunch` BEFORE `ensure_running`.
                 release_starter1.notify_one();
                 tokio::time::timeout(Duration::from_secs(2), async {
-                    while engine.shared.mesh.error().is_none() {
+                    while engine.env.mesh.error().is_none() {
                         tokio::time::sleep(Duration::from_millis(5)).await;
                     }
                 })
@@ -2696,7 +2696,7 @@ async fn go_failed_between_bridge_publishes_restarts_and_seals_late_starting_dig
         // and starter 1 is still parked before `RegisterLaunch`.
         bridge1.emit_failed("early go failure");
         tokio::time::timeout(Duration::from_secs(2), async {
-            while engine.shared.mesh.error().is_none() {
+            while engine.env.mesh.error().is_none() {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })
@@ -2797,7 +2797,7 @@ async fn go_failed_between_bridge_publishes_restarts_and_seals_late_starting_dig
         let bridge = lock(&bridge_slot).as_ref().unwrap().clone();
         bridge.emit_failed("unleased node failure");
         tokio::time::timeout(Duration::from_secs(2), async {
-            while engine.shared.mesh.error().is_none() {
+            while engine.env.mesh.error().is_none() {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })
@@ -2807,21 +2807,21 @@ async fn go_failed_between_bridge_publishes_restarts_and_seals_late_starting_dig
         bridge.emit_netmap(r#"{"state":"Starting","self":{"id":"s"}}"#);
 
         assert_eq!(
-            engine.shared.mesh.name("db.corp.example"),
+            engine.env.mesh.name("db.corp.example"),
             concord_common::mesh::NameClaim::No,
             "late Starting digest after unleased Failed reverted claims back to Unsettled"
         );
-        tokio::time::timeout(Duration::from_millis(200), engine.shared.mesh.settled())
+        tokio::time::timeout(Duration::from_millis(200), engine.env.mesh.settled())
             .await
             .expect("sealed failed generation must remain immediately settled");
         assert_eq!(
-            engine.shared.mesh.snapshot().digest.state,
+            engine.env.mesh.snapshot().digest.state,
             "Stopped",
             "late Starting digest must not regress snapshot view"
         );
-        assert!(!engine.shared.mesh.running());
+        assert!(!engine.env.mesh.running());
         assert_eq!(
-            engine.shared.mesh.error().as_deref(),
+            engine.env.mesh.error().as_deref(),
             Some("unleased node failure")
         );
         assert_eq!(up_asked.load(Ordering::SeqCst), 0);
@@ -2904,7 +2904,7 @@ async fn ephemeral_in_memory_suffixes_survive_same_slot_restart_without_upstream
 
     tokio::time::timeout(Duration::from_secs(2), async {
         while !engine
-            .shared
+            .env
             .mesh
             .snapshot()
             .digest
@@ -2927,7 +2927,7 @@ async fn ephemeral_in_memory_suffixes_survive_same_slot_restart_without_upstream
         .unwrap()
         .emit_failed("ephemeral control dropped");
     tokio::time::timeout(Duration::from_secs(2), async {
-        while engine.shared.mesh.error().is_none() {
+        while engine.env.mesh.error().is_none() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
@@ -3109,7 +3109,7 @@ async fn register_launch_rejection_blocks_second_starter_until_old_node_drop_com
         .await
         .expect("attempt 1 did not create stub bridge");
     let start1_rx = engine
-        .shared
+        .env
         .mesh
         .active_starting_receipt()
         .expect("attempt 1 must have a Starting receipt while blocked in starter 1");
@@ -3126,7 +3126,7 @@ async fn register_launch_rejection_blocks_second_starter_until_old_node_drop_com
     let (wait_draining_tx, wait_draining_rx) =
         std::sync::mpsc::channel::<tokio_util::task::TaskTracker>();
     engine
-        .shared
+        .env
         .mesh
         .set_on_wait_draining_hook(Some(Arc::new(move |pending_rx| {
             let _ = wait_draining_tx.send(pending_rx.clone());
@@ -3163,16 +3163,16 @@ async fn register_launch_rejection_blocks_second_starter_until_old_node_drop_com
         tokio_util::task::TaskTracker::ptr_eq(&pending_rx, &start1_rx),
         "second StartTask must wait directly on attempt 1's unified CloseTicket receipt"
     );
-    engine.shared.mesh.set_on_wait_draining_hook(None);
+    engine.env.mesh.set_on_wait_draining_hook(None);
     assert!(
         !start1_rx.is_empty(),
         "attempt 1 receipt must stay Pending while BlockingDrop release barrier is unreleased"
     );
     assert!(
-        engine.shared.mesh.running(),
+        engine.env.mesh.running(),
         "reconcile must advance slot to Starting for attempt 2"
     );
-    assert_eq!(engine.shared.mesh.error(), None);
+    assert_eq!(engine.env.mesh.error(), None);
     tokio::time::sleep(Duration::from_millis(60)).await;
     assert_eq!(
         starter2_entered.load(Ordering::SeqCst),
@@ -3362,7 +3362,7 @@ async fn retired_in_flight_query_paused_before_recheck_absorbs_late_callbacks() 
             confined_a.join(concord_mesh::SUFFIXES_FILE),
         ));
     let staged_a = engine
-        .shared
+        .env
         .mesh
         .stage(&cfg_a, &confined_a, &[], Some(file_a))
         .await
@@ -3382,23 +3382,23 @@ async fn retired_in_flight_query_paused_before_recheck_absorbs_late_callbacks() 
     });
 
     let profile_a = concord_config::load_str(&cfg_for("ts-a"), &Default::default()).unwrap();
-    let upstreams = engine.shared.tunnel.dns_upstreams();
+    let upstreams = engine.env.tunnel.dns_upstreams();
     let resolver_a = Resolver::new(
         &profile_a.dns,
         &profile_a.hosts,
         ResolverDeps {
-            sockets: engine.shared.sockets.clone(),
+            sockets: engine.env.sockets.clone(),
             trust: concord_tls::TrustStore::new(&[], Vec::new()),
-            events: engine.shared.events.clone(),
-            platform: engine.shared.platform.clone(),
+            events: engine.env.events.clone(),
+            platform: engine.env.platform.clone(),
             rules: Arc::new(NoRules),
             dialer: upstreams.general(),
             sock_opts: Default::default(),
             ipv6: false,
             store_fake_ip: false,
             cache_entries: None,
-            tasks: engine.shared.proxy_tasks.tasks(),
-            scripts: engine.shared.scripts.clone(),
+            tasks: engine.env.proxy_tasks.tasks(),
+            scripts: engine.env.scripts.clone(),
             mesh: Some(barrier_claims),
             own_dialer: upstreams.own(),
         },
@@ -3564,7 +3564,7 @@ async fn ephemeral_explicit_stop_and_start_preserves_in_memory_suffixes_without_
 
     tokio::time::timeout(Duration::from_secs(2), async {
         while !engine
-            .shared
+            .env
             .mesh
             .snapshot()
             .digest
@@ -3581,7 +3581,7 @@ async fn ephemeral_explicit_stop_and_start_preserves_in_memory_suffixes_without_
 
     // Phase 1: Real `stop_listeners()` blocked on old node's drop; wait for the exact Stop
     // publish point on `watch` before reading the lock-free view and querying the DNS engine.
-    let mut stop_watch = engine.shared.mesh.watch();
+    let mut stop_watch = engine.env.mesh.watch();
     let stop_task = tokio::spawn({
         let engine = engine.clone();
         async move { engine.stop_listeners().await }
@@ -3596,9 +3596,9 @@ async fn ephemeral_explicit_stop_and_start_preserves_in_memory_suffixes_without_
     // `halt()` preserves authority & snapshot while revoking the gate synchronously BEFORE
     // `set_running(false)` and `drained().await`: `db.corp.example` remains claimed (`Yes`)
     // and fails closed without reaching the profile upstream (`up_asked == 0`).
-    assert!(!engine.shared.mesh.running());
-    assert_eq!(engine.shared.mesh.name("db.corp.example"), NameClaim::Yes);
-    assert!(engine.shared.dns_endpoint.load().is_some());
+    assert!(!engine.env.mesh.running());
+    assert_eq!(engine.env.mesh.name("db.corp.example"), NameClaim::Yes);
+    assert!(engine.env.dns_endpoint.get().is_some());
     let runtime = engine.runtime().unwrap();
     let query = encode_dns_a_query(0x4242, "db.corp.example");
     let reply = tokio::time::timeout(
@@ -3622,7 +3622,7 @@ async fn ephemeral_explicit_stop_and_start_preserves_in_memory_suffixes_without_
         .await
         .expect("stop_listeners did not finish after old node drop completed")
         .unwrap();
-    assert_eq!(engine.shared.mesh.name("api.corp.example"), NameClaim::Yes);
+    assert_eq!(engine.env.mesh.name("api.corp.example"), NameClaim::Yes);
     assert_eq!(up_asked.load(Ordering::SeqCst), 0);
 
     // Phase 2: Real `start_listeners()` starts the new mesh generation.
@@ -3633,7 +3633,7 @@ async fn ephemeral_explicit_stop_and_start_preserves_in_memory_suffixes_without_
     tokio::time::timeout(Duration::from_secs(2), starter2_entered.notified())
         .await
         .expect("start_listeners must start the new mesh generation");
-    assert!(engine.shared.mesh.running());
+    assert!(engine.env.mesh.running());
 
     tokio::time::timeout(Duration::from_secs(2), start_task)
         .await
@@ -3651,7 +3651,7 @@ async fn ephemeral_explicit_stop_and_start_preserves_in_memory_suffixes_without_
         tokio::spawn(async move { udp_query_a(dns_listen_addr, "api.corp.example").await });
     tokio::time::timeout(
         Duration::from_secs(2),
-        engine.shared.mesh.wait_for_settled_waiters(1),
+        engine.env.mesh.wait_for_settled_waiters(1),
     )
     .await
     .expect("DNS query must wait for the new generation's digest");
@@ -3744,7 +3744,7 @@ async fn ephemeral_failed_before_stage_then_same_config_reload_waits_without_ups
 
     tokio::time::timeout(Duration::from_secs(2), async {
         while !engine
-            .shared
+            .env
             .mesh
             .snapshot()
             .digest
@@ -3765,14 +3765,14 @@ async fn ephemeral_failed_before_stage_then_same_config_reload_waits_without_ups
         .unwrap()
         .emit_failed("pre-stage ephemeral failure");
     tokio::time::timeout(Duration::from_secs(2), async {
-        while engine.shared.mesh.error().is_none() {
+        while engine.env.mesh.error().is_none() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
     .expect("pre-stage ephemeral failure did not publish Failed phase");
-    assert!(!engine.shared.mesh.running());
-    assert!(engine.shared.mesh.error().is_some());
+    assert!(!engine.env.mesh.running());
+    assert!(engine.env.mesh.error().is_some());
 
     // Same-config reload allocates a NEW slot in `Mesh::stage` because slot 1 is unhealthy.
     // The new slot MUST inherit `corp.example` by config identity and wait before first digest.
@@ -3901,7 +3901,7 @@ async fn slot_rebuild_with_pending_suffix_write_keeps_profile_upstream_dns_at_ze
     let (write_res_tx, write_res_rx) = std::sync::mpsc::channel::<bool>();
     let write_res_tx = StdMutex::new(write_res_tx);
     engine
-        .shared
+        .env
         .mesh
         .set_on_suffix_write_result_hook(Some(Arc::new(move |ok| {
             let _ = lock(&write_res_tx).send(ok);
@@ -3933,7 +3933,7 @@ async fn slot_rebuild_with_pending_suffix_write_keeps_profile_upstream_dns_at_ze
     // same `state_dir`. Restore directory permissions so slot 2 can retry persistence later.
     b1.emit_failed("slot 1 failed before disk write succeeded");
     tokio::time::timeout(Duration::from_secs(2), async {
-        while engine.shared.mesh.error().is_none() {
+        while engine.env.mesh.error().is_none() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
@@ -3961,7 +3961,7 @@ async fn slot_rebuild_with_pending_suffix_write_keeps_profile_upstream_dns_at_ze
     });
     tokio::time::timeout(
         Duration::from_secs(2),
-        engine.shared.mesh.wait_for_settled_waiters(1),
+        engine.env.mesh.wait_for_settled_waiters(1),
     )
     .await
     .expect("real resolver lookup did not enter mesh.settled() wait");
@@ -4143,7 +4143,7 @@ async fn same_dir_identity_change_waits_for_old_node_stop_and_keeps_profile_upst
     let (wait_tx, wait_rx) = std::sync::mpsc::channel();
     let wait_tx = StdMutex::new(wait_tx);
     engine
-        .shared
+        .env
         .mesh
         .set_on_wait_draining_hook(Some(Arc::new(move |_| {
             let _ = lock(&wait_tx).send(());
@@ -4177,7 +4177,7 @@ async fn same_dir_identity_change_waits_for_old_node_stop_and_keeps_profile_upst
     });
     tokio::time::timeout(
         Duration::from_secs(2),
-        engine.shared.mesh.wait_for_settled_waiters(1),
+        engine.env.mesh.wait_for_settled_waiters(1),
     )
     .await
     .expect("real resolver lookup did not park in mesh.settled() before B's first digest");
@@ -4189,7 +4189,7 @@ async fn same_dir_identity_change_waits_for_old_node_stop_and_keeps_profile_upst
     );
 
     let _ = drop1_release_tx.send(());
-    engine.shared.mesh.set_on_wait_draining_hook(None);
+    engine.env.mesh.set_on_wait_draining_hook(None);
     tokio::time::timeout(Duration::from_secs(2), async {
         while lock(&bridge2_slot).is_none() {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -4314,7 +4314,7 @@ async fn reader_between_mesh_reconcile_and_install_and_frozen_subnet_routing_v5_
     engine.setup(setup_request()).await.unwrap();
     engine.start_listeners().await;
     tokio::time::timeout(Duration::from_secs(2), async {
-        while engine.shared.mesh.snapshot().digest.state != "Running" {
+        while engine.env.mesh.snapshot().digest.state != "Running" {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
@@ -4337,7 +4337,7 @@ async fn reader_between_mesh_reconcile_and_install_and_frozen_subnet_routing_v5_
         async move { engine.setup(setup_request()).await }
     });
     super::commit_tests::until("setup(B) did not reconcile the mesh", || {
-        engine.shared.mesh.snapshot().digest.state != "Running"
+        engine.env.mesh.snapshot().digest.state != "Running"
     })
     .await;
 
@@ -4388,7 +4388,7 @@ async fn reader_between_mesh_reconcile_and_install_and_frozen_subnet_routing_v5_
     let b_bridge = lock(&bridge_b_slot).as_ref().unwrap().clone();
     b_bridge.emit_failed("b startup failed");
     tokio::time::timeout(Duration::from_secs(2), async {
-        while engine.shared.mesh.error().is_none() {
+        while engine.env.mesh.error().is_none() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
@@ -4436,7 +4436,7 @@ async fn reader_between_mesh_reconcile_and_install_and_frozen_subnet_routing_v5_
     std::fs::write(dir.path().join("config.yaml"), cfg_for("node-c", "ts-c")).unwrap();
     engine.setup(setup_request()).await.unwrap();
     tokio::time::timeout(Duration::from_secs(2), async {
-        while engine.shared.mesh.snapshot().digest.state != "Running" {
+        while engine.env.mesh.snapshot().digest.state != "Running" {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
@@ -4577,7 +4577,7 @@ async fn same_dir_timeout_handover_seals_and_blocks_start_current_until_reapply_
     engine.setup(setup_request()).await.unwrap();
     engine.start_listeners().await;
     tokio::time::timeout(Duration::from_secs(2), async {
-        while engine.shared.mesh.snapshot().digest.state != "Running" {
+        while engine.env.mesh.snapshot().digest.state != "Running" {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
@@ -4597,13 +4597,13 @@ async fn same_dir_timeout_handover_seals_and_blocks_start_current_until_reapply_
 
     // (a) Wait for B's admission to pass STOP_TIMEOUT (10 s) and publish Sealed{StopTimedOut}.
     tokio::time::timeout(Duration::from_secs(13), async {
-        while engine.shared.mesh.error().is_none() {
+        while engine.env.mesh.error().is_none() {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
     .await
     .expect("B did not publish StopTimedOut after STOP_TIMEOUT");
-    let err_msg = engine.shared.mesh.error().unwrap();
+    let err_msg = engine.env.mesh.error().unwrap();
     assert!(
         err_msg.contains("timed out"),
         "expected StopTimedOut reason, got: {err_msg}"
@@ -4647,11 +4647,11 @@ async fn same_dir_timeout_handover_seals_and_blocks_start_current_until_reapply_
     // (d) `start_listeners` (`StartCurrent`) MUST NOT start Sealed B; A's claims stay refused.
     engine.start_listeners().await;
     assert!(
-        engine.shared.mesh.active_starting_receipt().is_none(),
+        engine.env.mesh.active_starting_receipt().is_none(),
         "Sealed slot must not spawn a Starting attempt on StartCurrent"
     );
-    assert!(!engine.shared.mesh.running());
-    engine.shared.mesh.drained().await;
+    assert!(!engine.env.mesh.running());
+    engine.env.mesh.drained().await;
     assert_eq!(
         starts.load(Ordering::SeqCst),
         1,
@@ -4702,14 +4702,14 @@ async fn same_dir_timeout_handover_seals_and_blocks_start_current_until_reapply_
     //     B, and confirms cleanly.
     engine.setup(setup_request()).await.unwrap();
     tokio::time::timeout(Duration::from_secs(2), async {
-        while engine.shared.mesh.snapshot().digest.state != "Running" {
+        while engine.env.mesh.snapshot().digest.state != "Running" {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
     .expect("re-applying same config B did not start and confirm");
     assert_eq!(starts.load(Ordering::SeqCst), 2);
-    assert!(engine.shared.mesh.error().is_none());
+    assert!(engine.env.mesh.error().is_none());
 
     // (f) Applying config D on a different state-dir succeeds cleanly.
     std::fs::write(
@@ -4797,7 +4797,7 @@ async fn waited_handover_name_withdrawn_on_confirm_fails_without_profile_dns_or_
         r#"{"state":"Running","self":{"id":"a","addrs":["100.64.0.1"]},"dns":{"extra":[{"name":"solo.a.test","type":"A","value":"100.64.0.9"}]}}"#,
     );
     tokio::time::timeout(Duration::from_secs(2), async {
-        while engine.shared.mesh.snapshot().digest.state != "Running" {
+        while engine.env.mesh.snapshot().digest.state != "Running" {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
@@ -4855,7 +4855,7 @@ async fn waited_handover_name_withdrawn_on_confirm_fails_without_profile_dns_or_
     });
     tokio::time::timeout(
         Duration::from_secs(2),
-        engine.shared.mesh.wait_for_settled_waiters(3),
+        engine.env.mesh.wait_for_settled_waiters(3),
     )
     .await
     .expect("all 3 callers (lookup, handle_query, RESPECT_RULES) must park in settled()");
@@ -4953,7 +4953,7 @@ async fn a_stale_mesh_candidate_is_refused_before_the_commit_has_any_effect() {
         .unwrap();
     engine.setup(setup_request()).await.unwrap();
     let runtime = engine.runtime().unwrap();
-    let seq = *engine.intent.lock().await;
+    let seq = engine.config.changes.lock().await.last();
     let index_bytes = std::fs::read(&index).unwrap();
     let watchdog_config = engine.watchdog_config();
     std::fs::write(
@@ -4965,7 +4965,7 @@ async fn a_stale_mesh_candidate_is_refused_before_the_commit_has_any_effect() {
     let (resume, setup) = pause_setup_after_stage(&engine).await;
     assert_eq!(
         engine
-            .shared
+            .env
             .mesh
             .reconcile(concord_mesh::ReconcileGoal::Clear)
             .await,
@@ -4980,7 +4980,11 @@ async fn a_stale_mesh_candidate_is_refused_before_the_commit_has_any_effect() {
         .unwrap()
         .expect_err("a stale mesh candidate refuses the whole commit");
     assert!(err.to_string().contains("stale"), "unexpected error: {err}");
-    assert_eq!(*engine.intent.lock().await, seq, "nothing was published");
+    assert_eq!(
+        engine.config.changes.lock().await.last(),
+        seq,
+        "nothing was published"
+    );
     assert!(
         Arc::ptr_eq(&engine.runtime().unwrap(), &runtime),
         "the runtime in force is untouched"
@@ -5023,13 +5027,13 @@ async fn the_faults_name_a_mesh_node_that_failed_until_a_config_without_it() {
             .find(|fault| fault.service == crate::faults::Service::Mesh)
     };
     let fault = tokio::time::timeout(Duration::from_secs(10), async {
-        let mut changes = engine.shared.mesh.watch();
+        let mut changes = engine.env.mesh.watch();
         loop {
             if let Some(fault) = mesh(&engine) {
                 break fault;
             }
             if changes.changed().await.is_err() {
-                changes = engine.shared.mesh.watch();
+                changes = engine.env.mesh.watch();
             }
         }
     })
@@ -5354,7 +5358,7 @@ impl ClaimRig {
             hold: false,
             http: None,
         };
-        let dialer = self.engine.shared.tunnel.upstream_dialer();
+        let dialer = self.engine.env.tunnel.upstream_dialer();
         let route = dialer.route(&request).await.unwrap();
         assert_eq!(&route.chain[..], [Arc::from(leaf)]);
         (route, request)

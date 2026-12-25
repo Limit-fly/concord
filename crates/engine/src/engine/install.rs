@@ -81,13 +81,12 @@ impl Prepared {
             .plan_mesh_for_setup(applied)
             .await
             .map_err(|concord_mesh::Stale| Failure::core("mesh candidate is stale"))?;
-        let next_watchdog = engine
-            .is_running()
-            .then(|| engine.watchdog_config_for_options(&self.options, applied));
-        let watchdog = engine.watchdog.prepare(next_watchdog);
+        let memory = &engine.memory;
+        let watchdog =
+            memory.prepare(memory.wanted(engine.is_running(), &self.options, &applied.general));
         let accepted = match self.held.take() {
             Some(held) => held,
-            None => engine.accepted.clone().lock_owned().await,
+            None => engine.config.target.clone().lock_owned().await,
         };
         let save = std::mem::replace(&mut self.save, Save::Nothing);
         let durable = write_save(&self.home, save).await?;
@@ -105,24 +104,25 @@ impl Saved {
         let Saved { setup, mut steps } = self;
         let (mut state, built) = (setup.state, setup.built);
         let selected = if built.restore_selections {
-            engine.selected_file.open(&setup.home).await
+            engine.config.selected_file.open(&setup.home).await
         } else {
             None
         };
-        let mut seq = engine.intent.lock().await;
+        let mut changes = engine.config.changes.lock().await;
         Engine::apply_mesh(steps.mesh);
         // Goes first, so it neither samples nor sheds a runtime it was not configured for.
-        engine.watchdog.retire(&steps.watchdog);
+        engine.memory.retire(&steps.watchdog);
         let trusted_ca = setup.options.mitm_trusted_ca.clone();
         let mitm = engine.mitm.commit_apply_locked(setup.mitm, trusted_ca);
         engine.install_merged_options(setup.options);
         let retiring = state.applied.as_ref().map(|old| old.stop.clone());
-        built.globals.put_in_force(&engine.shared);
+        built.globals.put_in_force(&engine.env, &engine.resources);
         if let Some(old) = &state.applied {
             old.carried.retire_untaken(&built.applied.carried);
         }
-        engine.warnings.store(Arc::new(built.warnings));
-        engine.selected_file.install(selected, &built.outbounds);
+        engine
+            .config
+            .put_in_force(built.warnings, selected, &built.outbounds);
         let refuses_all = built.applied.fell_back;
         engine.install_runtime(&built.runtime);
         engine.set_applied(&mut state.applied, Some(built.applied));
@@ -130,14 +130,17 @@ impl Saved {
             engine.close_all_connections();
         }
         *steps.accepted = setup.target;
-        engine.watchdog.start(steps.watchdog);
+        engine.memory.start(steps.watchdog);
+        let Exclusive {
+            applied, listeners, ..
+        } = &mut *state;
         if let Some(line) = &setup.host_credential {
-            state.host.credential = concord_inbound::parse_credential(line);
+            listeners.set_credential(line);
         }
-        let applied = state.applied.as_ref().expect("applied installed in commit");
+        let applied = applied.as_ref().expect("applied installed in commit");
         // Before the announcement, after which a credential or port it drops admits no one.
-        engine.shared.tunnel.set_status(TunnelStatus::Running);
-        engine.hand_over_listeners(applied, &state.host).await;
+        engine.env.tunnel.set_status(TunnelStatus::Running);
+        engine.hand_over_listeners(listeners, applied).await;
         if let Some(on_committed) = setup.on_committed {
             on_committed(Outcome::Installed {
                 general: &applied.general,
@@ -145,8 +148,8 @@ impl Saved {
             });
             engine.publish_standing();
         }
-        engine.publish_change(&mut seq, setup.origin, Change::Applied);
-        drop(seq);
+        changes.publish(setup.origin, Change::Applied);
+        drop(changes);
         drop(steps.accepted);
         Live {
             state,
@@ -171,27 +174,25 @@ impl Live {
         }
         let state = &mut *self.state;
         let applied = state.applied.as_ref().expect("applied installed in commit");
-        let shared = &engine.shared;
+        let env = &engine.env;
         // Before the TUN is reconciled: its route address sets are resolved against these.
-        shared
-            .rule_providers
-            .store(Some(Arc::clone(&self.rule_providers)));
+        let in_force = Arc::clone(&self.rule_providers);
+        engine.resources.take_rule_providers(in_force);
         // Before the old saver is told to stop: a query the old resolver took after the last
         // snapshot would hand out an address no file holds.
-        engine
-            .sync_dns_server(&mut state.dns_server, applied, &self.runtime)
-            .await;
-        if engine.is_running() && shared.host.tun == crate::TunOwner::Core {
+        let (address, mark) = (&applied.dns_listen, applied.dns_listen_mark);
+        state.dns.sync(address, mark, &self.runtime).await;
+        if engine.is_running() && env.host.tun == crate::TunOwner::Core {
             engine.reconcile_tun(&mut state.tun, applied).await;
         }
         engine.mitm.finish_post_commit(self.mitm).await;
         if let Some(old) = self.retiring {
             old.cancel();
         }
-        shared.fake_ip_store.retire().await;
+        env.fake_ip_store.retire().await;
         if applied.store_fake_ip {
             crate::fake_ip_store::start(
-                shared.fake_ip_store.clone(),
+                env.fake_ip_store.clone(),
                 &engine.own,
                 self.home,
                 self.runtime.dns.clone(),
@@ -199,7 +200,7 @@ impl Live {
             );
         }
         engine.start_ntp(applied, &self.outbounds);
-        let answered = lock(&engine.answered).clone();
+        let answered = engine.resources.answered();
         self.outbounds
             .start_background(applied.stop.clone(), answered.clone());
         engine
@@ -207,26 +208,20 @@ impl Live {
             .spawn_to_end(super::proxies::report_selection_changes(
                 self.selections,
                 self.outbounds,
-                shared.tunnel.clone(),
-                engine.intent.clone(),
-                engine.ordered_events.clone(),
+                env.tunnel.clone(),
+                engine.config.changes.clone(),
                 applied.stop.clone(),
             ));
-        shared.geo.fetch_deferred(
+        engine.resources.start_first_loads(
+            &self.rule_providers,
             &self.deferred_geo,
-            shared.fetcher.clone(),
             &applied.stop,
-            &answered,
+            answered,
+            &engine.tasks,
         );
-        self.rule_providers
-            .start(applied.stop.clone(), answered, &engine.tasks);
         engine.route.rule_sets_changed();
         engine.route.reset();
-        shared.geo.sync_auto(
-            applied.general.geo_auto_update,
-            applied.general.geo_update_interval,
-            shared.fetcher.clone(),
-        );
+        engine.resources.sync_auto(&applied.general);
     }
 }
 
@@ -280,6 +275,6 @@ impl Engine {
             runtime.dns.set_system_servers(servers);
         }
         runtime.program.set_stats_enabled(settings.rule_stats);
-        self.shared.tunnel.install(runtime.clone());
+        self.env.tunnel.install(runtime.clone());
     }
 }

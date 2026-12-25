@@ -1,6 +1,5 @@
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
 use concord_common::{Change, CoreOptions, Origin};
 use concord_config::general::General;
@@ -144,9 +143,7 @@ pub(crate) fn merge_onto(mut current: CoreOptions, options: &CoreOptions) -> Cor
 
 impl Engine {
     fn commit_init_home(&self, home: Arc<concord_platform::HomeDir>, sdk: i32) {
-        self.shared.geo.set_home(home.clone());
-        self.shared.geo.reopen();
-        self.shared.geo.store.set_dir(home.root());
+        self.resources.open(&home);
         home.reclaim();
         self.life.initialized(sdk);
     }
@@ -168,15 +165,15 @@ impl Engine {
         self.mitm
             .start(
                 &home,
-                &self.shared.tunnel,
-                self.shared.proxy_tasks.tasks(),
-                &self.pressure,
-                &self.shared.host.resources,
+                &self.env.tunnel,
+                self.env.proxy_tasks.tasks(),
+                self.memory.pressure(),
+                &self.env.host.resources,
                 self.is_running(),
             )
             .await?;
         if let Some(hooks) = self.mitm.script_hooks() {
-            self.shared.scripts.set(hooks);
+            self.env.scripts.set(hooks);
         }
         Ok(home)
     }
@@ -191,7 +188,7 @@ impl Engine {
         let previous = self.home();
         let home = self.start_mitm(Arc::new(home)).await?;
         if previous.is_none_or(|previous| !Arc::ptr_eq(&previous, &home)) {
-            self.selected_file.close().await;
+            self.config.selected_file.close().await;
         }
         // Before the first init this engine has no TUN, and later ones remove their own rules.
         if !self.is_initialized() {
@@ -202,62 +199,40 @@ impl Engine {
     }
 
     pub fn set_cli_watchdog_options(&self, options: &concord_common::CoreOptions) {
-        self.cli_watchdog
-            .store(Arc::new(concord_common::CoreOptions {
-                memory_watchdog: options.memory_watchdog,
-                memory_limit: options.memory_limit,
-                memory_safety_margin: options.memory_safety_margin,
-                memory_report_only: options.memory_report_only,
-                ..Default::default()
-            }));
+        self.memory.set_startup(options);
     }
 
     pub(super) fn merge_options(
         &self,
         options: &concord_common::CoreOptions,
     ) -> concord_common::CoreOptions {
-        merge_onto((**self.shared.options.current.load()).clone(), options)
+        merge_onto((**self.env.options.current.load()).clone(), options)
     }
 
     /// Installs what an apply does not publish with its MITM section.
     pub(super) fn install_merged_options(&self, merged: concord_common::CoreOptions) {
         self.mitm.set_capture(merged.mitm_capture);
-        self.shared.options.current.store(Arc::new(merged));
+        self.env.options.current.store(Arc::new(merged));
     }
 
     /// Hands the watchdog over around the install, as a reload does: the one in force never
     /// samples once options it was not started from are in.
     fn patch_options(&self, options: &concord_common::CoreOptions, applied: &Applied) {
         let merged = self.merge_options(options);
-        let config = self
-            .is_running()
-            .then(|| self.watchdog_config_for_options(&merged, applied));
-        let watchdog = self.watchdog.prepare(config);
-        self.watchdog.retire(&watchdog);
+        let running = self.is_running();
+        let config = self.memory.wanted(running, &merged, &applied.general);
+        let watchdog = self.memory.prepare(config);
+        self.memory.retire(&watchdog);
         self.mitm.set_trusted_ca(merged.mitm_trusted_ca.clone());
         self.install_merged_options(merged);
-        self.watchdog.start(watchdog);
-    }
-
-    pub(super) fn watchdog_config_for_options(
-        &self,
-        options: &concord_common::CoreOptions,
-        applied: &Applied,
-    ) -> crate::oom::WatchdogConfig {
-        crate::oom::WatchdogConfig::from_sources(
-            options,
-            &self.cli_watchdog.load(),
-            &applied.general,
-        )
-    }
-
-    pub(super) fn watchdog_config_for(&self, applied: &Applied) -> crate::oom::WatchdogConfig {
-        self.watchdog_config_for_options(&self.shared.options.current.load(), applied)
+        self.memory.start(watchdog);
     }
 
     pub(super) fn sync_watchdog(&self, applied: &Applied) {
-        let config = self.is_running().then(|| self.watchdog_config_for(applied));
-        self.watchdog.apply(config);
+        let options = self.env.options.current.load();
+        let running = self.is_running();
+        let config = self.memory.wanted(running, &options, &applied.general);
+        self.memory.apply(config);
     }
 
     pub async fn update(self: &Arc<Self>, request: UpdateRequest) -> Result<(), Failure> {
@@ -311,7 +286,7 @@ impl Engine {
         if withheld && next.patch.tun_on() {
             return Err(Failure::HostEffectsOff);
         }
-        let mut accepted = self.accepted.lock().await;
+        let mut accepted = self.config.target.lock().await;
         let saved = accepted.as_ref().map(|target| {
             let mut header = target.header.clone();
             let settings = &mut header.settings;
@@ -383,19 +358,16 @@ impl Engine {
         let before = self.settings(old);
         let (mode, ipv6) = (old.general.mode, old.general.ipv6);
         let general = &next.general;
-        let mut live = self.shared.tunnel.live();
+        let mut live = self.env.tunnel.live();
         if request.general.find_process_mode.is_some() {
             live.find_process_mode = general.find_process_mode;
         }
         if request.general.mode.is_some() {
             live.mode = general.mode;
         }
-        self.shared.tunnel.set_live(live);
+        self.env.tunnel.set_live(live);
         if request.general.unified_delay.is_some() {
-            self.shared
-                .options
-                .unified_delay
-                .store(general.unified_delay, Ordering::Relaxed);
+            self.env.options.set_unified_delay(general.unified_delay);
         }
         if let Some(runtime) = self.runtime() {
             runtime.dns.set_ipv6(general.ipv6);
@@ -403,14 +375,14 @@ impl Engine {
                 .outbounds
                 .set_dial_flags(general.tcp_concurrent, general.ipv6);
         }
-        if let Some(line) = request.host_credential {
-            state.host.credential = concord_inbound::parse_credential(&line);
+        if let Some(line) = &request.host_credential {
+            state.listeners.set_credential(line);
         }
         match &request.options {
             Some(options) => self.patch_options(options, &next),
             None => self.sync_watchdog(&next),
         }
-        self.reconcile_listeners(&mut state.tun, &next, &state.host)
+        self.reconcile_listeners(&mut state.listeners, &mut state.tun, &next)
             .await;
         // The fault is the service's to report; what was asked for stays saved.
         let tun_on = request.general.tun.as_ref().is_some_and(|tun| tun.enable);
@@ -418,14 +390,7 @@ impl Engine {
             next.tun.enable = false;
         }
         let general = &next.general;
-        let urls = (**self.shared.geo.urls.load()).clone();
-        let urls = urls.with(&request.general.geox_url);
-        self.shared.geo.urls.store(Arc::new(urls));
-        self.shared.geo.sync_auto(
-            general.geo_auto_update,
-            general.geo_update_interval,
-            self.shared.fetcher.clone(),
-        );
+        self.resources.patch(general, &request.general.geox_url);
         if general.ipv6 != ipv6 {
             self.route.reset();
         } else if general.mode != mode {
@@ -439,14 +404,13 @@ impl Engine {
             });
         }
         let changed = before != self.settings(&next);
-        let mut seq = self.intent.lock().await;
+        let mut changes = self.config.changes.lock().await;
         let applied = state.applied.insert(next);
         if changed {
-            // `publish_change` gives the change the next `seq`.
-            let general = Box::new(self.general_view(applied, *seq + 1));
-            self.publish_change(&mut seq, origin, Change::General(general));
+            let general = Box::new(self.general_view(applied, changes.last() + 1));
+            changes.publish(origin, Change::General(general));
         }
-        *seq
+        changes.last()
     }
 }
 

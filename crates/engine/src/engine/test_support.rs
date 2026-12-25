@@ -19,7 +19,7 @@ impl Engine {
     }
 
     pub async fn peer_ports_in_force(&self) -> Option<concord_common::mesh::InboundPorts> {
-        let state = self.state.lock().await;
+        let state = self.config.turn.lock().await;
         state
             .applied
             .as_ref()
@@ -36,11 +36,11 @@ impl Engine {
     }
 
     pub fn clock_offset_nanos(&self) -> i64 {
-        self.shared.clock.nanos()
+        self.env.clock.nanos()
     }
 
     pub fn watchdog_config(&self) -> Option<crate::oom::WatchdogConfig> {
-        self.watchdog.active_config()
+        self.memory.active_config()
     }
 
     /// Refused, with a warning, when the engine is not in a lifetime that admits it.

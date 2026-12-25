@@ -56,9 +56,9 @@ Concord already takes these from the references; keep them unless the reference 
   (`updateDNS`, `dns.ReCreateServer` at `hub/executor/executor.go:304`) at `:105`, before `loadProvider` at `:115`
   starts the providers and their health checks, so a node named through `proxy-server-nameserver: [udp://<dns.listen>]`
   resolves on the first round. Concord's `config.apply` opens it the same way, ahead of `start_background`
-  (`crates/engine/src/engine/update.rs`, `start_applied_services`), whether or not the core runs; a changed address
+  (`crates/engine/src/engine/install.rs`, `Live::settle`), whether or not the core runs; a changed address
   closes the old listener and opens the new one, and `shutdown` closes it. `engine.start` and `engine.stop` do not touch
-  it (`crates/engine/src/engine/reconcile.rs`, `sync_dns_server`), while the inbound listeners stay the run's: mihomo's
+  it (`crates/engine/src/engine/listeners.rs`, `DnsListen`), while the inbound listeners stay the run's: mihomo's
   `updateListeners` (`:107`) shares the apply pass, but the host here opens them only on `engine.start`. A bind that
   fails is a warning and a fault, never a rejected config. `engine::lifecycle_tests` holds it, including that the first
   health check reaches a node resolved through the core's own `dns.listen`.

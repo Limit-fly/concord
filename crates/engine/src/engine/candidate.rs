@@ -64,7 +64,7 @@ impl Engine {
                 return self.fallback(home, base, reason, None).await;
             }
         };
-        let loaded = match apply::read_profile(&self.shared, home, source, !standalone).await? {
+        let loaded = match apply::read_profile(&self.env, home, source, !standalone).await? {
             Ok(apply::Read {
                 mut profile,
                 limits,
@@ -127,7 +127,8 @@ impl Engine {
     ) -> Result<apply::Built, apply::ApplyError> {
         let (previous, selections) = (base.previous, base.selections);
         apply::build(
-            &self.shared,
+            &self.env,
+            &self.resources,
             previous,
             home,
             profile,

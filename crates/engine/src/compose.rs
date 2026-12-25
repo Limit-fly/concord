@@ -184,7 +184,7 @@ impl crate::Engine {
             .home()
             .ok_or_else(|| Failure::core("the engine is not initialized"))?;
         let recipe = recipe.relative_to(home.root());
-        let host = self.shared.host.clone();
+        let host = self.env.host.clone();
         on_parse_stack(move || {
             let made = in_home(&home, &host, |reads| compose(reads, &recipe, None))
                 .map_err(Failure::Compose)?;
@@ -208,7 +208,7 @@ impl crate::Engine {
     }
 
     pub fn set_started_from(&self, from: crate::StartedFrom) {
-        *concord_common::sync::lock(&self.started_from) = from;
+        *concord_common::sync::lock(&self.config.started_from) = from;
     }
 }
 

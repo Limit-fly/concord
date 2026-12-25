@@ -249,43 +249,10 @@ dto! {
         pub format: String,
     }
 
-    pub struct ResourceDownloadParams {
-        pub url: String,
-        pub file: String,
-        pub route: DownloadRoute,
-        pub check_certificate: bool,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub user_agent: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub max_bytes: Option<u64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub timeout_ms: Option<u32>,
-    }
-
-    pub struct ResourceDownloadResult {
-        pub status: u16,
-        pub headers: Vec<ResponseHeader>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub size: Option<u64>,
-    }
-
-    pub struct ResponseHeader {
-        pub name: String,
-        /// A character for each byte sent, since a header need not be UTF-8.
-        pub value: String,
-    }
-
     pub struct GeoUpdateParams {
         #[serde(rename = "type")]
         pub kind: String,
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum DownloadRoute {
-    Rules,
-    Direct,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

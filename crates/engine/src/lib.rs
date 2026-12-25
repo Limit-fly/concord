@@ -42,13 +42,13 @@ pub use concord_group::{
 };
 pub use concord_platform::file_server::ServedDir;
 pub use concord_platform::{CallerScope, HomeDir};
+pub use engine::ListedProxyProvider;
 pub use engine::is_geox_key;
 pub use engine::{
     ControllerPatch, Engine, EngineConfig, GeneralPatch, Installed, Legacy, LifeTicket,
     MitmService, OnCommitted, Outcome, PeerAdmission, ProfileFile, ProfileSource, Providers,
     SavedController, SelectFailure, SetupRequest, Standing, StartedFrom, TunPatch, UpdateRequest,
 };
-pub use engine::{DownloadRequest, Downloaded, ListedProxyProvider};
 pub use error::{Failure, Rejection};
 pub use faults::{Service, ServiceFault};
 pub use host::{
