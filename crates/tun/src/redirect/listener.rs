@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use concord_common::addr::unmap;
 use concord_common::{FlowKey, Network, Tasks};
-use socket2::{Domain, Protocol, Socket, Type};
+use socket2::{Domain, Protocol, Socket, TcpKeepalive, Type};
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::dns;
@@ -14,6 +14,9 @@ use crate::stack::{DnsConfig, FlowSink};
 const BACKLOG: i32 = i32::MAX;
 const FIRST_ACCEPT_BACKOFF: Duration = Duration::from_millis(5);
 const MAX_ACCEPT_BACKOFF: Duration = Duration::from_secs(1);
+const KEEP_ALIVE_IDLE: Duration = Duration::from_secs(10 * 60);
+const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(15);
+const KEEP_ALIVE_PROBES: u32 = 9;
 
 /// Both families on one port: the redirect rule of an `inet` table carries a single port.
 pub(crate) fn bind() -> io::Result<TcpListener> {
@@ -30,6 +33,12 @@ pub(crate) fn bind() -> io::Result<TcpListener> {
         }
         Err(err) => return Err(err),
     };
+    // Linux hands a listener's keep-alive on to every connection it accepts.
+    let keepalive = TcpKeepalive::new()
+        .with_time(KEEP_ALIVE_IDLE)
+        .with_interval(KEEP_ALIVE_INTERVAL)
+        .with_retries(KEEP_ALIVE_PROBES);
+    socket.set_tcp_keepalive(&keepalive)?;
     socket.listen(BACKLOG)?;
     socket.set_nonblocking(true)?;
     TcpListener::from_std(socket.into())
@@ -89,5 +98,36 @@ pub(crate) async fn serve(listener: &TcpListener, handoff: &Handoff) {
                 backoff = (backoff * 2).min(MAX_ACCEPT_BACKOFF);
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::disallowed_methods,
+    reason = "test setup and assertions, and a loopback client"
+)]
+mod tests {
+    use socket2::SockRef;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_connection_whose_client_vanished_is_probed_after_ten_minutes() {
+        let listener = bind().unwrap();
+        let address = (Ipv4Addr::LOCALHOST, listener.local_addr().unwrap().port());
+        let (client, accepted) = tokio::join!(TcpStream::connect(address), listener.accept());
+        let _client = client.unwrap();
+        let (accepted, _) = accepted.unwrap();
+        let socket = SockRef::from(&accepted);
+        assert!(socket.keepalive().unwrap());
+        assert_eq!(
+            (
+                socket.tcp_keepalive_time().unwrap(),
+                socket.tcp_keepalive_interval().unwrap(),
+                socket.tcp_keepalive_retries().unwrap(),
+            ),
+            (Duration::from_secs(600), Duration::from_secs(15), 9)
+        );
     }
 }
