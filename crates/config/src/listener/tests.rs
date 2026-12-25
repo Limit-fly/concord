@@ -5,6 +5,7 @@ use crate::Map;
 use crate::report::LoadReport;
 
 mod jls;
+mod naive;
 mod reality;
 mod shadowquic;
 

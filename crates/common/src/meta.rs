@@ -25,12 +25,13 @@ pub enum InboundKind {
     AnyTls,
     Mieru,
     ShadowQuic,
+    Naive,
     Tunnel,
     Tailscale,
 }
 
 impl InboundKind {
-    pub const ALL: [InboundKind; 21] = [
+    pub const ALL: [InboundKind; 22] = [
         InboundKind::Http,
         InboundKind::Https,
         InboundKind::Socks4,
@@ -50,6 +51,7 @@ impl InboundKind {
         InboundKind::AnyTls,
         InboundKind::Mieru,
         InboundKind::ShadowQuic,
+        InboundKind::Naive,
         InboundKind::Tunnel,
         InboundKind::Tailscale,
     ];
@@ -76,6 +78,7 @@ impl InboundKind {
             InboundKind::AnyTls => "AnyTLS",
             InboundKind::Mieru => "Mieru",
             InboundKind::ShadowQuic => "ShadowQuic",
+            InboundKind::Naive => "Naive",
             InboundKind::Tunnel => "Tunnel",
             InboundKind::Tailscale => "Tailscale",
         }
@@ -103,6 +106,7 @@ impl InboundKind {
             InboundKind::AnyTls => "ANYTLS",
             InboundKind::Mieru => "MIERU",
             InboundKind::ShadowQuic => "SHADOWQUIC",
+            InboundKind::Naive => "NAIVE",
             InboundKind::Tunnel => "TUNNEL",
             InboundKind::Tailscale => "TAILSCALE",
         }
@@ -218,6 +222,7 @@ impl FlowMeta {
             | InboundKind::AnyTls
             | InboundKind::Mieru
             | InboundKind::ShadowQuic
+            | InboundKind::Naive
             | InboundKind::Tunnel => self.inbound.addr,
             InboundKind::Tun | InboundKind::Redir | InboundKind::TProxy => match &self.dst {
                 Address::Socket(addr) => Some(*addr),

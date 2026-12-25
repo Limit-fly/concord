@@ -1,4 +1,5 @@
 use std::io;
+use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use base64::Engine;
@@ -23,24 +24,29 @@ const OFFERED: &str = "1, 0";
 pub(super) const NON_INDEX: &[u8; 17] = b"!\"#$&'()*+,;<>?@X";
 const PADDING_MIN: usize = 16;
 const PADDING_MAX: usize = 32;
+const SERVER_NON_INDEX: &[u8; 17] = b"!#$()+<>?@[]^`{}~";
+const SERVER_PADDING: RangeInclusive<usize> = 30..=61;
 const PADDING_UNIQUE: usize = 16;
 
 /// naiveproxy's `padding` request value: up to 16 characters picked by 4 random bits each,
 /// the rest the 17th character.
 pub(super) fn padding_value() -> String {
+    padding_of(NON_INDEX, PADDING_MIN..=PADDING_MAX)
+}
+
+fn padding_of(characters: &[u8; 17], lengths: RangeInclusive<usize>) -> String {
+    let [unique @ .., fill] = characters;
     let mut rng = rand::rng();
-    let len = rng.random_range(PADDING_MIN..=PADDING_MAX);
+    let len = rng.random_range(lengths);
     let mut bits: u64 = rng.random();
     (0..len)
         .map(|i| {
-            let index = if i < PADDING_UNIQUE {
-                let index = (bits & 0b1111) as usize;
-                bits >>= 4;
-                index
-            } else {
-                NON_INDEX.len() - 1
-            };
-            char::from(NON_INDEX.get(index).copied().unwrap_or(b'X'))
+            if i >= PADDING_UNIQUE {
+                return char::from(*fill);
+            }
+            let index = (bits & 0b1111) as usize;
+            bits >>= 4;
+            char::from(unique.get(index).copied().unwrap_or(*fill))
         })
         .collect()
 }
@@ -140,6 +146,46 @@ pub(super) fn reply(status: StatusCode, headers: &HeaderMap) -> io::Result<Paddi
                     format!("naive server replied an unknown padding type {value:?}"),
                 )
             }),
+    }
+}
+
+pub(crate) struct Agreed {
+    pub(crate) padding: PaddingType,
+    /// Whether the client named the types it takes and so waits for the one chosen.
+    replies: bool,
+}
+
+/// Only the first type named counts: this server takes every type naiveproxy knows.
+pub(crate) fn negotiate(headers: &HeaderMap) -> Option<Agreed> {
+    let Some(offered) = headers.get(PADDING_TYPE_REQUEST) else {
+        let padding = if headers.contains_key(PADDING) {
+            PaddingType::Variant1
+        } else {
+            PaddingType::None
+        };
+        return Some(Agreed {
+            padding,
+            replies: false,
+        });
+    };
+    let first = offered.to_str().ok()?.split(',').next()?;
+    Some(Agreed {
+        padding: PaddingType::parse(first.trim())?,
+        replies: true,
+    })
+}
+
+impl Agreed {
+    pub(crate) fn headers(&self) -> io::Result<HeaderMap> {
+        let mut headers = HeaderMap::new();
+        let padding = padding_of(SERVER_NON_INDEX, SERVER_PADDING);
+        let padding = HeaderValue::try_from(padding).map_err(io::Error::other)?;
+        headers.insert(HeaderName::from_static(PADDING), padding);
+        if self.replies {
+            let chosen = HeaderValue::from_static(self.padding.name());
+            headers.insert(HeaderName::from_static(PADDING_TYPE_REPLY), chosen);
+        }
+        Ok(headers)
     }
 }
 

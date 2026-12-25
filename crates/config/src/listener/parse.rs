@@ -7,6 +7,7 @@ use serde_json::Value;
 mod jls;
 mod masquerade;
 mod mieru;
+mod naive;
 mod quic;
 mod reality;
 mod shadow_tls;
@@ -17,6 +18,7 @@ mod xhttp;
 
 use self::jls::jls;
 use self::mieru::mieru_server;
+use self::naive::naive_server;
 use self::quic::{
     hysteria2_realm_server, hysteria2_server, quic_ech_refusal, quic_tls, tuic_server,
 };
@@ -52,6 +54,7 @@ pub const LISTENER_TYPES: &[&str] = &[
     "hysteria2-realm",
     "tuic",
     "shadowquic",
+    "naive",
     "anytls",
     "mieru",
     "sudoku",
@@ -366,6 +369,7 @@ fn parse_listener(map: &Map, platform: Platform) -> R<(ListenerDef, Vec<Ignored>
         "anytls" => ListenerKind::AnyTls(anytls_server(&mut f)?),
         "mieru" => ListenerKind::Mieru(mieru_server(&mut f, &binds)?),
         "shadowquic" => ListenerKind::ShadowQuic(Box::new(shadowquic_server(&mut f)?)),
+        "naive" => ListenerKind::Naive(naive_server(&mut f)?),
         "tuic" => {
             let tls = quic_tls(&mut f)?;
             let bbr_profile = f.string("bbr-profile")?;

@@ -3,6 +3,8 @@
 
 pub mod addr;
 pub mod backoff;
+#[cfg(feature = "io")]
+pub mod basic;
 pub mod budget;
 pub mod cidr;
 pub mod clock;

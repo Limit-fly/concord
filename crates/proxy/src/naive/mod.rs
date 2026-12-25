@@ -17,6 +17,7 @@ use concord_config::proxy::{NaiveOpts, ProxyDef};
 use self::conn::{Conn, Dialer, Retired, is_unprocessed};
 use self::h2::Windows;
 use self::padding::PaddingType;
+pub(crate) use self::request::{Agreed, negotiate};
 use self::request::{Negotiated, Template, reply};
 use crate::ctx::{BuildCtx, BuildError};
 use crate::link::simple_link;

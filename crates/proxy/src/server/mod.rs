@@ -12,6 +12,7 @@ mod jls;
 mod mieru;
 mod mux;
 mod muxcool;
+mod naive;
 mod packets;
 mod quic;
 #[cfg(test)]
@@ -256,6 +257,7 @@ pub fn build(
             let service = shadowquic::ShadowQuic::new(server, kept.jls.clone())?;
             return Ok(Some(quic_protocol(InboundKind::ShadowQuic, service)));
         }
+        ListenerKind::Naive(server) => return Ok(Some(naive::build(server, env)?)),
         _ => return Ok(None),
     };
     Ok(Some(Protocol {

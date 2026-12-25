@@ -319,6 +319,22 @@ fn protocol_cases(port: u16) -> Vec<(String, String, Option<&'static str>)> {
         format!("{{name: out, type: vless, server: 127.0.0.1, port: {port}, uuid: {UUID}, flow: xtls-rprx-vision, tls: true, skip-cert-verify: true, udp: true}}"),
         Some("erin"),
     ));
+    for (version, network, quic) in [
+        (1, "tcp", false),
+        (2, "tcp", false),
+        (1, "udp", true),
+        (2, "tcp, udp", true),
+    ] {
+        cases.push((
+            format!(
+                "{{name: in, type: naive, listen: 127.0.0.1, port: {port}, network: [{network}], users: [{{username: alice, password: secret}}], certificate: {:?}, private-key: {:?}}}",
+                made.cert.pem(),
+                made.signing_key.serialize_pem()
+            ),
+            format!("{{name: out, type: naive, server: 127.0.0.1, port: {port}, username: alice, password: secret, sni: localhost, skip-cert-verify: true, udp-over-tcp: true, udp-over-tcp-version: {version}, quic: {quic}}}"),
+            Some("alice"),
+        ));
+    }
     for method in ["AEAD_AES_128_GCM", "AES-256-GCM", "CHACHA20"] {
         cases.push((
             format!(

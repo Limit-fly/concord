@@ -80,6 +80,7 @@ pub enum ListenerKind {
     AnyTls(AnyTlsServer),
     Mieru(MieruServer),
     ShadowQuic(Box<ShadowQuicServer>),
+    Naive(NaiveServer),
 }
 
 impl ListenerKind {
@@ -102,6 +103,7 @@ impl ListenerKind {
             ListenerKind::AnyTls(_) => "anytls",
             ListenerKind::Mieru(_) => "mieru",
             ListenerKind::ShadowQuic(_) => "shadowquic",
+            ListenerKind::Naive(_) => "naive",
         }
     }
 }
@@ -365,6 +367,18 @@ pub struct AnyTlsServer {
     /// As written; empty for the default scheme.
     pub padding_scheme: String,
     pub security: TcpSecurity,
+}
+
+/// mihomo's `listener/config/naive.go`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NaiveServer {
+    /// Name and password; no two share a name.
+    pub users: Vec<(String, String)>,
+    pub tls: TcpTls,
+    pub networks: Networks,
+    pub congestion: String,
+    pub cwnd: u32,
+    pub bbr_profile: String,
 }
 
 /// mihomo's `listener/config/tuic.go`. The numbers are as written, 0 where absent: the
