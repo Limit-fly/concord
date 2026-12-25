@@ -11,10 +11,12 @@ use async_trait::async_trait;
 use concord_common::mesh::{MeshClaims, NameClaim, Refused};
 use concord_common::{Address, CoreError};
 use concord_dns::{RESPECT_RULES, UpstreamDialer, UpstreamLookup, UpstreamTunnel};
+use concord_mesh::test_support::Point;
 use concord_test_support::{port_to_bind_later, tcp_echo};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::Semaphore;
+use tokio_util::task::TaskTracker;
 
 use super::tests::{quiet_config, running, running_as, setup_request};
 use super::*;
@@ -2006,8 +2008,7 @@ async fn go_async_failed_between_stage_and_reconcile_keeps_remembered_suffix_wai
     let (hold_reconcile, reload_task) = pause_setup_after_stage(&engine).await;
 
     // Deliver Go async Event::Failed AND a late empty Stopped NETMAP AFTER `stage` and BEFORE
-    // `mesh.reconcile`: `PendingRestart` must discard the late digest and keep remembered suffixes
-    // waiting.
+    // `mesh.reconcile`: the late digest must not end the wait.
     let bridge1 = lock(&bridge1_slot).as_ref().unwrap().clone();
     bridge1.emit_failed("control plane lost mid-reload");
     tokio::time::timeout(Duration::from_secs(2), async {
@@ -2158,7 +2159,7 @@ async fn reconcile_stalled_past_dns_deadline_fails_without_upstream_leak() {
     )
     .await
     .expect("lookup did not terminate after DNS_TIMEOUT")
-    .expect_err("stalled PendingRestart lookup leaked to profile upstream");
+    .expect_err("a lookup waiting for a stalled restart leaked to profile upstream");
     assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
     assert_eq!(up_asked.load(Ordering::SeqCst), 0);
 
@@ -2470,7 +2471,9 @@ async fn starter_sync_error_and_early_go_failed_across_stage_never_leak_and_alwa
             }
         })
         .await
-        .expect("reconcile did not start attempt 2 (PendingRestart orphaned!)");
+        .expect(
+            "reconcile did not start attempt 2 (the failure waiting for its restart was orphaned)",
+        );
         let b2 = lock(&bridge2_slot).as_ref().unwrap().clone();
         b2.emit_addrs(r#"{"ipv4":"100.64.0.1"}"#);
         b2.emit_netmap(
@@ -3120,18 +3123,12 @@ async fn register_launch_rejection_blocks_second_starter_until_old_node_drop_com
     let rt1 = engine.runtime().unwrap();
     let (hold_reconcile, reload) = pause_setup_after_stage(&engine).await;
 
-    // Signal EVERY receipt on which StartTask 2 parks in `DirReceipts::admit`.
-    let (wait_draining_tx, wait_draining_rx) =
-        std::sync::mpsc::channel::<tokio_util::task::TaskTracker>();
-    engine
+    let mut stop_waits = engine
         .env
         .mesh
-        .set_on_wait_draining_hook(Some(Arc::new(move |pending_rx| {
-            let _ = wait_draining_tx.send(pending_rx.clone());
-        })));
+        .stage_probes()
+        .told::<TaskTracker>(Point::StopWaits);
 
-    // Single-commit `SlotEvent::Fail` moves the slot to `Failed(PendingRestart)` and records
-    // attempt 1's single unified receipt (`start1_rx`) in `DirReceipts` before starter 1 returns.
     bridge1.emit_failed("early failure before RegisterLaunch");
     drop_entered_rx
         .recv_timeout(Duration::from_secs(2))
@@ -3154,14 +3151,11 @@ async fn register_launch_rejection_blocks_second_starter_until_old_node_drop_com
     drop(hold_reconcile);
     reload.await.unwrap().unwrap();
 
-    let pending_rx = wait_draining_rx
-        .recv_timeout(Duration::from_secs(2))
-        .expect("second StartTask did not reach Poll::Pending on start1_rx in wait_stopped");
+    let pending_rx = stop_waits.next().await;
     assert!(
-        tokio_util::task::TaskTracker::ptr_eq(&pending_rx, &start1_rx),
+        TaskTracker::ptr_eq(&pending_rx, &start1_rx),
         "second StartTask must wait directly on attempt 1's unified CloseTicket receipt"
     );
-    engine.env.mesh.set_on_wait_draining_hook(None);
     assert!(
         !start1_rx.is_empty(),
         "attempt 1 receipt must stay Pending while BlockingDrop release barrier is unreleased"
@@ -3895,14 +3889,11 @@ async fn slot_rebuild_with_pending_suffix_write_keeps_profile_upstream_dns_at_ze
 
     // Make `state_dir` read-only so real disk persistence of `fresh-priv.example` FAILS and
     // observe the ACTUAL write-failure event (never estimating with a timer).
-    let (write_res_tx, write_res_rx) = std::sync::mpsc::channel::<bool>();
-    let write_res_tx = StdMutex::new(write_res_tx);
-    engine
+    let mut written = engine
         .env
         .mesh
-        .set_on_suffix_write_result_hook(Some(Arc::new(move |ok| {
-            let _ = lock(&write_res_tx).send(ok);
-        })));
+        .stage_probes()
+        .told::<bool>(Point::SuffixWritten);
     std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
     let _restore = RestorePerms(state_dir.clone());
     b1.emit_addrs(r#"{"ipv4":"100.64.0.1"}"#);
@@ -3915,9 +3906,7 @@ async fn slot_rebuild_with_pending_suffix_write_keeps_profile_upstream_dns_at_ze
         .to_string(),
     );
     assert!(
-        !write_res_rx
-            .recv_timeout(Duration::from_secs(2))
-            .expect("real suffix write failure event never fired"),
+        !written.next().await,
         "read-only state_dir must fail suffix persistence"
     );
     assert_eq!(
@@ -3988,9 +3977,7 @@ async fn slot_rebuild_with_pending_suffix_write_keeps_profile_upstream_dns_at_ze
     assert_eq!(up_asked.load(Ordering::SeqCst), 0);
 
     assert!(
-        write_res_rx
-            .recv_timeout(Duration::from_secs(2))
-            .expect("slot 2 retry suffix write event never fired"),
+        written.next().await,
         "slot 2 must succeed persisting fresh-priv.example once dir permissions are restored"
     );
     assert_eq!(
@@ -4133,14 +4120,11 @@ async fn same_dir_identity_change_waits_for_old_node_stop_and_keeps_profile_upst
         "on-disk suffixes must differ from A's live fresh-a.example before B stages"
     );
 
-    let (wait_tx, wait_rx) = std::sync::mpsc::channel();
-    let wait_tx = StdMutex::new(wait_tx);
-    engine
+    let mut stop_waits = engine
         .env
         .mesh
-        .set_on_wait_draining_hook(Some(Arc::new(move |_| {
-            let _ = lock(&wait_tx).send(());
-        })));
+        .stage_probes()
+        .told::<TaskTracker>(Point::StopWaits);
     std::fs::write(dir.path().join("config.yaml"), cfg_for("node-b")).unwrap();
     tokio::time::timeout(Duration::from_secs(2), engine.host_setup(setup_request()))
         .await
@@ -4149,9 +4133,7 @@ async fn same_dir_identity_change_waits_for_old_node_stop_and_keeps_profile_upst
     drop1_entered_rx
         .recv_timeout(Duration::from_secs(2))
         .expect("same-dir identity change commit(B) did not stop node A");
-    wait_rx
-        .recv_timeout(Duration::from_secs(2))
-        .expect("B's run_start did not park in DirReceipts::admit waiting on node A's receipt");
+    stop_waits.next().await;
     assert_eq!(
         attempt.load(Ordering::SeqCst),
         1,
@@ -4182,7 +4164,6 @@ async fn same_dir_identity_change_waits_for_old_node_stop_and_keeps_profile_upst
     );
 
     let _ = drop1_release_tx.send(());
-    engine.env.mesh.set_on_wait_draining_hook(None);
     tokio::time::timeout(Duration::from_secs(2), async {
         while lock(&bridge2_slot).is_none() {
             tokio::time::sleep(Duration::from_millis(5)).await;

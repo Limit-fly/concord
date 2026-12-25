@@ -3,9 +3,10 @@
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use concord_common::Tasks;
+use concord_common::sync::lock;
 use concord_platform::Platform;
 use concord_tsnet::{Event, Host, Library};
 use tokio_util::sync::CancellationToken;
@@ -16,7 +17,8 @@ use crate::slot::{DirReceipts, GenerationEnv, SlotEvent, StartLease, StartReques
 use crate::tailnet::Tailnet;
 use crate::tunnel::{Bridge, Start};
 
-pub use crate::slot_view::WaitDrainingHook;
+pub use crate::probe::{Hold, Point, Probes, Stall, Told};
+pub use crate::test_node::{HandoverLog, ReleaseOnDrop, TestNode, TestState};
 
 /// Opaque startup arguments passed by `Mesh` into a test starter.
 pub struct StartArgs(Start);
@@ -72,19 +74,17 @@ pub fn spawn_stub(
     guard: Box<dyn Send + 'static>,
 ) -> (StartedNode, StubBridge) {
     let (launch, bridge) = Launch::spawn_with(start.0, tasks, |bridge| {
-        let stub_bridge = StubBridge(bridge.clone());
-        let dns = dns.map(|handler| {
-            let wrapped: crate::launch::StubDnsHandler = Arc::new(move |id, query, raw_bridge| {
-                let _ = raw_bridge;
-                handler(id, query, &stub_bridge)
-            });
-            (bridge.clone(), wrapped)
-        });
-        Ok(ManagedNode::Stub {
-            _guard: guard,
-            sent_packets,
-            dns,
-        })
+        let state = Arc::new(TestState::default());
+        if let Some(sent) = sent_packets {
+            *lock(&state.on_send) = Some(Box::new(move |_| {
+                sent.fetch_add(1, Ordering::SeqCst);
+            }));
+        }
+        if let Some(handler) = dns {
+            let bridge = StubBridge(bridge.clone());
+            *lock(&state.on_dns) = Some(Box::new(move |id, query| handler(id, query, &bridge)));
+        }
+        Ok(ManagedNode::Test(TestNode::holding(state, guard)))
     })
     .expect("spawn_stub called on already-revoked attempt");
     (StartedNode(launch), StubBridge(bridge))

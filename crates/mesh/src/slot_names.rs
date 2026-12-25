@@ -3,15 +3,14 @@
 use std::io;
 use std::net::IpAddr;
 use std::sync::Arc;
-#[cfg(any(test, feature = "test-support"))]
-use std::sync::atomic::Ordering;
 
 use async_trait::async_trait;
 use concord_common::LookupIps;
 use concord_common::mesh::{MeshClaims, NameClaim, Placed};
 
 use super::{HeldName, PublishedView, TailnetSlot};
-use crate::slot_view::{Authority, ClaimsState};
+use crate::probe::Point;
+use crate::slot_view::Authority;
 use crate::tunnel::{DNS_TIMEOUT, ExchangeErr, Tunnel};
 
 /// Why a name the network held got no answer from it.
@@ -35,7 +34,6 @@ impl PublishedView {
     fn outside(&self, ip: IpAddr) -> bool {
         let digest = &self.snapshot.digest;
         matches!(self.authority, Authority::Own)
-            && self.claims == ClaimsState::Settled
             && self.ready_stack_id.is_some()
             && digest.running()
             && !self.uses_exit()
@@ -183,18 +181,10 @@ impl MeshClaims for TailnetSlot {
 
     async fn settled(&self) {
         let mut rx = self.0.events.subscribe();
-        #[cfg(any(test, feature = "test-support"))]
-        let mut counted = false;
-        while self.0.view.load().is_waiting() {
-            #[cfg(any(test, feature = "test-support"))]
-            if !counted {
-                counted = true;
-                self.0.settled_waiters.fetch_add(1, Ordering::SeqCst);
-                self.0.settled_waiter_notify.notify_waiters();
-            }
-            if rx.changed().await.is_err() {
-                return;
-            }
+        if !self.0.view.load().is_waiting() {
+            return;
         }
+        self.probes().hit(Point::NameWaits);
+        while rx.changed().await.is_ok() && self.0.view.load().is_waiting() {}
     }
 }

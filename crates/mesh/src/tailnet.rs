@@ -14,6 +14,13 @@ pub struct Snapshot {
     pub reported: bool,
 }
 
+impl Snapshot {
+    /// Whether the node has yet to say which names and addresses its network holds.
+    pub(crate) fn is_unsettled(&self) -> bool {
+        !self.reported || self.digest.starting()
+    }
+}
+
 /// Snapshot writes are serialized by the owning slot state.
 pub(crate) struct Tailnet {
     snapshot: Arc<Snapshot>,
@@ -102,7 +109,8 @@ impl Tailnet {
         new
     }
 
-    pub(crate) fn settle_failed(&mut self) {
+    /// Claims nothing and waits for nothing: no node is there to say more.
+    pub(crate) fn settle(&mut self) {
         self.snapshot = Arc::new(Snapshot {
             digest: Digest {
                 state: "Stopped".into(),
@@ -138,11 +146,6 @@ impl Tailnet {
 
     pub(crate) fn snapshot(&self) -> Arc<Snapshot> {
         self.snapshot.clone()
-    }
-
-    pub(crate) fn is_unsettled(&self) -> bool {
-        let snapshot = &self.snapshot;
-        !snapshot.reported || snapshot.digest.starting()
     }
 }
 

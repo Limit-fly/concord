@@ -29,8 +29,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::attempt::NodeSlot;
 use crate::inbox::RingRx;
-use crate::launch::tests::{MockNode, MockState};
 use crate::launch::{ActiveStack, ManagedNode};
+use crate::test_node::{TestNode, TestState};
 use crate::tunnel::Bridge;
 use crate::tunnel::tests::test_start_fixture;
 
@@ -95,15 +95,12 @@ fn count_thread_allocs<R>(f: impl FnOnce() -> R) -> (R, usize, usize, usize) {
 }
 
 fn capture_node(sent: Arc<Mutex<Vec<Vec<u8>>>>) -> Arc<NodeSlot> {
-    let state = Arc::new(MockState::default());
+    let state = Arc::new(TestState::default());
     state.no_rx.store(true, std::sync::atomic::Ordering::SeqCst);
     *lock(&state.on_send) = Some(Box::new(move |pkt| {
         lock(&sent).push(pkt.to_vec());
     }));
-    NodeSlot::new_for_test(ManagedNode::Mock(MockNode {
-        state,
-        rx_taken: false,
-    }))
+    NodeSlot::new_for_test(ManagedNode::Test(TestNode::new(state)))
 }
 
 fn build_tcp_packet(

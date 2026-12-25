@@ -16,6 +16,7 @@ use concord_platform::Platform;
 use concord_proxy::stack::{Congestion, IpStream, SessionTunnel, StackSession, TcpConn};
 use tokio::time::Instant;
 
+use crate::probe::Point;
 use crate::service::START_TIMEOUT;
 use crate::slot::{
     AddrVerdict, HeldName, NameErr, PublishedView, TailnetSlot, TunnelGenErr, ViewPermit,
@@ -216,8 +217,7 @@ async fn admit_publish(
     dst: &Address,
     deadline: Instant,
 ) -> io::Result<bool> {
-    #[cfg(test)]
-    slot.run_before_outbound_publish();
+    slot.probes().hit(Point::BeforeHandOut);
     loop {
         let verdict = tunnel
             .while_open(|| {
@@ -613,6 +613,7 @@ mod tests {
         StartRequest, TeardownEvent, TunnelUpdate,
     };
     use crate::tailnet::Tailnet;
+    use crate::test_node::{TestNode, TestState};
     use crate::testing::{test_env, test_platform};
     use crate::tunnel::{Bridge, Start};
     use concord_common::PacketSessionExt as _;
@@ -669,12 +670,14 @@ mod tests {
         wire_tunnel(slot, attempt, node_tasks, stop, None)
     }
 
+    type DnsHandler = Arc<dyn Fn(u64, &[u8], &Bridge) -> bool + Send + Sync>;
+
     fn wire_tunnel(
         slot: &TailnetSlot,
         attempt: &Attempt,
         node_tasks: &Tasks,
         stop: &CancellationToken,
-        resolver: Option<crate::launch::StubDnsHandler>,
+        resolver: Option<DnsHandler>,
     ) -> Arc<Tunnel> {
         let exit = AttemptExit::for_start(slot.clone(), attempt.clone(), node_tasks.clone());
         let start = Start {
@@ -691,11 +694,10 @@ mod tests {
             attempt
                 .node
                 .launch(|| {
-                    Ok(ManagedNode::Stub {
-                        _guard: Box::new(()),
-                        sent_packets: None,
-                        dns: Some((bridge.clone(), resolver)),
-                    })
+                    let bridge = bridge.clone();
+                    Ok(ManagedNode::Test(TestNode::answering(move |id, query| {
+                        resolver(id, query, &bridge)
+                    })))
                 })
                 .unwrap();
         }
@@ -722,13 +724,7 @@ mod tests {
             let (attempt, node_tasks) = Attempt::new_for_unit(1, &tasks);
             attempt
                 .node
-                .launch(|| {
-                    Ok(ManagedNode::Stub {
-                        _guard: Box::new(()),
-                        sent_packets: None,
-                        dns: None,
-                    })
-                })
+                .launch(|| Ok(ManagedNode::Test(TestNode::idle())))
                 .unwrap();
             assert!(matches!(
                 slot.apply(SlotEvent::Start(StartRequest {
@@ -815,13 +811,7 @@ mod tests {
                 let (attempt, _node_tasks) = Attempt::new_for_unit(1, &tasks);
                 attempt
                     .node
-                    .launch(|| {
-                        Ok(ManagedNode::Stub {
-                            _guard: Box::new(()),
-                            sent_packets: None,
-                            dns: None,
-                        })
-                    })
+                    .launch(|| Ok(ManagedNode::Test(TestNode::idle())))
                     .unwrap();
                 assert!(matches!(
                     slot.apply(SlotEvent::Start(StartRequest {
@@ -904,7 +894,7 @@ mod tests {
         }
     }
 
-    fn answer_with([a, b, c, d]: [u8; 4]) -> crate::launch::StubDnsHandler {
+    fn answer_with([a, b, c, d]: [u8; 4]) -> DnsHandler {
         use hickory_proto::op::{Message, MessageType};
         use hickory_proto::rr::{RData, Record, rdata::A};
 
@@ -1062,8 +1052,7 @@ mod tests {
             .await
             .unwrap();
         stop.cancel();
-        attempt.revoke();
-        slot.finish_close(1);
+        slot.finish_close(attempt.teardown().revoke());
     }
 
     #[tokio::test(start_paused = true)]
@@ -1129,8 +1118,7 @@ mod tests {
         );
         send(&via_exit).await.unwrap();
         stop.cancel();
-        attempt.revoke();
-        slot.finish_close(1);
+        slot.finish_close(attempt.teardown().revoke());
     }
 
     #[tokio::test(start_paused = true)]
@@ -1192,8 +1180,7 @@ mod tests {
             assert_eq!(left(&[public, "10.0.0.5"]), [false; 2], "{exit}");
         }
         stop.cancel();
-        attempt.revoke();
-        slot.finish_close(1);
+        slot.finish_close(attempt.teardown().revoke());
     }
 
     #[tokio::test(start_paused = true)]
@@ -1271,7 +1258,7 @@ mod tests {
             let tasks = Tasks::current(Default::default(), Default::default());
             let slot = TailnetSlot::new_for_unit(Tailnet::ephemeral());
             let (attempt, node_tasks) = Attempt::new_for_unit(1, &tasks);
-            let handler: crate::launch::StubDnsHandler = Arc::new(move |id, query, bridge| {
+            let handler: DnsHandler = Arc::new(move |id, query, bridge| {
                 let mut message = Message::from_vec(query).unwrap();
                 let asked = message.queries[0].clone();
                 message.metadata.message_type = hickory_proto::op::MessageType::Response;
@@ -1344,13 +1331,7 @@ mod tests {
         let (attempt, node_tasks) = Attempt::new_for_unit(1, &tasks);
         attempt
             .node
-            .launch(|| {
-                Ok(ManagedNode::Stub {
-                    _guard: Box::new(()),
-                    sent_packets: None,
-                    dns: None,
-                })
-            })
+            .launch(|| Ok(ManagedNode::Test(TestNode::idle())))
             .unwrap();
         assert!(matches!(
             slot.apply(SlotEvent::Start(StartRequest {
@@ -1447,13 +1428,7 @@ mod tests {
         let (attempt, node_tasks) = Attempt::new_for_unit(1, &tasks);
         attempt
             .node
-            .launch(|| {
-                Ok(ManagedNode::Stub {
-                    _guard: Box::new(()),
-                    sent_packets: None,
-                    dns: None,
-                })
-            })
+            .launch(|| Ok(ManagedNode::Test(TestNode::idle())))
             .unwrap();
         assert!(matches!(
             slot.apply(SlotEvent::Start(StartRequest {
@@ -1514,11 +1489,7 @@ mod tests {
         assert!(
             attempt
                 .node
-                .launch(|| Ok(ManagedNode::Stub {
-                    _guard: Box::new(()),
-                    sent_packets: None,
-                    dns: None,
-                }))
+                .launch(|| Ok(ManagedNode::Test(TestNode::idle())))
                 .is_ok()
         );
         assert!(matches!(
@@ -1595,7 +1566,7 @@ mod tests {
         let v3 = wire_tunnel_for_attempt(&slot, &attempt, &node_tasks, &stop3);
         let slot_swap = slot.clone();
         let v3_swap = v3.clone();
-        slot.set_before_outbound_publish(Some(Box::new(move || {
+        slot.probes().once(Point::BeforeHandOut, move || {
             assert!(matches!(
                 slot_swap.apply(SlotEvent::Tunnel {
                     generation: 1,
@@ -1612,7 +1583,7 @@ mod tests {
                 }),
                 ApplyResult::Applied
             ));
-        })));
+        });
         let outbound = TailscaleOutbound {
             slot: slot.clone(),
             dialer_proxy: None,
@@ -1640,8 +1611,7 @@ mod tests {
         stop1.cancel();
         stop2.cancel();
         stop3.cancel();
-        attempt.revoke();
-        slot.finish_close(1);
+        slot.finish_close(attempt.teardown().revoke());
     }
 
     #[tokio::test]
@@ -1681,11 +1651,7 @@ mod tests {
         assert!(
             b_attempt
                 .node
-                .launch(|| Ok(ManagedNode::Stub {
-                    _guard: Box::new(()),
-                    sent_packets: None,
-                    dns: None,
-                }))
+                .launch(|| Ok(ManagedNode::Test(TestNode::idle())))
                 .is_ok()
         );
         let _ = slot_b.apply(SlotEvent::Start(StartRequest {
@@ -1738,8 +1704,7 @@ mod tests {
         assert_eq!(err_sealed.kind(), io::ErrorKind::AddrNotAvailable);
 
         stop_b.cancel();
-        a_attempt.revoke();
-        slot_a.finish_close(1);
+        slot_a.finish_close(a_attempt.teardown().revoke());
     }
 
     struct SequenceResolver {
@@ -1913,7 +1878,7 @@ mod tests {
         );
         let _ = slot.apply(SlotEvent::Adopt(frozen_a));
         let (attempt, node_tasks) = Attempt::new_for_unit(2, &tasks);
-        let mock_state = Arc::new(crate::launch::tests::MockState::default());
+        let mock_state = Arc::new(TestState::default());
         let sent_dsts: Arc<Mutex<Vec<[u8; 4]>>> = Arc::new(Mutex::new(Vec::new()));
         *lock(&mock_state.on_send) = Some(Box::new({
             let sent_dsts = sent_dsts.clone();
@@ -1926,10 +1891,7 @@ mod tests {
         assert!(
             attempt
                 .node
-                .launch(|| Ok(ManagedNode::Mock(crate::launch::tests::MockNode {
-                    state: mock_state.clone(),
-                    rx_taken: false,
-                })))
+                .launch(|| Ok(ManagedNode::Test(TestNode::new(mock_state.clone()))))
                 .is_ok()
         );
         let _ = slot.apply(SlotEvent::Start(StartRequest {
@@ -2012,11 +1974,7 @@ mod tests {
         assert!(
             attempt_g
                 .node
-                .launch(|| Ok(ManagedNode::Stub {
-                    _guard: Box::new(()),
-                    sent_packets: None,
-                    dns: None,
-                }))
+                .launch(|| Ok(ManagedNode::Test(TestNode::idle())))
                 .is_ok()
         );
         let _ = slot_g.apply(SlotEvent::Start(StartRequest {
@@ -2049,11 +2007,7 @@ mod tests {
         assert!(
             attempt_r
                 .node
-                .launch(|| Ok(ManagedNode::Stub {
-                    _guard: Box::new(()),
-                    sent_packets: None,
-                    dns: None,
-                }))
+                .launch(|| Ok(ManagedNode::Test(TestNode::idle())))
                 .is_ok()
         );
         let _ = slot_refuse.apply(SlotEvent::Start(StartRequest {
@@ -2076,13 +2030,13 @@ mod tests {
             links: &[],
         });
         let slot_flip = slot_refuse.clone();
-        slot_refuse.set_before_outbound_publish(Some(Box::new(move || {
+        slot_refuse.probes().once(Point::BeforeHandOut, move || {
             let _ = slot_flip.apply(SlotEvent::Netmap {
                 generation: 1,
                 json: r#"{"state":"Running","self":{"id":"r","addrs":["100.64.0.1"]},"exit_node":"exit1","peers":[{"id":"exit1","name":"exit","addrs":["100.64.0.50"]}]}"#,
                 links: &[],
             });
-        })));
+        });
         let seq_res2 = Arc::new(SequenceResolver {
             calls: std::sync::atomic::AtomicUsize::new(0),
             answers: vec![LookupIps {
@@ -2111,16 +2065,11 @@ mod tests {
         stop_r.cancel();
         attempt.revoke();
         attempt_g.revoke();
-        attempt_r.revoke();
-        slot_refuse.finish_close(4);
+        slot_refuse.finish_close(attempt_r.teardown().revoke());
     }
 
     fn stub_node() -> io::Result<ManagedNode> {
-        Ok(ManagedNode::Stub {
-            _guard: Box::new(()),
-            sent_packets: None,
-            dns: None,
-        })
+        Ok(ManagedNode::Test(TestNode::idle()))
     }
 
     const ROUTED: &str = r#"{"state":"Running","self":{"id":"s","addrs":["100.64.0.1"]},"peers":[{"id":"p","name":"gw","addrs":["100.64.0.9"],"routes":["10.99.0.0/24"]}]}"#;
@@ -2250,14 +2199,11 @@ mod tests {
     }
 
     fn stop_generation(slot: &TailnetSlot) {
-        let attempt = slot
-            .declare_teardown(TeardownEvent::Admin {
-                target: ClosingTarget::Stopped,
-                reason: None,
-            })
-            .unwrap();
-        attempt.revoke();
-        slot.finish_close(attempt.id);
+        let teardown = slot.declare_teardown(TeardownEvent::Admin {
+            target: ClosingTarget::Stopped,
+            reason: None,
+        });
+        slot.finish_close(teardown.revoke());
     }
 
     #[tokio::test]
@@ -2268,13 +2214,13 @@ mod tests {
         start_generation(&slot, &mut attempt, 1);
         let _old = publish_generation(&slot, &attempt, &node_tasks, ROUTED);
         let (mut next, _next_tasks) = Attempt::new_for_unit(2, &tasks);
-        slot.set_before_outbound_publish(Some(Box::new({
+        slot.probes().once(Point::BeforeHandOut, {
             let slot = slot.clone();
             move || {
                 stop_generation(&slot);
                 start_generation(&slot, &mut next, 2);
             }
-        })));
+        });
 
         let resolver = Arc::new(SequenceResolver {
             calls: std::sync::atomic::AtomicUsize::new(0),
@@ -2408,10 +2354,10 @@ mod tests {
             json: ROUTED,
             links: &[],
         });
-        slot.set_before_outbound_publish(Some(Box::new({
+        slot.probes().once(Point::BeforeHandOut, {
             let attempt = attempt.clone();
             move || attempt.revoke()
-        })));
+        });
 
         let env = test_env();
         let cx = DialCx::new(
@@ -2434,7 +2380,7 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::NotConnected);
 
         stop.cancel();
-        slot.finish_close(1);
+        slot.finish_close(attempt.teardown().revoke());
     }
 
     /// The slot hands out a ready stack before it publishes the view naming that stack. Gate 3
@@ -2463,12 +2409,7 @@ mod tests {
         let stop = CancellationToken::new();
         let tunnel = wire_tunnel_for_attempt(&slot, &attempt, &node_tasks, &stop);
 
-        let (paused_tx, paused_rx) = std::sync::mpsc::channel();
-        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-        slot.set_after_drain_hook(Some(Box::new(move || {
-            let _ = paused_tx.send(());
-            let _ = release_rx.recv_timeout(Duration::from_secs(5));
-        })));
+        let publication = slot.probes().hold(Point::Drained);
         let publisher = std::thread::spawn({
             let slot = slot.clone();
             let tunnel = tunnel.clone();
@@ -2480,9 +2421,7 @@ mod tests {
                 })
             }
         });
-        paused_rx
-            .recv_timeout(Duration::from_secs(2))
-            .expect("the publisher did not reach the hook");
+        publication.entered();
         let handed_out = slot
             .tunnel_for_gen(1, Duration::from_secs(1))
             .await
@@ -2509,7 +2448,7 @@ mod tests {
             "Gate 3 must wait for the view instead of retrying the dial"
         );
 
-        release_tx.send(()).unwrap();
+        publication.release();
         assert!(matches!(publisher.join().unwrap(), ApplyResult::Applied));
         assert!(
             tokio::time::timeout(Duration::from_secs(2), dial)
@@ -2520,8 +2459,7 @@ mod tests {
         );
 
         stop.cancel();
-        attempt.revoke();
-        slot.finish_close(1);
+        slot.finish_close(attempt.teardown().revoke());
     }
 
     /// A TCP connection made on a stack the slot handed out before publishing the view naming it
@@ -2541,7 +2479,7 @@ mod tests {
         let frames = Arc::new(Mutex::new(std::collections::VecDeque::new()));
         let wake = Arc::new(Notify::new());
         let syns = Arc::new(AtomicUsize::new(0));
-        let mock_state = Arc::new(crate::launch::tests::MockState::default());
+        let mock_state = Arc::new(TestState::default());
         *lock(&mock_state.on_send) = Some(Box::new({
             let frames = frames.clone();
             let wake = wake.clone();
@@ -2557,10 +2495,7 @@ mod tests {
         assert!(
             attempt
                 .node
-                .launch(|| Ok(ManagedNode::Mock(crate::launch::tests::MockNode {
-                    state: mock_state.clone(),
-                    rx_taken: false,
-                })))
+                .launch(|| Ok(ManagedNode::Test(TestNode::new(mock_state.clone()))))
                 .is_ok()
         );
         let _ = slot.apply(SlotEvent::Start(StartRequest {
@@ -2582,12 +2517,7 @@ mod tests {
             Box::new(QueueRx { wake, frames }),
         );
 
-        let (paused_tx, paused_rx) = std::sync::mpsc::channel();
-        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-        slot.set_after_drain_hook(Some(Box::new(move || {
-            let _ = paused_tx.send(());
-            let _ = release_rx.recv_timeout(Duration::from_secs(5));
-        })));
+        let publication = slot.probes().hold(Point::Drained);
         let publisher = std::thread::spawn({
             let slot = slot.clone();
             let tunnel = tunnel.clone();
@@ -2599,15 +2529,13 @@ mod tests {
                 })
             }
         });
-        paused_rx
-            .recv_timeout(Duration::from_secs(2))
-            .expect("the publisher did not reach the hook");
+        publication.entered();
         assert_eq!(slot.view().ready_stack_id, None);
 
         let (at_gate_tx, at_gate_rx) = tokio::sync::oneshot::channel();
-        slot.set_before_outbound_publish(Some(Box::new(move || {
+        slot.probes().once(Point::BeforeHandOut, move || {
             let _ = at_gate_tx.send(());
-        })));
+        });
         let env = test_env();
         let cx = DialCx::new(&env, Initiator::Direct, None);
         let outbound = TailscaleOutbound {
@@ -2628,7 +2556,7 @@ mod tests {
         assert_eq!(syns.load(Ordering::SeqCst), 1);
         assert_eq!(slot.view().ready_stack_id, None);
 
-        release_tx.send(()).unwrap();
+        publication.release();
         assert!(matches!(publisher.join().unwrap(), ApplyResult::Applied));
         assert_eq!(slot.view().ready_stack_id, Some(tunnel.stack_id()));
         let delivered = tokio::time::timeout(Duration::from_secs(2), dial)
@@ -2645,8 +2573,7 @@ mod tests {
         );
 
         stop.cancel();
-        attempt.revoke();
-        slot.finish_close(1);
+        slot.finish_close(attempt.teardown().revoke());
     }
 
     /// A UDP dial that waited out a handover stays refused when the confirmed node no longer
@@ -2733,8 +2660,7 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::AddrNotAvailable);
 
         stop.cancel();
-        attempt.revoke();
-        slot.finish_close(2);
+        slot.finish_close(attempt.teardown().revoke());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2756,7 +2682,7 @@ mod tests {
         let syns_v1 = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let syns_v2 = Arc::new(std::sync::atomic::AtomicUsize::new(0));
 
-        let mock_state = Arc::new(crate::launch::tests::MockState::default());
+        let mock_state = Arc::new(TestState::default());
         *lock(&mock_state.on_send) = Some(Box::new({
             let frames_v1 = frames_v1.clone();
             let wake_v1 = wake_v1.clone();
@@ -2782,10 +2708,7 @@ mod tests {
         assert!(
             attempt
                 .node
-                .launch(|| Ok(ManagedNode::Mock(crate::launch::tests::MockNode {
-                    state: mock_state.clone(),
-                    rx_taken: false,
-                })))
+                .launch(|| Ok(ManagedNode::Test(TestNode::new(mock_state.clone()))))
                 .is_ok()
         );
         let _ = slot.apply(SlotEvent::Start(StartRequest {
@@ -2877,13 +2800,13 @@ mod tests {
             v6: Vec::new(),
         }));
         let slot_drop = slot.clone();
-        slot.set_before_outbound_publish(Some(Box::new(move || {
+        slot.probes().once(Point::BeforeHandOut, move || {
             let _ = slot_drop.apply(SlotEvent::Netmap {
                 generation: 1,
                 json: r#"{"state":"Running","self":{"id":"s","addrs":["100.64.0.1"]},"exit_node":"exit1","peers":[{"id":"exit1","name":"exit","addrs":["100.64.0.50"]}]}"#,
                 links: &[],
             });
-        })));
+        });
         let dial_drop = DialCx::new(&env_drop, Initiator::Direct, None);
         let err = outbound
             .connect(&dial_drop, &Address::Domain("multi.test".into(), 80))
@@ -2903,7 +2826,7 @@ mod tests {
         let slot_swap = slot.clone();
         let v2_swap = v2.clone();
         let rx_switch = active_rx_target.clone();
-        slot.set_before_outbound_publish(Some(Box::new(move || {
+        slot.probes().once(Point::BeforeHandOut, move || {
             rx_switch.store(2, std::sync::atomic::Ordering::SeqCst);
             assert!(matches!(
                 slot_swap.apply(SlotEvent::Tunnel {
@@ -2921,7 +2844,7 @@ mod tests {
                 }),
                 ApplyResult::Applied
             ));
-        })));
+        });
         let env_tcp = test_env();
         let dial_tcp = DialCx::new(&env_tcp, Initiator::Direct, None);
         let mut stream = outbound
@@ -2951,8 +2874,7 @@ mod tests {
 
         stop1.cancel();
         stop2.cancel();
-        attempt.revoke();
-        slot.finish_close(1);
+        slot.finish_close(attempt.teardown().revoke());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2967,7 +2889,7 @@ mod tests {
         let slot = TailnetSlot::new_for_unit(Tailnet::ephemeral());
         let (attempt, node_tasks) = Attempt::new_for_unit(1, &tasks);
         let bridge = outbound_test_bridge(&slot, &attempt, &node_tasks);
-        let state = Arc::new(crate::launch::tests::MockState::default());
+        let state = Arc::new(TestState::default());
         let host = "private.mesh.test";
         let peer = Ipv4Addr::new(100, 64, 0, 9);
 
@@ -3011,12 +2933,7 @@ mod tests {
         }));
         attempt
             .node
-            .launch(|| {
-                Ok(ManagedNode::Mock(crate::launch::tests::MockNode {
-                    state,
-                    rx_taken: false,
-                }))
-            })
+            .launch(|| Ok(ManagedNode::Test(TestNode::new(state))))
             .unwrap();
         assert!(matches!(
             slot.apply(SlotEvent::Start(StartRequest {
@@ -3052,7 +2969,7 @@ mod tests {
         let v2 = wire_tunnel_for_attempt(&slot, &attempt, &node_tasks, &stop2);
         let v2_id = v2.stack_id();
         let slot_swap = slot.clone();
-        slot.set_before_outbound_publish(Some(Box::new(move || {
+        slot.probes().once(Point::BeforeHandOut, move || {
             assert!(matches!(slot_swap.apply(SlotEvent::Netmap {
                 generation: 1,
                 json: r#"{"state":"Running","self":{"id":"s","addrs":["100.64.0.1"]},"peers":[{"id":"p","name":"peer","addrs":["100.64.0.9"]}]}"#,
@@ -3066,7 +2983,7 @@ mod tests {
             let view = slot_swap.view();
             assert!(matches!(view.judge_name(host), crate::slot_view::NameVerdict::NotMine));
             assert!(matches!(view.judge_addr(peer.into()), AddrVerdict::Dial(_)));
-        })));
+        });
 
         let resolver = Arc::new(SequenceResolver {
             calls: AtomicUsize::new(0),
@@ -3113,8 +3030,7 @@ mod tests {
 
         stop1.cancel();
         stop2.cancel();
-        attempt.revoke();
-        slot.finish_close(1);
+        slot.finish_close(attempt.teardown().revoke());
     }
 
     #[tokio::test]
@@ -3130,7 +3046,7 @@ mod tests {
         let sent_v1: Arc<std::sync::Mutex<Vec<[u8; 4]>>> = Arc::default();
         let sent_v2: Arc<std::sync::Mutex<Vec<[u8; 4]>>> = Arc::default();
         let (attempt, node_tasks) = Attempt::new_for_unit(1, &tasks);
-        let state_v1 = Arc::new(crate::launch::tests::MockState::default());
+        let state_v1 = Arc::new(TestState::default());
         {
             let sent = sent_v1.clone();
             *lock(&state_v1.on_send) = Some(Box::new(move |pkt| {
@@ -3142,10 +3058,7 @@ mod tests {
         assert!(
             attempt
                 .node
-                .launch(|| Ok(ManagedNode::Mock(crate::launch::tests::MockNode {
-                    state: state_v1.clone(),
-                    rx_taken: false,
-                })))
+                .launch(|| Ok(ManagedNode::Test(TestNode::new(state_v1.clone()))))
                 .is_ok()
         );
         let _ = slot.apply(SlotEvent::Start(StartRequest {
@@ -3156,7 +3069,7 @@ mod tests {
         let stop1 = CancellationToken::new();
         let v1 = wire_tunnel_for_attempt(&slot, &attempt, &node_tasks, &stop1);
         let stop2 = CancellationToken::new();
-        let state_v2 = Arc::new(crate::launch::tests::MockState::default());
+        let state_v2 = Arc::new(TestState::default());
         {
             let sent = sent_v2.clone();
             *lock(&state_v2.on_send) = Some(Box::new(move |pkt| {
@@ -3165,12 +3078,8 @@ mod tests {
                 }
             }));
         }
-        let node_v2 = crate::attempt::NodeSlot::new_for_test(ManagedNode::Mock(
-            crate::launch::tests::MockNode {
-                state: state_v2,
-                rx_taken: false,
-            },
-        ));
+        let node_v2 =
+            crate::attempt::NodeSlot::new_for_test(ManagedNode::Test(TestNode::new(state_v2)));
         let (bridge2, _desired2) = Bridge::new(
             Start {
                 name: Arc::from("ts"),
@@ -3206,7 +3115,7 @@ mod tests {
         let slot_swap = slot.clone();
         let v2_swap = v2.clone();
         let node_v2_swap = node_v2.clone();
-        slot.set_before_outbound_publish(Some(Box::new(move || {
+        slot.probes().once(Point::BeforeHandOut, move || {
             let _ = slot_swap.apply(SlotEvent::Tunnel {
                 generation: 1,
                 target_ver: 1,
@@ -3218,7 +3127,7 @@ mod tests {
                 update: TunnelUpdate::Ready(v2_swap),
             });
             node_v2_swap.set_rev(slot_swap.view().rev);
-        })));
+        });
 
         let seq_res = Arc::new(SequenceResolver {
             calls: std::sync::atomic::AtomicUsize::new(0),
@@ -3278,8 +3187,7 @@ mod tests {
         v2.request_stop();
         stop1.cancel();
         stop2.cancel();
-        attempt.revoke();
-        slot.finish_close(1);
+        slot.finish_close(attempt.teardown().revoke());
     }
 
     #[tokio::test]
@@ -3296,7 +3204,7 @@ mod tests {
         let frames_v1: Arc<std::sync::Mutex<std::collections::VecDeque<Vec<u8>>>> = Arc::default();
         let wake_v1 = Arc::new(Notify::new());
         let syns = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let mock_state = Arc::new(crate::launch::tests::MockState::default());
+        let mock_state = Arc::new(TestState::default());
         *lock(&mock_state.on_send) = Some(Box::new({
             let frames_v1 = frames_v1.clone();
             let wake_v1 = wake_v1.clone();
@@ -3312,10 +3220,7 @@ mod tests {
         assert!(
             attempt
                 .node
-                .launch(|| Ok(ManagedNode::Mock(crate::launch::tests::MockNode {
-                    state: mock_state.clone(),
-                    rx_taken: false,
-                })))
+                .launch(|| Ok(ManagedNode::Test(TestNode::new(mock_state.clone()))))
                 .is_ok()
         );
         let _ = slot.apply(SlotEvent::Start(StartRequest {
@@ -3346,7 +3251,7 @@ mod tests {
         });
 
         let slot_rev = slot.clone();
-        slot.set_before_outbound_publish(Some(Box::new(move || {
+        slot.probes().once(Point::BeforeHandOut, move || {
             // Same-gen revision keeping `exit_node` advances `rev` so Gate 3 re-judges `target.ip`
             // with `target.admission`.
             let _ = slot_rev.apply(SlotEvent::Netmap {
@@ -3354,7 +3259,7 @@ mod tests {
                 json: r#"{"state":"Running","self":{"id":"a","addrs":["100.64.0.1"]},"exit_node":"exit1","peers":[{"id":"p","name":"peer","addrs":["100.64.0.9"]},{"id":"q","name":"peer2","addrs":["100.64.0.10"]},{"id":"exit1","name":"exit","addrs":["100.64.0.50"]}]}"#,
                 links: &[],
             });
-        })));
+        });
 
         let mapped_v6: IpAddr = "::ffff:203.0.113.9".parse().unwrap();
         let res = Arc::new(SequenceResolver {
@@ -3388,8 +3293,7 @@ mod tests {
         drop(stream);
         v1.request_stop();
         stop.cancel();
-        attempt.revoke();
-        slot.finish_close(1);
+        slot.finish_close(attempt.teardown().revoke());
     }
 
     #[tokio::test]
@@ -3406,7 +3310,7 @@ mod tests {
         let (attempt, node_tasks) = Attempt::new_for_unit(1, &tasks);
         let sent_v1: Arc<std::sync::Mutex<Vec<[u8; 4]>>> = Arc::default();
         let sent_v2: Arc<std::sync::Mutex<Vec<[u8; 4]>>> = Arc::default();
-        let state_v1 = Arc::new(crate::launch::tests::MockState::default());
+        let state_v1 = Arc::new(TestState::default());
         {
             let sent = sent_v1.clone();
             *lock(&state_v1.on_send) = Some(Box::new(move |pkt| {
@@ -3418,13 +3322,10 @@ mod tests {
         assert!(
             attempt
                 .node
-                .launch(|| Ok(ManagedNode::Mock(crate::launch::tests::MockNode {
-                    state: state_v1,
-                    rx_taken: false,
-                })))
+                .launch(|| Ok(ManagedNode::Test(TestNode::new(state_v1))))
                 .is_ok()
         );
-        let state_v2 = Arc::new(crate::launch::tests::MockState::default());
+        let state_v2 = Arc::new(TestState::default());
         {
             let sent = sent_v2.clone();
             *lock(&state_v2.on_send) = Some(Box::new(move |pkt| {
@@ -3433,12 +3334,8 @@ mod tests {
                 }
             }));
         }
-        let node_v2 = crate::attempt::NodeSlot::new_for_test(ManagedNode::Mock(
-            crate::launch::tests::MockNode {
-                state: state_v2,
-                rx_taken: false,
-            },
-        ));
+        let node_v2 =
+            crate::attempt::NodeSlot::new_for_test(ManagedNode::Test(TestNode::new(state_v2)));
         let _ = slot.apply(SlotEvent::Start(StartRequest {
             attempt: attempt.clone(),
             gen_env: GenerationEnv::new(test_env(), SockOpts::default()),
@@ -3487,7 +3384,7 @@ mod tests {
         let slot_swap = slot.clone();
         let v2_swap = v2.clone();
         let node_v2_swap = node_v2.clone();
-        slot.set_before_outbound_publish(Some(Box::new(move || {
+        slot.probes().once(Point::BeforeHandOut, move || {
             let _ = slot_swap.apply(SlotEvent::Tunnel {
                 generation: 1,
                 target_ver: 1,
@@ -3509,15 +3406,15 @@ mod tests {
             // Before Gate 3 on stack 2, withdraw 10.99.0.0/24 while keeping exit1.
             let slot_withdraw = slot_swap.clone();
             let node_v2_withdraw = node_v2_swap.clone();
-            slot_swap.set_before_outbound_publish(Some(Box::new(move || {
+            slot_swap.probes().once(Point::BeforeHandOut, move || {
                 let _ = slot_withdraw.apply(SlotEvent::Netmap {
                     generation: 1,
                     json: r#"{"state":"Running","self":{"id":"a","addrs":["100.64.0.1"]},"exit_node":"exit1","peers":[{"id":"exit1","name":"exit","addrs":["100.64.0.50"]}]}"#,
                     links: &[],
                 });
                 node_v2_withdraw.set_rev(slot_withdraw.view().rev);
-            })));
-        })));
+            });
+        });
 
         let seq_res = Arc::new(SequenceResolver {
             calls: std::sync::atomic::AtomicUsize::new(0),
@@ -3570,8 +3467,7 @@ mod tests {
         v2.request_stop();
         stop1.cancel();
         stop2.cancel();
-        attempt.revoke();
-        slot.finish_close(1);
+        slot.finish_close(attempt.teardown().revoke());
     }
 
     #[tokio::test]
@@ -3606,7 +3502,7 @@ mod tests {
         let frames_v1: Arc<std::sync::Mutex<std::collections::VecDeque<Vec<u8>>>> = Arc::default();
         let wake_v1 = Arc::new(Notify::new());
         let syns = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let mock_state = Arc::new(crate::launch::tests::MockState::default());
+        let mock_state = Arc::new(TestState::default());
         *lock(&mock_state.on_send) = Some(Box::new({
             let frames_v1 = frames_v1.clone();
             let wake_v1 = wake_v1.clone();
@@ -3622,10 +3518,7 @@ mod tests {
         assert!(
             attempt
                 .node
-                .launch(|| Ok(ManagedNode::Mock(crate::launch::tests::MockNode {
-                    state: mock_state.clone(),
-                    rx_taken: false,
-                })))
+                .launch(|| Ok(ManagedNode::Test(TestNode::new(mock_state.clone()))))
                 .is_ok()
         );
         let _ = slot.apply(SlotEvent::Start(StartRequest {
@@ -3656,13 +3549,13 @@ mod tests {
         });
 
         let slot_rev = slot.clone();
-        slot.set_before_outbound_publish(Some(Box::new(move || {
+        slot.probes().once(Point::BeforeHandOut, move || {
             let _ = slot_rev.apply(SlotEvent::Netmap {
                 generation: 1,
                 json: r#"{"state":"Running","self":{"id":"a","addrs":["100.64.0.1"]},"exit_node":"exit1","peers":[{"id":"p","name":"peer","addrs":["100.64.0.9"]},{"id":"exit1","name":"exit","addrs":["100.64.0.50"]}]}"#,
                 links: &[],
             });
-        })));
+        });
 
         let env = test_env();
         let cx = DialCx::new(&env, Initiator::Direct, None);
@@ -3684,7 +3577,6 @@ mod tests {
         drop(stream);
         v1.request_stop();
         stop.cancel();
-        attempt.revoke();
-        slot.finish_close(1);
+        slot.finish_close(attempt.teardown().revoke());
     }
 }

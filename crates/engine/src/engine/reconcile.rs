@@ -71,21 +71,24 @@ impl Engine {
         &self,
         applied: &Applied,
     ) -> Result<concord_mesh::MeshPlan, concord_mesh::Stale> {
-        let plan = match applied.mesh.clone() {
-            None => self.env.mesh.prepare_clear().await,
-            Some(spec) => {
-                let target = if self.is_running() {
-                    concord_mesh::CommitTarget::Running
-                } else {
-                    concord_mesh::CommitTarget::Stopped
-                };
-                self.env.mesh.prepare(spec, target).await?
-            }
+        let Some(spec) = applied.mesh.clone() else {
+            return Ok(self.env.mesh.prepare_clear().await);
         };
-        Ok(plan.with_inbound(concord_mesh::Inbound {
+        let target = if self.is_running() {
+            concord_mesh::CommitTarget::Running
+        } else {
+            concord_mesh::CommitTarget::Stopped
+        };
+        let inbound = concord_mesh::Inbound {
             ports: applied.peer_ports.clone(),
             handler: self.env.peer_handler.clone(),
-        }))
+        };
+        let candidate = concord_mesh::Candidate {
+            spec,
+            target,
+            inbound,
+        };
+        self.env.mesh.prepare(candidate).await
     }
 
     pub(super) fn note_mesh(committed: concord_mesh::Committed) {
