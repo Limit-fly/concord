@@ -9,7 +9,6 @@ mod session;
 mod tls;
 mod tunnel;
 
-use std::future::Future;
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,6 +27,7 @@ use self::tunnel::Tunnel;
 use crate::ctx::{BuildCtx, BuildError};
 use crate::node::{Egress, info};
 use crate::session_slot::SessionSlot;
+use crate::util::bounded;
 
 struct Shared {
     info: OutboundInfo,
@@ -40,18 +40,6 @@ struct Shared {
 
 struct Masque {
     shared: Arc<Shared>,
-}
-
-async fn bounded<T>(
-    wait: Option<Duration>,
-    future: impl Future<Output = io::Result<T>>,
-) -> io::Result<T> {
-    match wait {
-        Some(wait) => tokio::time::timeout(wait, future)
-            .await
-            .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?,
-        None => future.await,
-    }
 }
 
 impl Shared {

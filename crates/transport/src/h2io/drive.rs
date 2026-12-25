@@ -43,12 +43,12 @@ impl Activity {
     /// Sends a PING for a reset stream, as x/net/http2 does for its `pendingResets`
     /// (`transport.go:1670-1699`); the idle check alone gives up on a peer. Needs a connection
     /// with a ping interval.
-    pub(crate) fn ping_for_reset(&self) {
+    pub fn ping_for_reset(&self) {
         self.reset_unanswered.store(true, Ordering::Relaxed);
         self.signal.notify_one();
     }
 
-    pub(crate) fn reset_unanswered(&self) -> bool {
+    pub fn reset_unanswered(&self) -> bool {
         self.reset_unanswered.load(Ordering::Relaxed)
     }
 

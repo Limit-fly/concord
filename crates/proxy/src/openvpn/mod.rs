@@ -35,6 +35,7 @@ use crate::ctx::{BuildCtx, BuildError};
 use crate::node::Egress;
 use crate::session_slot::SessionSlot;
 use crate::stack::IpStream;
+use crate::util::bounded;
 
 pub(crate) struct Shared {
     info: OutboundInfo,
@@ -46,18 +47,6 @@ pub(crate) struct Shared {
 
 struct OpenVpn {
     shared: Arc<Shared>,
-}
-
-async fn bounded<T>(
-    wait: Option<Duration>,
-    future: impl Future<Output = io::Result<T>>,
-) -> io::Result<T> {
-    match wait {
-        Some(wait) => tokio::time::timeout(wait, future)
-            .await
-            .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?,
-        None => future.await,
-    }
 }
 
 impl Shared {

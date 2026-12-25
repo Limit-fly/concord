@@ -38,6 +38,7 @@ mod ssr;
 pub mod stack;
 mod tlsmap;
 mod trojan;
+mod trusttunnel;
 mod tuic;
 mod uot;
 mod util;

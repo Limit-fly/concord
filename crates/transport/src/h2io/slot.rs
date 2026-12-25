@@ -10,7 +10,8 @@ use super::{
     Activity, DEFAULT_MAX_SEND_STREAMS, INITIAL_MAX_SEND_STREAMS, h2_io_error, spawn_handshake,
 };
 
-pub(crate) struct StreamGuard(Arc<AtomicUsize>, usize);
+/// One stream of a connection's count, given back when dropped.
+pub struct StreamGuard(Arc<AtomicUsize>, usize);
 
 impl Drop for StreamGuard {
     fn drop(&mut self) {
@@ -18,7 +19,8 @@ impl Drop for StreamGuard {
     }
 }
 
-pub(crate) fn reserve_stream(counter: &Arc<AtomicUsize>) -> StreamGuard {
+/// Counts one more stream until the guard is dropped.
+pub fn reserve_stream(counter: &Arc<AtomicUsize>) -> StreamGuard {
     reserve_streams(counter, 1)
 }
 
@@ -45,18 +47,18 @@ fn clone_sender(sender: &h2::client::SendRequest<Bytes>) -> Option<h2::client::S
 
 /// Wraps an `h2` `SendRequest` so querying, cloning, or dropping a connection whose
 /// internal stream lock was poisoned never panics the pool or its caller.
-pub(crate) struct SafeSender(Option<h2::client::SendRequest<Bytes>>);
+pub struct SafeSender(Option<h2::client::SendRequest<Bytes>>);
 
 impl SafeSender {
-    pub(crate) fn new(sender: h2::client::SendRequest<Bytes>) -> Self {
+    pub fn new(sender: h2::client::SendRequest<Bytes>) -> Self {
         SafeSender(Some(sender))
     }
 
-    pub(crate) fn max_streams(&self) -> Option<usize> {
+    pub fn max_streams(&self) -> Option<usize> {
         self.0.as_ref().and_then(sender_max_streams)
     }
 
-    pub(crate) fn clone_sender(&self) -> Option<h2::client::SendRequest<Bytes>> {
+    pub fn clone_sender(&self) -> Option<h2::client::SendRequest<Bytes>> {
         self.0.as_ref().and_then(clone_sender)
     }
 }

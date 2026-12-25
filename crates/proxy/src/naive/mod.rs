@@ -4,11 +4,9 @@ mod h3;
 mod padding;
 mod request;
 
-use std::future::Future;
 use std::io;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use async_trait::async_trait;
 use concord_common::{
@@ -26,7 +24,7 @@ use crate::node::Egress;
 use crate::session_slot::SessionSlot;
 use crate::session_slot::{Resets, Ticket};
 use crate::uot;
-use crate::util::lock;
+use crate::util::{bounded, lock};
 
 /// Chrome's ALPN list; the server must pick h2, there is no HTTP/1.1 fallback.
 const ALPN: [&str; 2] = ["h2", "http/1.1"];
@@ -50,18 +48,6 @@ struct Naive {
     retired: Mutex<Retirement>,
     next: AtomicUsize,
     uot: Option<u8>,
-}
-
-async fn bounded<T>(
-    wait: Option<Duration>,
-    future: impl Future<Output = io::Result<T>>,
-) -> io::Result<T> {
-    match wait {
-        Some(wait) => tokio::time::timeout(wait, future)
-            .await
-            .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?,
-        None => future.await,
-    }
 }
 
 impl Naive {

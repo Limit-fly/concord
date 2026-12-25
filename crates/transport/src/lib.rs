@@ -13,6 +13,7 @@ mod outgoing;
 mod read_byte;
 mod request_target;
 pub mod server;
+pub mod session_pool;
 mod shadowtls;
 mod simple_obfs;
 mod simple_obfs_server;

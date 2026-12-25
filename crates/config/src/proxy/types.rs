@@ -456,6 +456,24 @@ pub struct HttpProxyOpts {
     pub headers: IndexMap<String, String>,
 }
 
+/// mihomo's `TrustTunnelOption` (`adapter/outbound/trusttunnel.go`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TrustTunnelOpts {
+    pub server: String,
+    pub port: u16,
+    pub username: String,
+    pub password: String,
+    pub tls: TlsOpts,
+    pub health_check: bool,
+    pub quic: bool,
+    pub congestion_controller: String,
+    pub cwnd: u32,
+    pub bbr_profile: String,
+    pub max_connections: u32,
+    pub min_streams: u32,
+    pub max_streams: u32,
+}
+
 /// sing-box's `naive` outbound (`option/naive.go`); mihomo has no such type.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NaiveOpts {
@@ -677,6 +695,7 @@ pub enum ProxyKind {
     Ssh(SshOpts),
     ShadowQuic(Box<ShadowQuicOpts>),
     Naive(Box<NaiveOpts>),
+    TrustTunnel(Box<TrustTunnelOpts>),
     EasyTier(Box<super::EasyTierOpts>),
 }
 
@@ -707,6 +726,7 @@ impl ProxyKind {
             ProxyKind::Ssh(_) => "ssh",
             ProxyKind::ShadowQuic(_) => "shadowquic",
             ProxyKind::Naive(_) => "naive",
+            ProxyKind::TrustTunnel(_) => "trusttunnel",
             ProxyKind::EasyTier(_) => "easytier",
         }
     }
@@ -739,6 +759,7 @@ impl ProxyKind {
             ProxyKind::Ssh(o) => Some((&o.server, o.port)),
             ProxyKind::ShadowQuic(o) => Some((&o.server, o.port)),
             ProxyKind::Naive(o) => Some((&o.server, o.port)),
+            ProxyKind::TrustTunnel(o) => Some((&o.server, o.port)),
         }
     }
 }

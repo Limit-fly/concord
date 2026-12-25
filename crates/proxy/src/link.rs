@@ -467,7 +467,7 @@ fn dial_server(egress: Egress, server: Address) -> DialFn {
     })
 }
 
-fn pool_chain(node: &Arc<str>) -> io::Result<Vec<Arc<str>>> {
+pub(crate) fn pool_chain(node: &Arc<str>) -> io::Result<Vec<Arc<str>>> {
     if pool_dialing(node) {
         return Err(concord_common::CoreError::DialerLoop(node.to_string()).into());
     }

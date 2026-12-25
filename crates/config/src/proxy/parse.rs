@@ -12,6 +12,7 @@ mod easytier;
 mod masque;
 mod naive;
 mod transport;
+mod trusttunnel;
 use self::transport::{shadow_tls_opts, smux_opts, transport};
 mod wireguard;
 use self::wireguard::parse_wireguard;
@@ -54,8 +55,9 @@ pub const T1_PROXY_TYPES: &[&str] = &[
     "gost-relay",
     "naive",
     "easytier",
+    "trusttunnel",
 ];
-pub const T2_PROXY_TYPES: &[&str] = &["tailscale", "zerotier", "sudoku", "trusttunnel"];
+pub const T2_PROXY_TYPES: &[&str] = &["tailscale", "zerotier", "sudoku"];
 
 const T0_NETWORKS: &[&str] = &["ws", "grpc", "h2", "http"];
 const T1_NETWORKS: &[&str] = &["xhttp", "httpupgrade"];
@@ -247,6 +249,7 @@ fn parse_typed(
         "ssh" => ProxyKind::Ssh(parse_ssh(f)?),
         "shadowquic" => ProxyKind::ShadowQuic(Box::new(parse_shadowquic(f)?)),
         "naive" => ProxyKind::Naive(Box::new(naive::parse(f, caps)?)),
+        "trusttunnel" => ProxyKind::TrustTunnel(Box::new(trusttunnel::parse(f, caps)?)),
         "easytier" => ProxyKind::EasyTier(Box::new(easytier::parse(f)?)),
         _ => return quarantine(format!("unknown proxy type '{type_name}'")),
     };
@@ -1024,7 +1027,7 @@ mod tests {
 
     #[test]
     fn unsupported_things_are_quarantined_not_rejected() {
-        for kind in ["zerotier", "sudoku", "trusttunnel"] {
+        for kind in ["zerotier", "sudoku"] {
             let reason = quarantined(json!({"name": "n", "type": kind}));
             assert!(reason.contains(kind), "{reason}");
         }

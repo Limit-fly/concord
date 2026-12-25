@@ -1,12 +1,25 @@
 pub(crate) use concord_common::sync::lock;
 use std::io;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::ctx::BuildError;
 
 pub(crate) fn unix_secs(time: SystemTime) -> u64 {
     time.duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+/// `future`, failing with `TimedOut` once `wait` is over.
+pub(crate) async fn bounded<T>(
+    wait: Option<Duration>,
+    future: impl Future<Output = io::Result<T>>,
+) -> io::Result<T> {
+    match wait {
+        Some(wait) => tokio::time::timeout(wait, future)
+            .await
+            .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?,
+        None => future.await,
+    }
 }
 
 pub(crate) fn invalid_data(message: &str) -> io::Error {
