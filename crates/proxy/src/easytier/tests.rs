@@ -435,6 +435,7 @@ mod behind_a_proxy {
         Address, BoxStream, DialCx, Initiator, NodeDialer, PacketBuf, PacketSession, Stream,
     };
     use concord_easytier_host::{Host, Io, Notifier, Open};
+    use futures_util::FutureExt;
     use serde_json::json;
     use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
     use tokio::sync::{Notify, oneshot};
@@ -615,6 +616,7 @@ mod behind_a_proxy {
     #[derive(Default)]
     struct Full {
         senders: Waiters,
+        broken: AtomicBool,
     }
 
     impl PacketSession for Full {
@@ -625,6 +627,9 @@ mod behind_a_proxy {
             _: &mut PacketBuf,
             _: &Address,
         ) -> Poll<io::Result<()>> {
+            if self.broken.load(Ordering::SeqCst) {
+                return Poll::Ready(Err(io::ErrorKind::ConnectionReset.into()));
+            }
             self.senders.register(ticket, cx.waker());
             Poll::Pending
         }
@@ -634,8 +639,9 @@ mod behind_a_proxy {
         }
     }
 
-    /// `end` runs on a socket whose send to [`peer`] waits on its carrier.
-    async fn waiters_left_after(end: impl FnOnce(&Arc<Handles>, i64)) -> usize {
+    /// `end` runs on a socket whose send to [`peer`] waits on its carrier. Returns how many still
+    /// wait there, and whether the node was told to send again.
+    async fn waiters_left_after(end: impl FnOnce(&Arc<Handles>, i64, &Full)) -> (usize, bool) {
         let front = Arc::new(Front::default());
         let session = Arc::new(Full::default());
         *lock(&front.session) = Some(session.clone());
@@ -649,26 +655,98 @@ mod behind_a_proxy {
         assert_eq!(send(), Io::Again);
         assert_eq!(session.senders.take().len(), 1, "the send did not wait");
         assert_eq!(send(), Io::Again);
-        end(&handles, socket);
-        session.senders.take().len()
+        end(&handles, socket, &session);
+        let woken = writable.notified().now_or_never().is_some();
+        (session.senders.take().len(), woken)
+    }
+
+    /// Its send to port 1 returns only once a send to another port has begun.
+    struct Meeting {
+        entered: Notify,
+        other: std::sync::mpsc::Sender<()>,
+        others: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl PacketSession for Meeting {
+        fn poll_send_with(
+            &self,
+            _: &mut Context<'_>,
+            _: Option<&mut Ticket>,
+            _: &mut PacketBuf,
+            to: &Address,
+        ) -> Poll<io::Result<()>> {
+            let met = if to.port() == 1 {
+                self.entered.notify_one();
+                lock(&self.others).recv_timeout(PATIENCE).is_ok()
+            } else {
+                self.other.send(()).is_ok()
+            };
+            Poll::Ready(met.then_some(()).ok_or(io::ErrorKind::TimedOut.into()))
+        }
+
+        fn poll_recv(&self, _: &mut Context<'_>, _: &mut PacketBuf) -> Poll<io::Result<Address>> {
+            Poll::Pending
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_send_to_one_destination_does_not_hold_up_another() {
+        let front = Arc::new(Front::default());
+        let (other, others) = std::sync::mpsc::channel();
+        let session = Arc::new(Meeting {
+            entered: Notify::new(),
+            other,
+            others: Mutex::new(others),
+        });
+        *lock(&front.session) = Some(session.clone());
+        let tracked = Tracked::new();
+        let (notifier, writable) = observed();
+        let handles = Handles::new(notifier, reach(&front), tracked.tasks.clone());
+        let (socket, _) = handles.udp("127.0.0.1:0".parse().unwrap()).unwrap();
+        let send = move |port: u16| {
+            let to = SocketAddr::new([192, 0, 2, 7].into(), port);
+            handles.write(socket, b"x", Some(to))
+        };
+        for port in [1, 2] {
+            assert_eq!(send(port), Io::Again);
+            woken(&writable).await;
+        }
+        let first = tokio::task::spawn_blocking({
+            let send = send.clone();
+            move || send(1)
+        });
+        woken(&session.entered).await;
+        let second = tokio::task::spawn_blocking(move || send(2));
+        assert_eq!(second.await.unwrap(), Io::Done(1));
+        assert_eq!(first.await.unwrap(), Io::Done(1));
     }
 
     #[tokio::test]
     async fn a_released_socket_withdraws_its_waiting_send() {
-        let left = waiters_left_after(|handles, socket| handles.release(socket)).await;
+        let (left, _) = waiters_left_after(|handles, socket, _| handles.release(socket)).await;
         assert_eq!(left, 0);
     }
 
     #[tokio::test]
-    async fn an_evicted_destination_withdraws_its_waiting_send() {
-        let left = waiters_left_after(|handles, socket| {
+    async fn an_evicted_destination_withdraws_and_wakes_its_waiting_send() {
+        let after = waiters_left_after(|handles, socket, _| {
             for port in (1..).take(VIA_PATHS) {
                 let to = SocketAddr::new([192, 0, 2, 8].into(), port);
                 assert_eq!(handles.write(socket, b"x", Some(to)), Io::Again);
             }
         })
         .await;
-        assert_eq!(left, 0);
+        assert_eq!(after, (0, true));
+    }
+
+    #[tokio::test]
+    async fn a_failed_send_wakes_another_waiting_on_the_same_destination() {
+        let after = waiters_left_after(|handles, socket, session| {
+            session.broken.store(true, Ordering::SeqCst);
+            assert_eq!(handles.write(socket, b"x", Some(peer())), Io::Failed);
+        })
+        .await;
+        assert_eq!(after, (0, true));
     }
 
     struct HalfClose(Arc<Mutex<Option<io::Result<()>>>>);
@@ -729,6 +807,84 @@ mod behind_a_proxy {
         assert_eq!(handles.shutdown(handle), Io::Failed);
         *lock(&answer) = Some(Ok(()));
         assert_eq!(handles.shutdown(handle), Io::Done(()));
+    }
+
+    /// Closes every handle while it is polled, and reports whether it was dropped in a runtime.
+    struct ClosedInUse {
+        handles: Arc<Handles>,
+        dropped: std::sync::mpsc::Sender<bool>,
+    }
+
+    impl Drop for ClosedInUse {
+        fn drop(&mut self) {
+            let _ = self
+                .dropped
+                .send(tokio::runtime::Handle::try_current().is_ok());
+        }
+    }
+
+    impl AsyncRead for ClosedInUse {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            _: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            self.handles.close_all();
+            Poll::Pending
+        }
+    }
+
+    impl AsyncWrite for ClosedInUse {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            _: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            self.handles.close_all();
+            Poll::Pending
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            self.handles.close_all();
+            Poll::Pending
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Pending
+        }
+    }
+
+    impl Stream for ClosedInUse {}
+
+    #[tokio::test]
+    async fn a_stream_closed_during_a_call_is_dropped_in_the_runtime() {
+        let calls: [fn(&Arc<Handles>, i64); 3] = [
+            |handles, handle| assert_eq!(handles.read(handle, &mut [0]), Io::Again),
+            |handles, handle| assert_eq!(handles.write(handle, b"x", None), Io::Again),
+            |handles, handle| assert_eq!(handles.flush(handle), Io::Again),
+        ];
+        for call in calls {
+            let front = Arc::new(Front::default());
+            let (give, dial) = oneshot::channel();
+            *lock(&front.dial) = Some(dial);
+            let tracked = Tracked::new();
+            let handles = Handles::new(Notifier::detached(), reach(&front), tracked.tasks.clone());
+            let (handle, _) = handles.connect(peer());
+            let (dropped, in_runtime) = std::sync::mpsc::channel();
+            let stream = ClosedInUse {
+                handles: handles.clone(),
+                dropped,
+            };
+            assert!(give.send(Box::new(stream) as BoxStream).is_ok());
+            assert!(matches!(
+                answered(|| handles.connected(handle)).await,
+                Io::Done(_)
+            ));
+            std::thread::spawn(move || call(&handles, handle))
+                .join()
+                .unwrap();
+            assert_eq!(in_runtime.try_recv(), Ok(true));
+        }
     }
 
     #[tokio::test]

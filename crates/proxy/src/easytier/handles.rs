@@ -97,7 +97,12 @@ struct ViaUdp {
 
 #[derive(Default)]
 struct Paths {
-    open: HashMap<SocketAddr, Path>,
+    open: HashMap<SocketAddr, Destination>,
+    used: u64,
+}
+
+struct Destination {
+    path: Arc<Path>,
     used: u64,
 }
 
@@ -105,9 +110,8 @@ struct Paths {
 /// opens the session and reads from it reports into `carrier`.
 struct Path {
     carrier: Arc<Mutex<Carrier>>,
-    used: u64,
     task: AbortHandle,
-    ticket: Ticket,
+    ticket: Mutex<Ticket>,
 }
 
 impl Drop for Path {
@@ -161,6 +165,7 @@ impl Handles {
         (handle, resource)
     }
 
+    /// Enter `tasks` first: this may be the last reference, and some transports spawn as they close.
     fn get(&self, handle: i64) -> Option<Arc<Resource>> {
         lock(&self.table).open.get(&handle).cloned()
     }
@@ -232,6 +237,7 @@ impl Handles {
     }
 
     pub(super) fn connected(&self, handle: i64) -> Io<(SocketAddr, SocketAddr)> {
+        let _context = self.tasks.enter();
         let Some(resource) = self.get(handle) else {
             return Io::Closed;
         };
@@ -246,13 +252,13 @@ impl Handles {
     }
 
     pub(super) fn accept(&self, handle: i64) -> Io<(i64, SocketAddr, SocketAddr)> {
+        let _context = self.tasks.enter();
         let Some(resource) = self.get(handle) else {
             return Io::Closed;
         };
         let Kind::Listener(listener) = &resource.kind else {
             return Io::Failed;
         };
-        let _context = self.tasks.enter();
         let mut cx = Context::from_waker(&resource.wakers.read);
         match listener.poll_accept(&mut cx) {
             Poll::Pending => Io::Again,
@@ -273,10 +279,10 @@ impl Handles {
     }
 
     pub(super) fn read(&self, handle: i64, buf: &mut [u8]) -> Io<(usize, Option<SocketAddr>)> {
+        let _context = self.tasks.enter();
         let Some(resource) = self.get(handle) else {
             return Io::Closed;
         };
-        let _context = self.tasks.enter();
         let mut cx = Context::from_waker(&resource.wakers.read);
         match &resource.kind {
             Kind::Tcp(stream) => {
@@ -332,10 +338,10 @@ impl Handles {
         data: &[u8],
         to: Option<SocketAddr>,
     ) -> Io<usize> {
+        let _context = self.tasks.enter();
         let Some(resource) = self.get(handle) else {
             return Io::Closed;
         };
-        let _context = self.tasks.enter();
         let mut cx = Context::from_waker(&resource.wakers.write);
         match (&resource.kind, to) {
             (Kind::Tcp(stream), _) => {
@@ -371,70 +377,89 @@ impl Handles {
         let Kind::ViaUdp(socket) = &resource.kind else {
             return Io::Failed;
         };
-        let mut paths = lock(&socket.paths);
-        paths.used += 1;
-        let now = paths.used;
-        let Some(path) = paths.open.get_mut(&to) else {
-            let oldest = (paths.open.len() >= VIA_PATHS)
-                .then(|| paths.open.iter().min_by_key(|(_, path)| path.used))
-                .flatten()
-                .map(|(peer, _)| *peer);
-            let evicted = oldest.and_then(|peer| paths.open.remove(&peer));
-            let carrier = Arc::new(Mutex::new(Carrier::Opening));
-            let task = self.tasks.spawn(carry(
-                Arc::downgrade(self),
-                handle,
-                to,
-                Arc::downgrade(&carrier),
-            ));
-            paths.open.insert(
-                to,
-                Path {
-                    carrier,
-                    used: now,
-                    task: task.abort_handle(),
-                    ticket: Ticket::default(),
-                },
-            );
-            drop(paths);
-            if evicted.is_some() {
-                // A send may be waiting on the evicted destination, which now reports nothing.
-                self.notifier.ready(handle, false, true);
-            }
+        let Some(path) = self.path_or_open(handle, socket, to) else {
             return Io::Again;
         };
-        path.used = now;
         let session = match &*lock(&path.carrier) {
             Carrier::Opening => return Io::Again,
             Carrier::Open(session) => Some(session.clone()),
             Carrier::Ended => None,
         };
         let Some(session) = session else {
-            paths.open.remove(&to);
+            self.forget(handle, socket, to, &path);
             return Io::Failed;
         };
         let mut packet = PacketBuf::with_headroom(session.headroom());
         packet.extend_from_slice(data);
         let mut cx = Context::from_waker(&resource.wakers.write);
-        // Polled under `paths`: an eviction before this returned would take the waker back out,
-        // and the node would wait for a wake that never comes.
+        // An eviction's `ready` may precede this registration; the node listens before it calls.
         let sent = session.poll_send_with(
             &mut cx,
-            Some(&mut path.ticket),
+            Some(&mut *lock(&path.ticket)),
             &mut packet,
             &Address::Socket(to),
         );
-        let failed = match &sent {
-            Poll::Ready(Err(_)) => paths.open.remove(&to),
-            _ => None,
-        };
-        drop(paths);
-        drop(failed);
         match sent {
             Poll::Pending => Io::Again,
             Poll::Ready(Ok(())) => Io::Done(data.len()),
-            Poll::Ready(Err(_)) => Io::Failed,
+            Poll::Ready(Err(_)) => {
+                self.forget(handle, socket, to, &path);
+                Io::Failed
+            }
         }
+    }
+
+    fn path_or_open(
+        self: &Arc<Self>,
+        handle: i64,
+        socket: &ViaUdp,
+        to: SocketAddr,
+    ) -> Option<Arc<Path>> {
+        let mut paths = lock(&socket.paths);
+        paths.used += 1;
+        let used = paths.used;
+        if let Some(open) = paths.open.get_mut(&to) {
+            open.used = used;
+            return Some(open.path.clone());
+        }
+        let oldest = (paths.open.len() >= VIA_PATHS)
+            .then(|| paths.open.iter().min_by_key(|(_, open)| open.used))
+            .flatten()
+            .map(|(peer, _)| *peer);
+        let evicted = oldest.and_then(|peer| paths.open.remove(&peer));
+        let carrier = Arc::new(Mutex::new(Carrier::Opening));
+        let task = self.tasks.spawn(carry(
+            Arc::downgrade(self),
+            handle,
+            to,
+            Arc::downgrade(&carrier),
+        ));
+        let path = Arc::new(Path {
+            carrier,
+            task: task.abort_handle(),
+            ticket: Mutex::default(),
+        });
+        paths.open.insert(to, Destination { path, used });
+        drop(paths);
+        if evicted.is_some() {
+            // A send may be waiting on the evicted destination, which now reports nothing.
+            drop(evicted);
+            self.notifier.ready(handle, false, true);
+        }
+        None
+    }
+
+    fn forget(&self, handle: i64, socket: &ViaUdp, to: SocketAddr, path: &Arc<Path>) {
+        let forgotten = {
+            let mut paths = lock(&socket.paths);
+            let current = paths.open.get(&to);
+            if !current.is_some_and(|open| Arc::ptr_eq(&open.path, path)) {
+                return;
+            }
+            paths.open.remove(&to)
+        };
+        drop(forgotten);
+        self.notifier.ready(handle, false, true);
     }
 
     pub(super) fn flush(&self, handle: i64) -> Io<()> {
@@ -450,13 +475,13 @@ impl Handles {
         handle: i64,
         poll: impl FnOnce(Pin<&mut BoxStream>, &mut Context<'_>) -> Poll<io::Result<()>>,
     ) -> Io<()> {
+        let _context = self.tasks.enter();
         let Some(resource) = self.get(handle) else {
             return Io::Closed;
         };
         let Kind::Tcp(stream) = &resource.kind else {
             return Io::Failed;
         };
-        let _context = self.tasks.enter();
         let mut cx = Context::from_waker(&resource.wakers.write);
         let mut stream = lock(stream);
         let Stream::Open { io, .. } = &mut *stream else {
@@ -471,7 +496,6 @@ impl Handles {
 
     pub(super) fn release(&self, handle: i64) {
         let released = lock(&self.table).open.remove(&handle);
-        // Some transports spawn as they close.
         let _context = self.tasks.enter();
         drop(released);
     }

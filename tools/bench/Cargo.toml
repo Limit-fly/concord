@@ -53,7 +53,9 @@ windows-sys = { workspace = true, features = [
 serde_json = { workspace = true }
 
 [dev-dependencies]
+concord-config = { workspace = true }
 concord-ipc = { workspace = true }
+concord-proto = { workspace = true }
 tokio = { workspace = true, features = ["full", "test-util"] }
 
 [lints]

@@ -323,7 +323,10 @@ fn apply_params(launch: &Launch<'_>, profile: &Path) -> Value {
     // A baseline built before `source` reads `profile` and `overlay`; each core ignores the
     // fields of the other.
     json!({
-        "source": {"merged": {"path": path, "overlay": overlay}},
+        "source": {"compose": {"compose": {
+            "source": {"path": path},
+            "patch": [{"op": "merge", "path": "", "value": overlay}],
+        }}},
         "profile": {"path": path},
         "overlay": overlay,
     })
@@ -568,6 +571,9 @@ pub async fn echo_once(entry: Entry, target: SocketAddr) -> std::io::Result<()> 
 
 #[cfg(test)]
 mod tests {
+    use concord_config::compose::Recipe;
+    use concord_proto::types::{ApplySource, ConfigApplyParams};
+
     use super::*;
 
     fn singbox(
@@ -644,6 +650,15 @@ mod tests {
         assert!(!launch.profile.contains("mesh"));
         assert!(!launch.profile.contains("proxies"));
         let params = apply_params(&launch, Path::new("profile.yaml"));
+        let ApplySource::Compose { compose, .. } =
+            serde_json::from_value::<ConfigApplyParams>(params.clone())
+                .unwrap()
+                .source
+        else {
+            panic!("the profile is not applied as a recipe");
+        };
+        assert_eq!(compose["patch"][0]["value"], params["overlay"]);
+        Recipe::from_value(compose).unwrap();
         assert_eq!(params["profile"], json!({"path": "profile.yaml"}));
         assert_eq!(
             params["overlay"]["mesh"],

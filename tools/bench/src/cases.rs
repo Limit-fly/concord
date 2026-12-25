@@ -663,8 +663,7 @@ pub fn write_certs(dir: &Path, server: IpAddr) -> std::io::Result<()> {
     crate::openvpn::write_pki(dir)
 }
 
-/// Concord's `mesh` section for the case. It goes in the `config.apply` overlay: a profile
-/// applied with an overlay contributes only its nodes, groups and rules.
+/// Concord's `mesh` section for the case, which goes in the `config.apply` overlay as the app sets it.
 pub fn mesh_section(case: &Case) -> Option<Value> {
     if !case.tailscale {
         return None;

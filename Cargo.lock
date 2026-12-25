@@ -427,8 +427,10 @@ version = "0.1.1"
 dependencies = [
  "bytes",
  "clap",
+ "concord-config",
  "concord-easytier-host",
  "concord-ipc",
+ "concord-proto",
  "concord-test-support",
  "concord-tsnet",
  "h3",
