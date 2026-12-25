@@ -1,17 +1,10 @@
 use super::super::tunnel::parse_networks;
-use super::{R, server_tls, skip, user_list};
-use crate::congestion::congestion_controller;
+use super::{R, client_auth_type, server_tls, skip, user_list};
+use crate::congestion::{bbr_profile, congestion_controller};
 use crate::error::ConfigError;
 use crate::lenient::Fields;
 use crate::listener::{Binds, ClientAuth, NaiveServer, TcpTls};
 use crate::report::Cause;
-
-const CLIENT_AUTH: [&str; 4] = [
-    "request",
-    "require-any",
-    "verify-if-given",
-    "require-and-verify",
-];
 
 /// mihomo refuses here what its other listeners let pass (`listener/naive/server.go:55-121`):
 /// half a certificate pair, an unknown client-auth type and a verification without a CA.
@@ -39,7 +32,7 @@ pub(super) fn naive_server(f: &mut Fields<'_>, binds: &Binds) -> R<NaiveServer> 
         return skip("naive: certificate and private-key must be set together");
     }
     let client_auth = f.string("client-auth-type")?;
-    if !client_auth.is_empty() && !CLIENT_AUTH.contains(&client_auth.as_str()) {
+    if !client_auth.is_empty() && client_auth_type(&client_auth).is_none() {
         return skip(format!("naive: invalid client-auth-type {client_auth:?}"));
     }
     let tls = server_tls(f)?;
@@ -84,6 +77,6 @@ pub(super) fn naive_server(f: &mut Fields<'_>, binds: &Binds) -> R<NaiveServer> 
         networks,
         congestion: congestion_controller(f)?,
         cwnd: f.loose("cwnd", 0)?,
-        bbr_profile: f.string("bbr-profile")?,
+        bbr_profile: bbr_profile(f)?,
     })
 }

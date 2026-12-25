@@ -199,6 +199,7 @@ fn ios_mitm() -> Option<HostCeilings> {
             script_body: IOS_MITM_BODY,
         },
         store: IOS_MITM_STORE,
+        module: concord_config::mitm::module::ModuleLimit::of(Platform::Ios),
         upstream_windows,
     })
 }

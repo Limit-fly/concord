@@ -2,7 +2,7 @@ use std::fmt;
 
 use serde::{Deserialize, Deserializer};
 
-use crate::error::{ConfigError, Result};
+use concord_config::{ConfigError, Result};
 
 /// A JSON Pointer (RFC 6901). The empty pointer is the document itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,16 +74,6 @@ fn unescape(segment: &str) -> Option<String> {
         }
     }
     Some(out)
-}
-
-/// The pointer text of `segments`.
-pub fn text_of<S: AsRef<str>>(segments: &[S]) -> String {
-    let mut out = String::new();
-    for segment in segments {
-        out.push('/');
-        out.push_str(&segment.as_ref().replace('~', "~0").replace('/', "~1"));
-    }
-    out
 }
 
 impl fmt::Display for Pointer {

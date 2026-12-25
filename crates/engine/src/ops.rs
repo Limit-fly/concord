@@ -3,6 +3,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use concord_config::mitm::module::ModuleLimit;
 use concord_config::proxy::ProxyParse;
 use concord_config::{
     Capabilities, Map, Platform, crypt, filter, parse_proxy, parse_raw, share_link,
@@ -109,6 +110,12 @@ pub struct LoadContext {
     pub home: Option<Arc<HomeDir>>,
     pub platform: Platform,
     pub mitm: Option<crate::host::HostCeilings>,
+}
+
+impl LoadContext {
+    pub(crate) fn module_limit(&self) -> ModuleLimit {
+        self.mitm.map(|host| host.module).unwrap_or_default()
+    }
 }
 
 /// Why applying the profile at `path` would refuse it, as far as loading goes; building the

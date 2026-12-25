@@ -139,6 +139,7 @@ causes! {
     DhcpAsSystem: "dhcp_as_system", All;
     ListenerSkipped: "listener_skipped", All;
     ListenerWithoutTls: "listener_option", All;
+    ListenerClientAuth: "listener_option", All;
     HostSetting: "not_applied", All;
     HostNodeOption: "proxy_option", All;
     HostListenerOption: "listener_option", All;

@@ -1,9 +1,9 @@
 use super::*;
 
-pub(super) fn parse(f: &mut Fields<'_>, caps: &Capabilities) -> R<TrustTunnelOpts> {
+pub(super) fn parse(f: &mut Fields<'_>) -> R<TrustTunnelOpts> {
     let (server, port) = server_port(f)?;
     let quic = f.boolean("quic")?;
-    let mut tls = tls_without_reality(f, "sni", caps)?;
+    let mut tls = tls_without_reality(f, "sni")?;
     tls.enabled = true;
     let required = if quic { "h3" } else { "h2" };
     if tls.alpn.is_empty() {
@@ -23,7 +23,7 @@ pub(super) fn parse(f: &mut Fields<'_>, caps: &Capabilities) -> R<TrustTunnelOpt
         quic,
         congestion_controller: congestion_controller(f)?,
         cwnd: f.loose("cwnd", 0)?,
-        bbr_profile: f.string("bbr-profile")?,
+        bbr_profile: bbr_profile(f)?,
         max_connections: f.loose("max-connections", 0)?,
         min_streams: f.loose("min-streams", 0)?,
         max_streams: f.loose("max-streams", 0)?,

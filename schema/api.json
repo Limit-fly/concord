@@ -6394,7 +6394,7 @@
             "string",
             "null"
           ],
-          "description": "The expression as compiled, without the quotes around it."
+          "description": "The expression without the quotes around it, or the name of the file that holds it."
         }
       },
       "required": [
@@ -6666,6 +6666,11 @@
           "type": "string",
           "description": "The language requirement expressions read, as `zh-Hans`.",
           "default": ""
+        },
+        "systemVersion": {
+          "type": "string",
+          "description": "The system's version requirement expressions read, as\n`Version 17.4.1 (Build 21E236)`; empty when it is not known.",
+          "default": ""
         }
       },
       "required": [
@@ -6870,7 +6875,7 @@
           "required": [
             "reason"
           ],
-          "description": "`#!requirement` cannot be read."
+          "description": "`#!requirement` cannot be read, or turns on a value Concord does not know."
         }
       ]
     },
@@ -7397,7 +7402,7 @@
         {
           "type": "string",
           "const": "requirementUnreadable",
-          "description": "A line requirement that cannot be read."
+          "description": "A line requirement that cannot be read, or that turns on a value Concord does not know,\nwhich `detail` then names."
         },
         {
           "type": "string",

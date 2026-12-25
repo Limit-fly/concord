@@ -213,18 +213,21 @@ impl MitmService {
         arguments: &BTreeMap<String, String>,
         attachments: &BTreeMap<String, String>,
         language: String,
+        system_version: String,
     ) -> Result<ModuleView, Failure> {
-        let environment = Environment::current(language);
+        let active = self.active()?;
+        let environment = Environment::current(language, system_version);
         let input = ModuleInput {
             arguments,
             attachments,
             environment: &environment,
+            limit: active.mitm.module_limit(),
         };
-        let active = self.active()?;
         let index = active.store.index_to_read();
-        Ok(active
+        active
             .mitm
-            .read_module(text, &input, |url| store::stored_in(&index, url)))
+            .read_module(text, &input, |url| store::stored_in(&index, url))
+            .map_err(|err| Failure::InvalidArguments(err.to_string()))
     }
 
     pub async fn run_script(&self, name: &str) -> Result<ScriptOutput, Failure> {

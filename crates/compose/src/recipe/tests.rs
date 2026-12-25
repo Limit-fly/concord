@@ -7,8 +7,12 @@
 
 use serde_json::{Value, json};
 
+use concord_config::yaml::ParsedDocument;
+use concord_config::{LoadOptions, RawConfig, keys, load_raw, read_document};
+
+use super::entry::Edit;
+use super::pointer::Pointer;
 use super::*;
-use crate::raw::RawConfig;
 
 fn document(yaml: &str) -> ParsedDocument {
     read_document(yaml.as_bytes()).unwrap()
@@ -18,11 +22,10 @@ fn patch(entries: Value) -> Vec<PatchEntry> {
     serde_json::from_value(entries).unwrap()
 }
 
-fn patched(yaml: &str, entries: Value) -> Result<(ParsedDocument, Report)> {
+fn patched(yaml: &str, entries: Value) -> Result<ParsedDocument> {
     let mut doc = document(yaml);
-    let mut report = Report::default();
-    apply_patch(&mut doc, &patch(entries), Vec::new(), &mut report)?;
-    Ok((doc, report))
+    apply_patch(&mut doc, &patch(entries), Vec::new())?;
+    Ok(doc)
 }
 
 fn root_of(doc: &ParsedDocument) -> Value {
@@ -37,7 +40,6 @@ fn root_of(doc: &ParsedDocument) -> Value {
 fn a_pointer_unescapes_its_segments_and_names_a_key() {
     let pointer = Pointer::parse("/dns/nameserver-policy/+.a~1b~0c").unwrap();
     assert_eq!(pointer.segments(), ["dns", "nameserver-policy", "+.a/b~c"]);
-    assert_eq!(text_of(pointer.segments()), pointer.as_str());
     assert!(Pointer::parse("").unwrap().segments().is_empty());
     assert!(Pointer::parse("dns").is_err());
     assert!(Pointer::parse("/a~2").is_err());
@@ -45,7 +47,7 @@ fn a_pointer_unescapes_its_segments_and_names_a_key() {
 
 #[test]
 fn replace_drops_what_the_source_wrote_before_it_is_read() {
-    let (doc, _) = patched(
+    let doc = patched(
         "log-level: 7\nmesh: false\n",
         json!([
             {"op": "replace", "path": "/log-level", "value": "info"},
@@ -60,7 +62,7 @@ fn replace_drops_what_the_source_wrote_before_it_is_read() {
 
 #[test]
 fn replace_makes_the_way_to_a_key_through_values_that_are_not_mappings() {
-    let (doc, _) = patched(
+    let doc = patched(
         "dns: false\n",
         json!([{"op": "replace", "path": "/dns/enable", "value": true}]),
     )
@@ -70,7 +72,7 @@ fn replace_makes_the_way_to_a_key_through_values_that_are_not_mappings() {
 
 #[test]
 fn merge_follows_rfc_7386() {
-    let (doc, _) = patched(
+    let doc = patched(
         "dns:\n  enable: false\n  nameserver: [a]\n  fallback-filter: {geoip: true, ipcidr: [x]}\n",
         json!([{"op": "merge", "path": "/dns", "value": {
             "enable": true,
@@ -87,7 +89,7 @@ fn merge_follows_rfc_7386() {
             "fallback-filter": {"ipcidr": ["x"], "domain": ["d"]},
         }})
     );
-    let (doc, _) = patched(
+    let doc = patched(
         "sniffer: off\n",
         json!([{"op": "merge", "path": "/sniffer", "value": {"enable": true}}]),
     )
@@ -107,7 +109,7 @@ fn merge_follows_rfc_7386() {
         json!({"op": "merge", "path": "/rule-providers", "value": {}}),
         json!({"op": "merge", "path": "/rule-providers/outbound", "value": {}}),
     ] {
-        let (doc, _) = patched(providers, json!([entry])).unwrap();
+        let doc = patched(providers, json!([entry])).unwrap();
         assert_eq!(root_of(&doc), root_of(&document(providers)), "{entry}");
     }
 }
@@ -133,7 +135,7 @@ fn a_list_written_as_one_value_takes_items_as_a_list_of_that_value() {
         ),
     ] {
         let entry = json!([{"op": op, "path": path, "value": ["2.0.0.0/8"]}]);
-        let (doc, _) = patched(tun, entry).unwrap();
+        let doc = patched(tun, entry).unwrap();
         let key = path.rsplit('/').next().unwrap();
         assert_eq!(root_of(&doc)["tun"][key], wanted, "{op} {path}");
     }
@@ -141,7 +143,7 @@ fn a_list_written_as_one_value_takes_items_as_a_list_of_that_value() {
 
 #[test]
 fn lists_take_items_first_or_last_and_refuse_a_value_that_is_not_a_list() {
-    let (doc, _) = patched(
+    let doc = patched(
         "rules:\n  - MATCH,DIRECT\ntun:\n  route-exclude-address: [a]\n",
         json!([
             {"op": "prepend", "path": "/rules", "value": ["DOMAIN,a.com,REJECT"]},
@@ -174,7 +176,7 @@ fn lists_take_items_first_or_last_and_refuse_a_value_that_is_not_a_list() {
 
 #[test]
 fn delete_leaves_a_missing_key_alone_and_entries_apply_in_order() {
-    let (doc, _) = patched(
+    let doc = patched(
         "a: 1\n",
         json!([
             {"op": "delete", "path": "/b/c"},
@@ -193,22 +195,9 @@ fn source_permissions_leave_proxy_ports_and_dns_to_the_host() {
                 dns: {listen: '127.0.0.1:1053'}\ntun: {enable: true}\nexternal-controller: ':9090'\n\
                 external-controller-tls: ':9091'\nexternal-controller-unix: sock\nexternal-controller-pipe: pipe\n";
     let mut doc = document(yaml);
-    let mut report = Report::default();
-    restrict_source(&mut doc.root, &untrusted(), &mut report);
+    assert!(restrict_source(&mut doc.root, &untrusted()).is_empty());
     assert_eq!(root_of(&doc), root_of(&document(yaml)));
-    assert_eq!(report, Report::default());
-    withhold_host_effects(&mut doc.root, &mut report);
-    assert_eq!(
-        report.host_effects,
-        [
-            "/tun/enable",
-            "/external-controller",
-            "/external-controller-tls",
-            "/external-controller-unix",
-            "/external-controller-pipe",
-            "/dns/listen"
-        ]
-    );
+    withhold_host_effects(&mut doc.root);
     assert_eq!(
         root_of(&doc),
         json!({
@@ -217,7 +206,6 @@ fn source_permissions_leave_proxy_ports_and_dns_to_the_host() {
             "external-controller-tls":"", "external-controller-unix":"", "external-controller-pipe":""
         })
     );
-    assert_eq!(report.inbounds, 0);
 }
 
 fn untrusted() -> Source {
@@ -270,19 +258,18 @@ fn subscription_and_safe_mode_match_the_host_for_each_service() {
         for safe in [false, true] {
             let mut doc = document("{}");
             doc.root.insert(key.into(), value.clone());
-            let mut report = Report::default();
             let source = Source {
                 inbounds: safe,
                 system: safe,
                 ..untrusted()
             };
-            let losses = restrict_source(&mut doc.root, &source, &mut report);
-            apply_patch(&mut doc, &[], losses, &mut report).unwrap();
+            let losses = restrict_source(&mut doc.root, &source);
+            let inbounds = apply_patch(&mut doc, &[], losses).unwrap();
             if safe {
-                withhold_host_effects(&mut doc.root, &mut report);
+                withhold_host_effects(&mut doc.root);
             }
             assert_eq!(doc.root[key], off, "{key}");
-            assert_eq!(report.inbounds, if safe { 0 } else { count }, "{key}");
+            assert_eq!(inbounds, if safe { 0 } else { count }, "{key}");
         }
     }
 }
@@ -293,7 +280,6 @@ fn system_and_inbound_permissions_are_independent() {
                 iptables: {enable: true}\nntp: {write-to-system: true}\n";
     for system in [false, true] {
         let mut doc = document(yaml);
-        let mut report = Report::default();
         restrict_source(
             &mut doc.root,
             &Source {
@@ -301,7 +287,6 @@ fn system_and_inbound_permissions_are_independent() {
                 inbounds: !system,
                 ..untrusted()
             },
-            &mut report,
         );
         assert_eq!(
             doc.root["listeners"],
@@ -310,26 +295,14 @@ fn system_and_inbound_permissions_are_independent() {
         assert_eq!(doc.root.contains_key("tls"), system);
         assert_eq!(doc.root["iptables"]["enable"], system);
         assert_eq!(doc.root["ntp"]["write-to-system"], system);
-        if !system {
-            assert_eq!(
-                report.removed,
-                [
-                    "/iptables",
-                    "/ntp/write-to-system",
-                    "/tls/custom-certificates",
-                    "/tls/custom-certifactes"
-                ]
-            );
-        }
     }
 }
 
-fn restricted(yaml: &str, entries: Value) -> Report {
+/// How many inbounds `yaml` is not given once `entries` are set over it.
+fn restricted(yaml: &str, entries: Value) -> usize {
     let mut doc = document(yaml);
-    let mut report = Report::default();
-    let losses = restrict_source(&mut doc.root, &untrusted(), &mut report);
-    apply_patch(&mut doc, &patch(entries), losses, &mut report).unwrap();
-    report
+    let losses = restrict_source(&mut doc.root, &untrusted());
+    apply_patch(&mut doc, &patch(entries), losses).unwrap()
 }
 
 #[test]
@@ -357,33 +330,28 @@ fn only_settings_taken_over_by_the_patch_leave_the_count() {
         ),
         (json!({"op":"append","path":"/listeners","value":["z"]}), 4),
     ] {
-        let report = restricted(yaml, json!([entry]));
-        assert_eq!(report.inbounds, count, "{entry}");
-        assert_eq!(report.removed, ["/listeners", "/ss-config", "/tuic-server"]);
+        assert_eq!(restricted(yaml, json!([entry])), count, "{entry}");
     }
 }
 
 #[test]
 fn a_host_that_supplies_the_mesh_and_ports_loses_no_inbounds() {
     let yaml = "mixed-port: 7890\ndns: {listen: ':53'}\nmesh: {tailscale: {enable: true, inbound: {tcp: [22]}}}\n";
-    assert_eq!(restricted(yaml, json!([])).inbounds, 1);
+    assert_eq!(restricted(yaml, json!([])), 1);
     for mesh in [
         json!({"op":"delete","path":"/mesh"}),
         json!({"op":"replace","path":"/mesh","value":{"tailscale":{"enable":true}}}),
     ] {
         let mut doc = document(yaml);
-        let mut report = Report::default();
-        let losses = restrict_source(&mut doc.root, &untrusted(), &mut report);
+        let losses = restrict_source(&mut doc.root, &untrusted());
         assert_eq!(doc.root["mesh"], json!({"tailscale":{"enable":true}}));
-        apply_patch(
+        let inbounds = apply_patch(
             &mut doc,
             &patch(json!([mesh,{"op":"replace","path":"/mixed-port","value":0}])),
             losses,
-            &mut report,
         )
         .unwrap();
-        assert_eq!(report.removed, ["/mesh/tailscale/inbound"]);
-        assert_eq!(report.inbounds, 0);
+        assert_eq!(inbounds, 0);
         assert_eq!(doc.root["dns"]["listen"], ":53");
         assert_eq!(doc.root["mixed-port"], 0);
     }
@@ -393,20 +361,18 @@ fn a_host_that_supplies_the_mesh_and_ports_loses_no_inbounds() {
 fn a_source_trusted_with_everything_keeps_what_it_wrote() {
     let yaml = "listeners: [{name: a}]\niptables: {enable: true}\nmixed-port: 7890\n";
     let mut doc = document(yaml);
-    let mut report = Report::default();
     let source = Source {
         path: String::new(),
         inbounds: true,
         system: true,
     };
-    restrict_source(&mut doc.root, &source, &mut report);
+    assert!(restrict_source(&mut doc.root, &source).is_empty());
     assert_eq!(root_of(&doc), root_of(&document(yaml)));
-    assert_eq!(report, Report::default());
 }
 
 #[test]
 fn host_effects_are_withheld_whoever_turned_them_on() {
-    let (mut doc, mut report) = patched(
+    let mut doc = patched(
         "tun: {enable: false}\nmixed-port: 7890\ntls: {custom-certificates: [c]}\n",
         json!([
             {"op": "replace", "path": "/tun/enable", "value": true},
@@ -417,7 +383,7 @@ fn host_effects_are_withheld_whoever_turned_them_on() {
         ]),
     )
     .unwrap();
-    withhold_host_effects(&mut doc.root, &mut report);
+    withhold_host_effects(&mut doc.root);
     let root = root_of(&doc);
     assert_eq!(root["tun"]["enable"], json!(false));
     assert_eq!(root["external-controller"], json!(""));
@@ -426,21 +392,11 @@ fn host_effects_are_withheld_whoever_turned_them_on() {
     assert_eq!(root["dns"]["listen"], json!(""));
     assert_eq!(root["mixed-port"], json!(7890));
     assert_eq!(root["tls"], json!({"custom-certificates": ["c"]}));
-    assert_eq!(
-        report.host_effects,
-        [
-            "/tun/enable",
-            "/external-controller",
-            "/listeners",
-            "/mesh/tailscale/inbound",
-            "/dns/listen",
-        ]
-    );
 }
 
 #[test]
 fn an_outbound_reference_takes_the_first_candidate_the_config_defines() {
-    let (doc, report) = patched(
+    let doc = patched(
         "proxies: [{name: HK, type: ss}]\nproxy-groups: [{name: Proxy, type: select}]\nrules: ['MATCH,Proxy']\n",
         json!([
             {"op": "prepend", "path": "/rules", "value": [
@@ -468,12 +424,11 @@ fn an_outbound_reference_takes_the_first_candidate_the_config_defines() {
         root_of(&doc)["mitm"],
         json!({"module-policy": {"a": "Proxy", "b": "REJECT"}})
     );
-    assert_eq!(report.unresolved, ["/rules/2", "/mitm/module-policy/c"]);
 }
 
 #[test]
 fn match_is_the_sources_own_and_without_one_falls_to_direct() {
-    let (doc, _) = patched(
+    let doc = patched(
         "proxies: [{name: HK, type: ss}]\nrules: []\n",
         json!([
             {"op": "append", "path": "/rules", "value": [
@@ -500,7 +455,7 @@ fn the_tailnet_is_an_outbound_only_while_the_profile_turns_it_on() {
         {"rule": "DOMAIN,a.com", "outbound": ["TAILSCALE"], "otherwise": "REJECT"},
     ]}]);
     let on = "mesh: {tailscale: {enable: true, hostname: h}}\nrules: []\n";
-    let (doc, _) = patched(on, rule.clone()).unwrap();
+    let doc = patched(on, rule.clone()).unwrap();
     assert_eq!(doc.rules.as_ref().unwrap(), &["DOMAIN,a.com,TAILSCALE"]);
     RawConfig::from_document(doc).unwrap();
     let mut dialed = rule.as_array().unwrap().clone();
@@ -509,7 +464,7 @@ fn the_tailnet_is_an_outbound_only_while_the_profile_turns_it_on() {
         json!({"op": "replace", "path": "/mesh/tailscale/dialer-proxy",
         "value": {"outbound": ["Gone"], "otherwise": "DIRECT"}}),
     );
-    let (doc, _) = patched(on, Value::Array(dialed)).unwrap();
+    let doc = patched(on, Value::Array(dialed)).unwrap();
     assert_eq!(doc.rules.as_ref().unwrap(), &["DOMAIN,a.com,TAILSCALE"]);
     assert_eq!(root_of(&doc)["mesh"]["tailscale"]["dialer-proxy"], "DIRECT");
     for off in [
@@ -517,7 +472,7 @@ fn the_tailnet_is_an_outbound_only_while_the_profile_turns_it_on() {
         "mesh: {tailscale: {}}\nrules: []\n",
         "rules: []\n",
     ] {
-        let (doc, _) = patched(off, rule.clone()).unwrap();
+        let doc = patched(off, rule.clone()).unwrap();
         assert_eq!(
             doc.rules.as_ref().unwrap(),
             &["DOMAIN,a.com,REJECT"],
@@ -529,7 +484,7 @@ fn the_tailnet_is_an_outbound_only_while_the_profile_turns_it_on() {
 
 #[test]
 fn a_reference_in_any_source_resolves_against_the_patched_document() {
-    let (doc, report) = patched(
+    let doc = patched(
         "proxies: [{name: HK, type: ss}]\nrules: ['MATCH,DIRECT']\n",
         json!([
             {"op": "replace", "path": "/proxies", "value": [{"name": "JP", "type": "ss"}]},
@@ -538,7 +493,6 @@ fn a_reference_in_any_source_resolves_against_the_patched_document() {
     )
     .unwrap();
     assert_eq!(root_of(&doc)["mitm"], json!({"module-policy": {"a": "JP"}}));
-    assert!(report.unresolved.is_empty());
 }
 
 #[test]
@@ -550,14 +504,14 @@ fn a_reference_is_a_rule_in_the_rules_however_an_entry_put_it_there() {
         json!({"op": "replace", "path": "", "value": {"proxies": [{"name": "HK", "type": "ss"}], "rules": [rule]}}),
         json!({"op": "replace", "path": "/rules/0", "value": rule}),
     ] {
-        let (doc, _) = patched(source, json!([entry])).unwrap();
+        let doc = patched(source, json!([entry])).unwrap();
         assert_eq!(doc.rules.as_ref().unwrap(), &["DOMAIN,a.com,HK"], "{entry}");
     }
 }
 
 #[test]
 fn pointers_follow_rfc_6901_for_the_document_and_list_indices() {
-    let (doc, _) = patched(
+    let doc = patched(
         "a: [x, y]\n",
         json!([
             {"op": "replace", "path": "/a/1", "value": "z"},
@@ -566,7 +520,7 @@ fn pointers_follow_rfc_6901_for_the_document_and_list_indices() {
     )
     .unwrap();
     assert_eq!(root_of(&doc), json!({"a": ["x", "z"], "b": 1}));
-    let (doc, _) = patched("a: [x, y]\n", json!([{"op": "delete", "path": "/a/0"}])).unwrap();
+    let doc = patched("a: [x, y]\n", json!([{"op": "delete", "path": "/a/0"}])).unwrap();
     assert_eq!(root_of(&doc), json!({"a": ["y"]}));
     for (entry, path) in [
         (
@@ -592,7 +546,7 @@ fn a_reference_stands_only_where_it_can_be_found_again() {
     let unknown =
         json!([{"op": "replace", "path": "/a", "value": {"outbound": ["x"], "rule": "y"}}]);
     assert!(patched("{}", unknown).is_err());
-    let (doc, report) = patched(
+    let doc = patched(
         "{}",
         json!([
             {"op": "replace", "path": "/a", "value": {"outbound": ["DIRECT"]}},
@@ -601,7 +555,6 @@ fn a_reference_stands_only_where_it_can_be_found_again() {
     )
     .unwrap();
     assert_eq!(root_of(&doc), json!({"a": "kept"}));
-    assert!(report.unresolved.is_empty());
 }
 
 #[test]
@@ -612,7 +565,7 @@ fn an_entry_that_completes_a_rule_makes_it_a_reference() {
         json!({"op": "merge", "path": "/rules/0", "value": {"outbound": ["REJECT"]}}),
         json!({"op": "replace", "path": "/rules/0/outbound", "value": ["REJECT"]}),
     ] {
-        let (doc, _) = patched(source, json!([rule.clone(), completed.clone()])).unwrap();
+        let doc = patched(source, json!([rule.clone(), completed.clone()])).unwrap();
         assert_eq!(
             doc.rules.as_ref().unwrap(),
             &["DOMAIN,a.com,REJECT"],
@@ -620,7 +573,7 @@ fn an_entry_that_completes_a_rule_makes_it_a_reference() {
         );
     }
     let merged = json!([{"op": "merge", "path": "/rules/0", "value": {"rule": "DOMAIN,a.com", "outbound": ["HK"]}}]);
-    let (doc, _) = patched(source, merged).unwrap();
+    let doc = patched(source, merged).unwrap();
     assert_eq!(doc.rules.as_ref().unwrap(), &["DOMAIN,a.com,HK"]);
 }
 
@@ -648,7 +601,7 @@ fn an_entry_edits_a_reference_like_any_value_while_it_stays_whole() {
             "DOMAIN,a.com,DIRECT",
         ),
     ] {
-        let (doc, _) = patched(source, json!([written.clone(), edit.clone()])).unwrap();
+        let doc = patched(source, json!([written.clone(), edit.clone()])).unwrap();
         assert_eq!(
             doc.rules.as_ref().unwrap(),
             &[line, "MATCH,DIRECT"],
@@ -682,7 +635,7 @@ fn an_entry_that_leaves_a_reference_unclear_fails_there() {
 
 #[test]
 fn only_what_an_entry_wrote_is_a_reference() {
-    let (doc, report) = patched(
+    let doc = patched(
         "x: {outbound: [Gone]}\nw: {z: {outbound: [Gone]}}\nrules: ['MATCH,DIRECT']\n",
         json!([
             {"op": "prepend", "path": "/rules", "value": [{"rule": "DOMAIN,a.com", "outbound": ["DIRECT"]}]},
@@ -695,12 +648,11 @@ fn only_what_an_entry_wrote_is_a_reference() {
     assert_eq!(root_of(&doc)["x"], json!({"outbound": ["Gone"]}));
     assert_eq!(root_of(&doc)["w"], json!({"z": {"outbound": ["Gone"]}}));
     assert_eq!(doc.rules.as_ref().unwrap(), &["MATCH,DIRECT"]);
-    assert!(report.unresolved.is_empty());
 }
 
 #[test]
 fn a_reference_keeps_its_place_as_its_list_moves() {
-    let (doc, _) = patched(
+    let doc = patched(
         "proxies: [{name: HK, type: ss}]\nrules: ['MATCH,DIRECT']\n",
         json!([
             {"op": "prepend", "path": "/rules", "value": [{"rule": "DOMAIN,a.com", "outbound": ["HK"]}]},
@@ -718,7 +670,7 @@ fn a_reference_keeps_its_place_as_its_list_moves() {
 
 #[test]
 fn edits_keep_their_meaning_around_references() {
-    let (doc, _) = patched("{}", json!([{"op": "append", "path": "/proxy-groups", "value": [{"name": "G", "type": "select"}]}])).unwrap();
+    let doc = patched("{}", json!([{"op": "append", "path": "/proxy-groups", "value": [{"name": "G", "type": "select"}]}])).unwrap();
     assert_eq!(
         root_of(&doc)["proxy-groups"],
         json!([{"name": "G", "type": "select"}])
@@ -730,13 +682,13 @@ fn edits_keep_their_meaning_around_references() {
         )
         .is_err()
     );
-    let (doc, _) = patched(
+    let doc = patched(
         "log-level: info\n",
         json!([{"op": "delete", "path": "/log-level/x"}]),
     )
     .unwrap();
     assert_eq!(root_of(&doc), json!({"log-level": "info"}));
-    let (doc, _) = patched(
+    let doc = patched(
         "a: 1\n",
         json!([{"op": "replace", "path": "/", "value": 2}]),
     )
@@ -840,14 +792,14 @@ fn an_entry_with_a_condition_applies_only_while_it_holds() {
         ("dns: {enable: false}\n", true),
         ("dns: {enable: true, ipv6: true}\n", false),
     ] {
-        let (doc, _) = patched(yaml, defaults.clone()).unwrap();
+        let doc = patched(yaml, defaults.clone()).unwrap();
         assert_eq!(
             root_of(&doc)["dns"].get("enhanced-mode").is_some(),
             applied,
             "{yaml}"
         );
     }
-    let (doc, _) = patched(
+    let doc = patched(
         "rules: ['MATCH,DIRECT']\n",
         json!([
             {"op": "replace", "path": "/mode", "value": "global"},
@@ -912,14 +864,12 @@ fn a_reference_at_the_top_of_the_document_resolves_as_one_inside() {
             {"op": "replace", "path": "/x/outbound", "value": ["HK"]},
         ]),
     ] {
-        let (doc, report) = patched(source, entries.clone()).unwrap();
+        let doc = patched(source, entries.clone()).unwrap();
         assert_eq!(root_of(&doc)["x"], json!("HK"), "{entries}");
-        assert!(report.unresolved.is_empty(), "{entries}");
     }
     let gone = json!([{"op": "replace", "path": "/x", "value": to("Gone")}]);
-    let (doc, report) = patched(source, gone).unwrap();
+    let doc = patched(source, gone).unwrap();
     assert_eq!(root_of(&doc).get("x"), None);
-    assert_eq!(report.unresolved, ["/x"]);
 }
 
 #[test]
@@ -930,12 +880,9 @@ fn fill_uses_only_declared_defaults_and_preserves_present_values() {
         {"op":"fill","path":"/dns/nameserver"},
         {"op":"fill","path":"/dns/fallback"},
     ]);
-    let (made, _) = patched("dns: {nameserver: null, fallback: []}", entries).unwrap();
+    let made = patched("dns: {nameserver: null, fallback: []}", entries).unwrap();
     let root = root_of(&made);
-    assert_eq!(
-        root["mixed-port"],
-        crate::keys::general_defaults()["mixed-port"]
-    );
+    assert_eq!(root["mixed-port"], keys::general_defaults()["mixed-port"]);
     assert_eq!(
         root["dns"],
         json!({"fallback-filter":{"geoip":false},"nameserver":null,"fallback":[]})
@@ -966,9 +913,9 @@ fn fill_then_append_keeps_dns_overrides_and_precedes_module_replacement() {
         if module {
             source["mitm"] = json!({"enable":true,"modules":[{"name":"dns","text":"[General]\ndns-server = 8.8.8.8\n"}]});
         }
-        let (doc, _) = patched(&source.to_string(), Value::Array(entries)).unwrap();
+        let doc = patched(&source.to_string(), Value::Array(entries)).unwrap();
         let raw = RawConfig::from_document(doc).unwrap();
-        let profile = crate::load_raw(raw, &crate::LoadOptions::default()).unwrap();
+        let profile = load_raw(raw, &LoadOptions::default()).unwrap();
         profile
             .dns
             .nameserver
@@ -977,7 +924,7 @@ fn fill_then_append_keeps_dns_overrides_and_precedes_module_replacement() {
             .collect::<Vec<_>>()
     };
     let enabled = json!({"enable":true});
-    let mut expected = crate::keys::dns_defaults()["nameserver"]
+    let mut expected = keys::dns_defaults()["nameserver"]
         .as_array()
         .unwrap()
         .clone();

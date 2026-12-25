@@ -12,6 +12,7 @@ use crate::geox::GeoConfig;
 use crate::group::{GroupDef, GroupKind, find_group_cycle, parse_with_filter};
 use crate::host_settings;
 use crate::hosts::{HostsConfig, parse_hosts};
+use crate::lenient::Fields;
 use crate::mesh::MeshConfig;
 use crate::mitm::ScriptKind;
 use crate::mitm::modules::{AppliedModule, hosts_with_scripts, script_names};
@@ -41,6 +42,7 @@ pub struct LoadOptions {
     pub age_secret_key: Option<String>,
     /// By name, each module the `mitm` section names by `path`, or why it could not be read.
     pub modules: crate::mitm::modules::ModuleTexts,
+    pub module_limit: crate::mitm::module::ModuleLimit,
 }
 
 #[derive(Clone, Debug)]
@@ -113,7 +115,7 @@ struct Names {
 
 /// The outbounds a profile names without defining them: the built-in ones, and TAILSCALE while
 /// the profile joins the tailnet.
-pub(crate) fn undefined_outbounds(tailnet: bool) -> HashSet<String> {
+pub fn undefined_outbounds(tailnet: bool) -> HashSet<String> {
     let mut known: HashSet<String> = builtin::nodes().map(str::to_string).collect();
     if tailnet {
         known.insert(concord_common::mesh::TAILSCALE.to_string());
@@ -168,7 +170,7 @@ fn parse_provider_proxies(
 ) -> Result<()> {
     for provider in providers {
         let payload = provider.initial_payload();
-        if provider.override_.expr || payload.is_empty() {
+        if payload.is_empty() {
             continue;
         }
         let selected = provider.select_proxies(payload.to_vec()).map_err(|err| {
@@ -486,10 +488,15 @@ fn note_dhcp_upstreams(dns: &DnsConfig, report: &mut LoadReport) {
     }
 }
 
+fn has_expressions(provider: &Map) -> Result<bool> {
+    let over = Fields::tracked(provider, false).sub("override")?;
+    Ok(over.is_some_and(|over| over.has("override-expr")))
+}
+
 pub fn load_raw(mut raw: RawConfig, options: &LoadOptions) -> Result<Profile> {
     let platform = options.capabilities.platform;
     let mut report = std::mem::take(&mut raw.report);
-    let mut modules = crate::mitm::modules::read(&mut raw, &options.modules);
+    let mut modules = crate::mitm::modules::read(&mut raw, &options.modules, options.module_limit);
     let shapes = raw.take_shapes()?;
     let (general, general_notes) = shapes.general;
     let (dns, dns_notes) = shapes.dns.build(general.ipv6)?;
@@ -553,7 +560,7 @@ pub fn load_raw(mut raw: RawConfig, options: &LoadOptions) -> Result<Profile> {
             .map_err(|err| err.prefixed(&format!("parse proxy provider {name} error: ")))?;
         // The expressions can set `dialer-proxy` or `skip-cert-verify`, so its nodes must not run
         // without them.
-        if provider.override_.expr {
+        if has_expressions(&provider.raw)? {
             report.warn(
                 Cause::ProviderEmptied,
                 format!("proxy-providers.{name}"),
@@ -590,7 +597,7 @@ pub fn load_raw(mut raw: RawConfig, options: &LoadOptions) -> Result<Profile> {
     }
 
     let provider_names: HashSet<&str> = rule_providers.iter().map(|p| p.name.as_str()).collect();
-    let mitm = crate::mitm::load(&raw.mitm, &raw.lines.mitm, &mut report);
+    let mitm = crate::mitm::load(&raw.mitm, raw.lines.keys.get("mitm"), &mut report);
     let rule_scripts = script_names(&mitm, &modules.list, ScriptKind::Rule);
     let rules = std::mem::take(&mut raw.rules);
     let ctx = RuleContext {

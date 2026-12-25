@@ -419,7 +419,13 @@ async fn a_fetched_script_of_any_format_reads_as_its_stored_file() {
     let unfetched = rig
         .engine
         .mitm()
-        .read_module(&texts[0], &BTreeMap::new(), &BTreeMap::new(), String::new())
+        .read_module(
+            &texts[0],
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            String::new(),
+            String::new(),
+        )
         .unwrap();
     let issues = &unfetched.issues["script"];
     assert_eq!(issues.len(), 7, "{issues:?}");
@@ -451,7 +457,13 @@ async fn a_fetched_script_of_any_format_reads_as_its_stored_file() {
         let view = rig
             .engine
             .mitm()
-            .read_module(text, &BTreeMap::new(), &BTreeMap::new(), String::new())
+            .read_module(
+                text,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                String::new(),
+                String::new(),
+            )
             .unwrap();
         assert!(view.issues.is_empty(), "{:?}", view.issues);
         assert_eq!(view.views["script"].len(), scripts, "{text}");

@@ -150,9 +150,7 @@ pub(super) fn parse(
         private_key: key(&opts.private_key, "private key")?,
         addrs,
         mtu: options::mtu(opts.mtu, DEFAULT_MTU),
-        keepalive: u16::try_from(opts.persistent_keepalive)
-            .ok()
-            .filter(|secs| *secs != 0),
+        keepalive: Some(opts.persistent_keepalive).filter(|secs| *secs != 0),
         peers,
         congestion: options::congestion(&opts.ip_stack_congestion_controller)?,
         remote_dns: dns_servers(opts.remote_dns_resolve, &opts.dns)?,

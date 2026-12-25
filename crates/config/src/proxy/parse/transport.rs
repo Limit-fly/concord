@@ -2,7 +2,7 @@ use concord_common::xhttp::{DataPlacement, IdPlacement, PaddingPlacement};
 
 use super::*;
 
-pub(super) fn smux_opts(f: &mut Fields<'_>, caps: &Capabilities) -> R<Option<SmuxOpts>> {
+pub(super) fn smux_opts(f: &mut Fields<'_>) -> R<Option<SmuxOpts>> {
     if f.raw("smux").is_some_and(|smux| !smux.is_object()) {
         f.ignore("smux", "it is not a map");
         return Ok(None);
@@ -17,10 +17,13 @@ pub(super) fn smux_opts(f: &mut Fields<'_>, caps: &Capabilities) -> R<Option<Smu
         min_streams: s.loose("min-streams", 0)?,
         max_streams: s.loose("max-streams", 0)?,
         padding: s.boolean("padding")?,
-        statistic: s.boolean("statistic")?,
         only_tcp: s.boolean("only-tcp")?,
         brutal: None,
     };
+    s.ignore_switch(
+        "statistic",
+        "the connections that carry the streams are not listed",
+    );
     if let Some(mut b) = s.sub("brutal-opts")? {
         out.brutal = Some(BrutalOpts {
             enabled: b.boolean("enabled")?,
@@ -28,16 +31,11 @@ pub(super) fn smux_opts(f: &mut Fields<'_>, caps: &Capabilities) -> R<Option<Smu
             down: b.string("down")?,
         });
     }
-    if out.enabled {
-        if !caps.smux {
-            return quarantine("option 'smux' is not implemented yet");
-        }
-        if !matches!(out.protocol.as_str(), "" | "smux" | "yamux" | "h2mux") {
-            return Err(Fail::Hard(ConfigError::new(format!(
-                "'smux.protocol': unknown smux protocol: {}",
-                out.protocol
-            ))));
-        }
+    if out.enabled && !matches!(out.protocol.as_str(), "" | "smux" | "yamux" | "h2mux") {
+        return Err(Fail::Hard(ConfigError::new(format!(
+            "'smux.protocol': unknown smux protocol: {}",
+            out.protocol
+        ))));
     }
     Ok(Some(out))
 }
@@ -92,7 +90,7 @@ fn receive_buffer(f: &mut Fields<'_>, side: &str) -> R<Option<u32>> {
     }
 }
 
-fn xhttp_download(mut d: Fields<'_>, caps: &Capabilities) -> R<XhttpDownload> {
+fn xhttp_download(mut d: Fields<'_>) -> R<XhttpDownload> {
     if restls_asked(&mut d)? {
         return quarantine("option 'download-settings.restls-opts' is not supported by this core");
     }
@@ -126,7 +124,7 @@ fn xhttp_download(mut d: Fields<'_>, caps: &Capabilities) -> R<XhttpDownload> {
         private_key: opt_text(&mut d, "private-key")?,
         server_name: opt_text(&mut d, "servername")?,
         client_fingerprint: opt_text(&mut d, "client-fingerprint")?,
-        ech: ech_opts(&mut d, caps)?,
+        ech: ech_opts(&mut d)?,
         shadow_tls: shadow_tls_layer(&mut d)?,
     })
 }
@@ -139,7 +137,7 @@ fn placement<T>(o: &mut Fields<'_>, key: &str, parse: fn(&str) -> Option<T>) -> 
     )
 }
 
-fn xhttp_opts(f: &mut Fields<'_>, caps: &Capabilities) -> R<XhttpOpts> {
+fn xhttp_opts(f: &mut Fields<'_>) -> R<XhttpOpts> {
     let Some(mut o) = f.sub("xhttp-opts")? else {
         return Ok(XhttpOpts::default());
     };
@@ -170,19 +168,19 @@ fn xhttp_opts(f: &mut Fields<'_>, caps: &Capabilities) -> R<XhttpOpts> {
         max_receive_buffer_per_stream: receive_buffer(&mut o, "")?.unwrap_or(0),
         reuse: reuse_settings(&mut o, "reuse-settings")?,
         download: match o.sub("download-settings")? {
-            Some(d) => Some(Box::new(xhttp_download(d, caps)?)),
+            Some(d) => Some(Box::new(xhttp_download(d)?)),
             None => None,
         },
     };
     Ok(out)
 }
 
-pub(super) fn transport(f: &mut Fields<'_>, network: &str, caps: &Capabilities) -> R<Transport> {
+pub(super) fn transport(f: &mut Fields<'_>, network: &str) -> R<Transport> {
     // A shared template can carry options for inactive transports.
     for key in ["ws-opts", "h2-opts", "http-opts", "grpc-opts", "xhttp-opts"] {
         f.has(key);
     }
-    let transport = network_transport(f, network, caps)?;
+    let transport = network_transport(f, network)?;
     f.ignore("ws-path", "it was removed. WebSocket uses ws-opts.path");
     f.ignore(
         "ws-headers",
@@ -191,14 +189,10 @@ pub(super) fn transport(f: &mut Fields<'_>, network: &str, caps: &Capabilities) 
     Ok(transport)
 }
 
-fn network_transport(f: &mut Fields<'_>, network: &str, caps: &Capabilities) -> R<Transport> {
+fn network_transport(f: &mut Fields<'_>, network: &str) -> R<Transport> {
     let network = network.to_ascii_lowercase();
     if T2_NETWORKS.contains(&network.as_str()) {
         return quarantine(format!("network '{network}' is not supported by this core"));
-    }
-    let known = T0_NETWORKS.contains(&network.as_str()) || T1_NETWORKS.contains(&network.as_str());
-    if known && !caps.transports.contains(&network.as_str()) {
-        return quarantine(format!("network '{network}' is not implemented yet"));
     }
     Ok(match network.as_str() {
         "ws" => Transport::Ws(ws_opts(f, false)?),
@@ -232,7 +226,7 @@ fn network_transport(f: &mut Fields<'_>, network: &str, caps: &Capabilities) -> 
             }
             Transport::Http(out)
         }
-        "xhttp" => Transport::Xhttp(Box::new(xhttp_opts(f, caps)?)),
+        "xhttp" => Transport::Xhttp(Box::new(xhttp_opts(f)?)),
         _ => Transport::Tcp,
     })
 }
@@ -240,10 +234,9 @@ fn network_transport(f: &mut Fields<'_>, network: &str, caps: &Capabilities) -> 
 pub(super) fn shadow_tls_opts(mut o: Fields<'_>, node: &str) -> R<ShadowTlsOpts> {
     let host = o.req_string("host")?;
     let version = o.opt_u16("version")?.unwrap_or(2);
-    let version = u8::try_from(version).unwrap_or(0);
-    if !(1..=3).contains(&version) {
+    let Some(version) = u8::try_from(version).ok().filter(|v| (1..=3).contains(v)) else {
         return quarantine(format!("{node} shadow-tls version error: {version}"));
-    }
+    };
     let alpn = if o.has("alpn") {
         o.strings("alpn")?
     } else {

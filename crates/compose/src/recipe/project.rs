@@ -1,11 +1,9 @@
 use serde_json::Value;
 
-use crate::Map;
-use crate::base::{ProfileOutbound, is_match_rule};
-use crate::error::{ConfigError, Result};
-use crate::keys::{self, Tier};
-use crate::raw::RawConfig;
-use crate::yaml::ParsedDocument;
+use concord_config::keys::{self, Tier};
+use concord_config::raw::section_of;
+use concord_config::yaml::ParsedDocument;
+use concord_config::{ConfigError, Map, ProfileOutbound, Result, is_match_rule};
 
 /// The sections a projection can read, `general` being the top-level settings.
 const SECTIONS: [&str; 7] = [
@@ -85,17 +83,7 @@ fn section(root: &Map, name: &str) -> Result<Value> {
             "{name} is not a section a projection reads"
         )));
     }
-    let mut raw = RawConfig::bare();
-    raw.section(name, root.get(name).cloned().unwrap_or(Value::Null))?;
-    let map = match name {
-        "dns" => raw.dns().clone(),
-        "tun" => raw.tun().clone(),
-        "sniffer" => raw.sniffer().clone(),
-        "ntp" => raw.ntp().clone(),
-        "geox-url" => raw.geox_url,
-        _ => raw.profile,
-    };
-    Ok(Value::Object(map))
+    section_of(name, root.get(name).cloned().unwrap_or(Value::Null)).map(Value::Object)
 }
 
 pub fn project(document: &ParsedDocument, sections: &[String]) -> Projection {

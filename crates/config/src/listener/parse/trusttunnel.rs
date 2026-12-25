@@ -2,7 +2,7 @@ use indexmap::IndexMap;
 
 use super::quic::quic_ech_refusal;
 use super::{R, server_tls, skip, user_list};
-use crate::congestion::congestion_controller;
+use crate::congestion::{bbr_profile, congestion_controller};
 use crate::lenient::Fields;
 use crate::listener::{Networks, TrustTunnelServer};
 
@@ -57,6 +57,6 @@ pub(super) fn trusttunnel_server(f: &mut Fields<'_>) -> R<TrustTunnelServer> {
         networks,
         congestion: congestion_controller(f)?,
         cwnd: f.loose("cwnd", 0)?,
-        bbr_profile: f.string("bbr-profile")?,
+        bbr_profile: bbr_profile(f)?,
     })
 }

@@ -1,13 +1,14 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::capture::ExchangeQuery;
 use arc_swap::{ArcSwap, ArcSwapOption};
 use async_trait::async_trait;
+use concord_common::budget::BudgetExceeded;
 use concord_common::intercept::{ConnInterceptor, InterceptFlow, Offer, UpstreamDialer};
 use concord_common::{BoxStream, EventSink, Tasks};
 use concord_config::mitm::MitmDef;
-use concord_config::mitm::module::ModuleInput;
+use concord_config::mitm::module::{ModuleInput, ModuleLimit};
 use concord_platform::HomeDir;
 use concord_tls::TrustStore;
 
@@ -125,12 +126,13 @@ impl PreparedMitm {
         self
     }
 
-    fn errors(&self) -> Vec<SectionError> {
-        match &self.kind {
-            PreparedKind::Disable => Vec::new(),
-            PreparedKind::KeepUnchanged { applied } => applied.section_errors(),
-            PreparedKind::Enable { compiled, .. } => compiled.applied.section_errors(),
-        }
+    fn errors(&self) -> impl Iterator<Item = &SectionError> {
+        let applied = match &self.kind {
+            PreparedKind::Disable => None,
+            PreparedKind::KeepUnchanged { applied } => Some(&**applied),
+            PreparedKind::Enable { compiled, .. } => Some(&compiled.applied),
+        };
+        applied.into_iter().flat_map(Applied::section_errors)
     }
 }
 
@@ -372,12 +374,16 @@ impl Mitm {
         check_def(&MitmDef::read(raw), &self.parse_env())
     }
 
+    pub fn module_limit(&self) -> ModuleLimit {
+        self.ceilings.map(|host| host.module).unwrap_or_default()
+    }
+
     pub fn read_module(
         &self,
         text: &str,
         input: &ModuleInput<'_>,
         stored: impl Fn(&str) -> Option<String>,
-    ) -> ModuleView {
+    ) -> Result<ModuleView, BudgetExceeded> {
         view_module(text, input, &self.parse_env(), &stored)
     }
 
@@ -428,15 +434,15 @@ impl Mitm {
 
     /// The errors `prepared` reports that the section in force does not.
     pub fn new_errors(&self, prepared: &PreparedMitm) -> Vec<SectionError> {
-        let current = lock(&self.state)
-            .applied
-            .as_ref()
-            .map(|applied| applied.section_errors())
-            .unwrap_or_default();
+        let applied = lock(&self.state).applied.clone();
+        let current: HashSet<&SectionError> = applied
+            .iter()
+            .flat_map(|applied| applied.section_errors())
+            .collect();
         prepared
             .errors()
-            .into_iter()
             .filter(|error| !current.contains(error))
+            .cloned()
             .collect()
     }
 

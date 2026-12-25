@@ -118,6 +118,7 @@ fn trigger(cause: Cause) -> (&'static str, &'static str, &'static [Platform]) {
         ),
         Cause::ListenerSkipped => ("ss-config: \"not a url\"\n", "ss-config", EVERYWHERE),
         Cause::ListenerWithoutTls => (ANYTLS_CLIENT_AUTH, "listeners[0]", EVERYWHERE),
+        Cause::ListenerClientAuth => (UNKNOWN_CLIENT_AUTH, "listeners[0]", EVERYWHERE),
         Cause::PortOutOfRange => ("mixed-port: 70000\n", "mixed-port", EVERYWHERE),
         Cause::MitmSection => ("mitm: {enable: true, hostname: 5}\n", "mitm", EVERYWHERE),
         Cause::MitmLine => (
@@ -215,6 +216,17 @@ listeners:
     allow-insecure: true
     certificate: cert.pem
     client-auth-type: none
+";
+
+const UNKNOWN_CLIENT_AUTH: &str = "\
+listeners:
+  - name: in
+    type: anytls
+    port: 7000
+    users: {alice: example}
+    certificate: cert.pem
+    private-key: key.pem
+    client-auth-type: requires-any
 ";
 
 #[test]

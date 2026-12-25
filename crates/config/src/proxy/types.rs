@@ -129,7 +129,6 @@ pub struct SmuxOpts {
     pub min_streams: u32,
     pub max_streams: u32,
     pub padding: bool,
-    pub statistic: bool,
     pub only_tcp: bool,
     pub brutal: Option<BrutalOpts>,
 }
@@ -577,7 +576,7 @@ pub struct WireGuardOpts {
     pub ipv6: String,
     pub private_key: String,
     pub mtu: u32,
-    pub persistent_keepalive: u32,
+    pub persistent_keepalive: u16,
     pub ip_stack_congestion_controller: String,
     pub amnezia: Option<AmneziaWgOpts>,
     pub peers: Vec<WgPeer>,

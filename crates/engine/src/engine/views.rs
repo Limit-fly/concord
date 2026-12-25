@@ -82,14 +82,14 @@ impl Engine {
         Capabilities {
             implementation: concord_common::CORE_NAME,
             version: crate::VERSION,
-            proxy_types: config.proxy_types,
-            transports: config.transports,
+            proxy_types: concord_config::proxy::proxy_type_names().collect(),
+            transports: concord_config::proxy::TRANSPORTS.to_vec(),
             rule_types: config.rule_types,
-            ss_plugins: config.ss_plugins,
+            ss_plugins: concord_config::proxy::SS_PLUGINS.to_vec(),
             congestion_controllers: Congestion::NAMES.to_vec(),
             features: Features {
                 mitm: true,
-                ech: config.ech,
+                ech: true,
                 system_stack: false,
                 checks_profile_sha256: true,
             },

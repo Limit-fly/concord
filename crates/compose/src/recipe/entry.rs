@@ -3,9 +3,10 @@ use std::borrow::Cow;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
-use super::Pointer;
-use crate::error::ConfigError;
-use crate::yaml::ParsedDocument;
+use concord_config::ConfigError;
+use concord_config::yaml::ParsedDocument;
+
+use super::pointer::Pointer;
 
 /// What an entry does at its path.
 #[derive(Clone, Debug, PartialEq)]

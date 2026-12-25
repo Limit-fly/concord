@@ -4,6 +4,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use indexmap::IndexMap;
 use serde_json::Value;
 
+mod anytls;
 mod jls;
 mod masquerade;
 mod mieru;
@@ -17,6 +18,7 @@ mod trusttunnel;
 mod unsupported;
 mod xhttp;
 
+use self::anytls::anytls_server;
 use self::jls::jls;
 use self::mieru::mieru_server;
 use self::naive::naive_server;
@@ -31,6 +33,7 @@ use self::trusttunnel::trusttunnel_server;
 use super::tunnel::{bind_addr, parse_networks, parse_tunnel};
 use super::*;
 use crate::Map;
+use crate::congestion::bbr_profile;
 use crate::error::{ConfigError, Result};
 use crate::host_settings::HostSettings;
 use crate::lenient::{Fields, Ignored};
@@ -380,7 +383,7 @@ fn parse_listener(map: &Map, platform: Platform) -> R<(ListenerDef, Vec<Ignored>
         "trusttunnel" => ListenerKind::TrustTunnel(trusttunnel_server(&mut f)?),
         "tuic" => {
             let tls = quic_tls(&mut f)?;
-            let bbr_profile = f.string("bbr-profile")?;
+            let bbr_profile = bbr_profile(&mut f)?;
             let mux = mux_option(&mut f)?;
             ListenerKind::Tuic(tuic_server(&mut f, tls, bbr_profile, mux)?)
         }
@@ -508,20 +511,35 @@ fn server_tls(f: &mut Fields<'_>) -> R<Option<TcpTls>> {
     }))
 }
 
+fn client_auth_type(name: &str) -> Option<ClientAuth> {
+    match name {
+        "request" => Some(ClientAuth::Request),
+        "require-any" => Some(ClientAuth::RequireAny),
+        "verify-if-given" => Some(ClientAuth::VerifyIfGiven),
+        "require-and-verify" => Some(ClientAuth::RequireAndVerify),
+        _ => None,
+    }
+}
+
 fn client_auth(f: &mut Fields<'_>) -> Result<(ClientAuth, String)> {
     let kind = f.string("client-auth-type")?;
     let client_auth_cert = f.string("client-auth-cert")?;
-    let mut client_auth = match kind.as_str() {
-        "request" => ClientAuth::Request,
-        "require-any" => ClientAuth::RequireAny,
-        "verify-if-given" => ClientAuth::VerifyIfGiven,
-        "require-and-verify" => ClientAuth::RequireAndVerify,
-        _ => ClientAuth::None,
+    let known = client_auth_type(&kind);
+    let (unset, read_as) = if client_auth_cert.is_empty() {
+        (
+            ClientAuth::None,
+            "unknown type; clients are not asked for a certificate",
+        )
+    } else {
+        (
+            ClientAuth::RequireAndVerify,
+            "unknown type; require-and-verify is used",
+        )
     };
-    if client_auth == ClientAuth::None && !client_auth_cert.is_empty() {
-        client_auth = ClientAuth::RequireAndVerify;
+    if known.is_none() && !matches!(kind.as_str(), "" | "none") {
+        f.warn_skipped(Cause::ListenerClientAuth, "client-auth-type", read_as);
     }
-    Ok((client_auth, client_auth_cert))
+    Ok((known.unwrap_or(unset), client_auth_cert))
 }
 
 fn carriers(f: &mut Fields<'_>) -> Result<HttpCarriers> {
@@ -774,23 +792,5 @@ fn trojan_server(f: &mut Fields<'_>) -> R<TrojanServer> {
         ss,
         carriers: carriers(f)?,
         mux,
-    })
-}
-
-/// AnyTLS does not parse `reality-config` or `mux-option` (`listener/inbound/anytls.go:12-25`).
-fn anytls_server(f: &mut Fields<'_>) -> R<AnyTlsServer> {
-    let users = f.string_map("users")?;
-    let padding_scheme = f.string("padding-scheme")?;
-    let tls = server_tls(f)?;
-    let security = choose_tcp_security(tls, user_security_modes(f)?.map(tcp_wrap))?;
-    if matches!(security, TcpSecurity::Plain) && !f.boolean("allow-insecure")? {
-        return skip(
-            "disallow using AnyTLS without certificates/shadow-tls/res-tls/jls/allow-insecure config",
-        );
-    }
-    Ok(AnyTlsServer {
-        users,
-        padding_scheme,
-        security,
     })
 }

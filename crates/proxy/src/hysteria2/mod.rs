@@ -12,8 +12,8 @@ use concord_common::session_slot::SessionSlot;
 use concord_common::{Address, BoxStream, DialCx, Outbound, OutboundInfo, PacketSession, Tasks};
 use concord_config::proxy::{Hysteria2Opts, ProxyDef};
 use concord_quic::{
-    BbrProfile, Brutal, Hop, MAX_IDLE, ObfsSpec, QuicStream, SharedConn, Transport, bbr_window,
-    io_error, or_default,
+    Brutal, Hop, MAX_IDLE, ObfsSpec, QuicStream, SharedConn, Transport, bbr_window, io_error,
+    or_default,
 };
 use quinn::congestion::ControllerFactory;
 
@@ -23,7 +23,7 @@ use self::udp::{Hub, Hy2Packets};
 use crate::ctx::{BuildCtx, BuildError};
 use crate::lazy::{HeadFirst, Kick};
 use crate::node::Egress;
-use crate::quic::{LinkTransport, QuicLink, node_crypto};
+use crate::quic::{LinkTransport, QuicLink, bbr_profile, node_crypto};
 use crate::util::{parse_bps, parse_ports};
 
 /// quic-go's MaxDatagramSize, the `max_datagram_frame_size` a Hysteria2 server sees from
@@ -301,7 +301,7 @@ pub(crate) fn transport(
 }
 
 fn initial_controller(opts: &Hysteria2Opts) -> Arc<dyn ControllerFactory + Send + Sync> {
-    BbrProfile::parse(&opts.bbr_profile).hysteria2_factory(bbr_window(opts.cwnd))
+    bbr_profile(&opts.bbr_profile).hysteria2_factory(bbr_window(opts.cwnd))
 }
 
 fn obfs_spec(opts: &Hysteria2Opts) -> Result<ObfsSpec, BuildError> {

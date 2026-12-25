@@ -29,7 +29,7 @@ use self::wire::{
 };
 use crate::ctx::{BuildCtx, BuildError};
 use crate::node::Egress;
-use crate::quic::{Crypto, LinkTransport, QuicLink, controller};
+use crate::quic::{Crypto, LinkTransport, QuicLink, bbr_profile, controller};
 use crate::util::parse_bps;
 use concord_tls::JlsAuth;
 
@@ -321,7 +321,7 @@ pub(crate) fn build(
             up: parse_bps(&opts.up),
             down: parse_bps(&opts.down),
             bbr_window: window,
-            profile: BbrProfile::parse(&opts.bbr_profile),
+            profile: bbr_profile(&opts.bbr_profile),
         },
         current: SessionSlot::default(),
     }))

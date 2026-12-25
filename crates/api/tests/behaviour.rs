@@ -3240,6 +3240,7 @@ p = title=x
             arguments: BTreeMap::from([("host".to_string(), "b.test".to_string())]),
             attachments: BTreeMap::new(),
             language: String::new(),
+            system_version: String::new(),
         })
         .await
         .unwrap();

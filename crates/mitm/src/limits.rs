@@ -60,6 +60,8 @@ pub struct HostCeilings {
     pub limits: Limits,
     /// What scripts keep in the persistent store together.
     pub store: usize,
+    /// On each module's text, and on what reading it adds.
+    pub module: concord_config::mitm::module::ModuleLimit,
     /// On the HTTP/2 connections a session opens to its servers.
     pub upstream_windows: H2WindowLimit,
 }

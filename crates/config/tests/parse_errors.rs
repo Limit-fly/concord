@@ -38,6 +38,15 @@ fn a_rejected_value_is_named_by_its_field() {
             "udp-over-tcp-version",
             json!({"type":"naive", "password":SECRET, "udp-over-tcp-version":4242}),
         ),
+        (
+            "udp-over-tcp-version",
+            ss(json!({"udp-over-tcp":true, "udp-over-tcp-version":256})),
+        ),
+        (
+            "udp-over-stream-version",
+            json!({"type":"tuic", "uuid":"00000000-0000-0000-0000-000000000000",
+                "password":SECRET, "udp-over-stream":true, "udp-over-stream-version":256}),
+        ),
         ("proto", openvpn("proto")),
         ("dev", openvpn("dev")),
         ("cipher", openvpn("cipher")),

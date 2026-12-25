@@ -13,7 +13,7 @@ use quinn::crypto::rustls::QuicClientConfig;
 use quinn::{AsyncUdpSocket, Endpoint, EndpointConfig, Runtime, TokioRuntime};
 use rand::seq::IndexedRandom;
 
-use concord_config::congestion::Congestion;
+use concord_config::congestion::{self, Congestion};
 use concord_config::proxy::TlsOpts;
 use concord_quic::{
     BbrProfile, Hop, INITIAL_PACKET_SIZE, Inbox, ObfsSpec, QuicConn, SessionSocket, SocketOpener,
@@ -182,8 +182,17 @@ pub(crate) fn controller_of(
         Some(Congestion::Cubic) | None => Arc::new(concord_quic::cubic(packet)),
         Some(Congestion::NewReno) => Arc::new(concord_quic::new_reno(packet)),
         Some(Congestion::Bbr) => {
-            bbr_factory(BbrProfile::parse(bbr_profile), bbr_window_of(cwnd, packet))
+            bbr_factory(self::bbr_profile(bbr_profile), bbr_window_of(cwnd, packet))
         }
+    }
+}
+
+/// Any name mihomo does not know is `standard`.
+pub(crate) fn bbr_profile(name: &str) -> BbrProfile {
+    match congestion::BbrProfile::parse(name) {
+        Some(congestion::BbrProfile::Conservative) => BbrProfile::Conservative,
+        Some(congestion::BbrProfile::Aggressive) => BbrProfile::Aggressive,
+        Some(congestion::BbrProfile::Standard) | None => BbrProfile::Standard,
     }
 }
 

@@ -1945,6 +1945,7 @@ async fn a_quantumult_x_modules_body_script_runs_on_a_binary_response() {
     let environment = Environment {
         system: String::new(),
         language: String::new(),
+        system_version: String::new(),
     };
     let def = read_module(
         text,
@@ -1952,8 +1953,10 @@ async fn a_quantumult_x_modules_body_script_runs_on_a_binary_response() {
             arguments: &none,
             attachments: &none,
             environment: &environment,
+            limit: concord_config::mitm::module::ModuleLimit::default(),
         },
-    );
+    )
+    .unwrap();
     let module = AppliedModule {
         spec: ModuleSpec::default(),
         text: text.to_string(),

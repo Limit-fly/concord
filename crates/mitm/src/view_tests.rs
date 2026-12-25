@@ -328,7 +328,13 @@ fn only_the_display_index_saturates_on_a_partly_applied_line() {
     assert_eq!(candidate.validation.views["hostname"][0].index, u32::MAX);
     assert_eq!(candidate.validation.issues["hostname"][0].index, u32::MAX);
     assert_eq!(
-        candidate.compiled.applied.section_errors()[0].line,
+        candidate
+            .compiled
+            .applied
+            .section_errors()
+            .next()
+            .unwrap()
+            .line,
         usize::MAX
     );
 }

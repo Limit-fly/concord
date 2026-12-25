@@ -2,6 +2,7 @@
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
+mod recipe;
 mod script;
 
 use std::io;
@@ -10,14 +11,13 @@ use md5::{Digest, Md5};
 use serde_json::Value;
 use sha2::Sha256;
 
-use concord_config::compose::{
-    Recipe, Report, apply_patch, read_document, restrict_source, script_input, script_output,
-    withhold_host_effects,
-};
 use concord_config::yaml::ParsedDocument;
-use concord_config::{ConfigError, Map};
+use concord_config::{ConfigError, Map, read_document};
 
+use recipe::{apply_patch, restrict_source, script_input, script_output, withhold_host_effects};
 use script::run_profile_script;
+
+pub use recipe::{Projection, Recipe, project};
 
 const CACHE_DIR: &str = "cache/compose";
 
@@ -83,7 +83,8 @@ impl ComposeError {
 
 pub struct Made {
     pub document: ParsedDocument,
-    pub report: Report,
+    /// The inbounds the source asked for and was not given.
+    pub inbounds: usize,
 }
 
 fn open(path: &str, err: io::Error) -> ConfigError {
@@ -99,7 +100,6 @@ pub fn compose(host: &dyn Host, recipe: &Recipe) -> Result<Made, ComposeError> {
         return Err(at_source(ConfigError::new("the profile is empty")));
     }
     let mut document = read_document(bytes).map_err(ComposeError::at(Stage::Source))?;
-    let mut report = Report::default();
     if let Some(script) = &recipe.script {
         let source = Sha256::digest(bytes);
         document = scripted(host, recipe, script, document, &source).map_err(|mut err| {
@@ -107,16 +107,16 @@ pub fn compose(host: &dyn Host, recipe: &Recipe) -> Result<Made, ComposeError> {
             err
         })?;
     }
-    let losses = restrict_source(&mut document.root, &recipe.source, &mut report);
+    let losses = restrict_source(&mut document.root, &recipe.source);
     if let Some(dir) = &recipe.providers {
         confine_providers(&mut document.root, dir);
     }
-    apply_patch(&mut document, &recipe.patch, losses, &mut report)
+    let inbounds = apply_patch(&mut document, &recipe.patch, losses)
         .map_err(ComposeError::at(Stage::Patch))?;
     if !recipe.host_effects {
-        withhold_host_effects(&mut document.root, &mut report);
+        withhold_host_effects(&mut document.root);
     }
-    Ok(Made { document, report })
+    Ok(Made { document, inbounds })
 }
 
 fn scripted(

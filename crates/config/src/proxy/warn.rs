@@ -46,6 +46,8 @@ fn tls_of(kind: &ProxyKind) -> Option<&TlsOpts> {
         ProxyKind::Socks5(o) => Some(&o.tls),
         ProxyKind::Http(o) => Some(&o.tls),
         ProxyKind::Hysteria(o) => Some(&o.tls),
+        ProxyKind::GostRelay(o) => Some(&o.tls),
+        ProxyKind::TrustTunnel(o) => Some(&o.tls),
         _ => None,
     }
 }

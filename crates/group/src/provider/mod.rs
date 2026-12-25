@@ -212,8 +212,7 @@ impl ProxyProvider {
             ProxySource::Inline { .. } => Vehicle::Inline,
         };
         let payload = def.initial_payload();
-        let initial = if def.override_.expr || payload.is_empty() {
-            // Loading emptied an inline one with a warning: its nodes must not run without the expressions.
+        let initial = if payload.is_empty() {
             Content::default()
         } else {
             items_from_maps(

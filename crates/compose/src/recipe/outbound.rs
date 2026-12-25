@@ -2,12 +2,10 @@ use std::collections::HashSet;
 
 use serde_json::Value;
 
-use super::{Report, note, text_of};
-use crate::Map;
-use crate::base::is_match_rule;
-use crate::error::{ConfigError, Result};
-use crate::mesh::MeshConfig;
-use crate::yaml::ParsedDocument;
+use concord_config::mesh::MeshConfig;
+use concord_config::profile::undefined_outbounds;
+use concord_config::yaml::ParsedDocument;
+use concord_config::{ConfigError, Map, Result, is_match_rule};
 
 /// Where a mapping stands: an item of `/rules`, the value of a key, or an item of another list.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -194,7 +192,7 @@ fn defined(root: &Map) -> HashSet<String> {
         Some(Value::Object(mesh)) => MeshConfig::joins(mesh).unwrap_or(false),
         _ => false,
     };
-    let mut names = crate::profile::undefined_outbounds(tailnet);
+    let mut names = undefined_outbounds(tailnet);
     for key in ["proxies", "proxy-groups"] {
         if let Some(Value::Array(items)) = root.get(key) {
             names.extend(
@@ -239,7 +237,6 @@ pub(super) fn resolve_outbounds(
     document: &mut ParsedDocument,
     matched: Option<String>,
     marks: Marks,
-    report: &mut Report,
 ) {
     let resolver = Resolver {
         defined: defined(&document.root),
@@ -248,7 +245,6 @@ pub(super) fn resolve_outbounds(
     let (mut rules, keys): (Vec<_>, Vec<_>) =
         (marks.targets.into_iter()).partition(|(_, target)| target.line.is_some());
     rules.sort_by_key(|(at, _)| std::cmp::Reverse(rule_index(at).unwrap_or(0)));
-    let mut dropped = Vec::new();
     if let Some(Value::Array(items)) = document.root.get_mut("rules") {
         for (at, target) in rules {
             let (Some(index), Some((rule, params))) =
@@ -265,13 +261,9 @@ pub(super) fn resolve_outbounds(
                 }
                 None => {
                     items.remove(index);
-                    dropped.push(text_of(&at));
                 }
             }
         }
-    }
-    for at in dropped.into_iter().rev() {
-        note(&mut report.unresolved, at);
     }
     let mut root = Value::Object(std::mem::take(&mut document.root));
     for (at, target) in keys {
@@ -287,7 +279,6 @@ pub(super) fn resolve_outbounds(
             }
             None => {
                 map.shift_remove(key);
-                note(&mut report.unresolved, text_of(&at));
             }
         }
     }

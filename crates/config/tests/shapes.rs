@@ -184,6 +184,28 @@ fn a_wrongly_typed_ntp_value_is_refused_on_read() {
 }
 
 #[test]
+fn a_map_where_a_list_belongs_is_refused() {
+    let cases = [
+        (
+            "dns: {enable: true, nameserver: [1.1.1.1], nameserver-policy: {a.test: {b: 1.1.1.1}}}\n",
+            "nameserver-policy",
+        ),
+        ("hosts: {a.test: {b: 1.1.1.1}}\n", "hosts"),
+        (
+            "sniffer: {enable: true, sniff: {TLS: {ports: {a: 443}}}}\n",
+            "ports",
+        ),
+    ];
+    assert_each(&cases, |(text, key)| {
+        let err = read(text).or_else(|| apply_on(text, Platform::Linux).err());
+        match err {
+            None => Some(format!("applied: {text}")),
+            Some(err) => (!err.to_string().contains(key)).then(|| format!("{text}: {err}")),
+        }
+    });
+}
+
+#[test]
 fn the_fallback_filter_is_judged_only_beside_a_fallback_that_is_asked() {
     assert_refused_on_read(&[
         (

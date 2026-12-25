@@ -23,6 +23,18 @@ pub enum GroupKind {
 }
 
 impl GroupKind {
+    pub(crate) const ALL: [GroupKind; 5] = [
+        GroupKind::Select,
+        GroupKind::UrlTest,
+        GroupKind::Fallback,
+        GroupKind::LoadBalance,
+        GroupKind::Smart,
+    ];
+
+    fn from_name(name: &str) -> Option<GroupKind> {
+        Self::ALL.into_iter().find(|kind| kind.as_str() == name)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             GroupKind::Select => "select",
@@ -253,19 +265,15 @@ pub fn parse_with_filter(map: &Map) -> Result<(GroupDef, Option<CompiledFilter>)
         icon: f.string("icon").map_err(decode)?,
         ..GroupDef::default()
     };
-    def.kind = match type_name.as_str() {
-        "select" => GroupKind::Select,
-        "url-test" => GroupKind::UrlTest,
-        "fallback" => GroupKind::Fallback,
-        "load-balance" => GroupKind::LoadBalance,
-        "smart" => GroupKind::Smart,
-        "relay" => {
-            return Err(ConfigError::new(format!(
+    def.kind = GroupKind::from_name(&type_name).ok_or_else(|| {
+        ConfigError::new(if type_name == "relay" {
+            format!(
                 "unsupported type: The group [{name}] with relay type was removed, please using dialer-proxy instead"
-            )));
-        }
-        other => return Err(ConfigError::new(format!("unsupported type: {other}"))),
-    };
+            )
+        } else {
+            format!("unsupported type: {type_name}")
+        })
+    })?;
     match def.kind {
         GroupKind::UrlTest => {
             def.tolerance = u16::try_from(f.u32("tolerance")?).unwrap_or(u16::MAX);

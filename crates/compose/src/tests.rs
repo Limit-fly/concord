@@ -37,8 +37,9 @@ impl Files {
         std::fs::write(self.0.path().join(name), text).unwrap();
     }
 
-    fn make(&self, recipe: Value) -> Result<(ParsedDocument, Report), ComposeError> {
-        compose(self, &Recipe::from_value(recipe).unwrap()).map(|made| (made.document, made.report))
+    fn make(&self, recipe: Value) -> Result<(ParsedDocument, usize), ComposeError> {
+        compose(self, &Recipe::from_value(recipe).unwrap())
+            .map(|made| (made.document, made.inbounds))
     }
 
     fn kept_output(&self) -> std::path::PathBuf {
@@ -65,7 +66,7 @@ fn a_recipe_makes_its_document_in_order() {
         ],
         "host-effects": false,
     });
-    let (document, report) = files.make(wanted.clone()).unwrap();
+    let (document, inbounds) = files.make(wanted.clone()).unwrap();
     let providers = &document.root["proxy-providers"];
     let path = |name: &str| providers[name]["path"].as_str().unwrap().to_string();
     assert_eq!(
@@ -85,8 +86,8 @@ fn a_recipe_makes_its_document_in_order() {
     assert!(providers["inline"].get("path").is_none());
     assert_eq!(document.root["listeners"], json!([]));
     assert_eq!(document.root["mode"], json!("global"));
-    assert_eq!(report.inbounds, 1);
-    assert!(report.host_effects.contains(&"/tun/enable".to_string()));
+    assert_eq!(inbounds, 1);
+    assert_eq!(document.root["tun"]["enable"], json!(false));
 }
 
 #[test]
@@ -122,11 +123,11 @@ fn a_script_runs_once_per_source_and_script_and_what_it_adds_is_restricted() {
     }";
     files.put("s.js", script);
     let wanted = json!({"source": {"path": "source.yaml", "inbounds": false}, "script": "s.js"});
-    let (document, report) = files.make(wanted.clone()).unwrap();
+    let (document, inbounds) = files.make(wanted.clone()).unwrap();
     assert_eq!(document.root["mode"], json!("direct"));
     assert_eq!(document.root["listeners"], json!([]));
     assert_eq!(document.rules.as_ref().unwrap(), &["MATCH,a"]);
-    assert_eq!(report.inbounds, 1);
+    assert_eq!(inbounds, 1);
     let slot = files.kept_output();
     let kept = std::fs::read_to_string(&slot).unwrap();
     std::fs::write(&slot, kept.replace("direct", "global")).unwrap();
@@ -136,10 +137,10 @@ fn a_script_runs_once_per_source_and_script_and_what_it_adds_is_restricted() {
     );
     let mut trusted = wanted.clone();
     trusted["source"]["inbounds"] = true.into();
-    let (cached, report) = files.make(trusted).unwrap();
+    let (cached, inbounds) = files.make(trusted).unwrap();
     assert_eq!(cached.root["mode"], json!("global"));
     assert_eq!(cached.root["listeners"], json!([{"name": "x"}]));
-    assert_eq!(report.inbounds, 0);
+    assert_eq!(inbounds, 0);
     files.put("s.js", &script.replace("direct", "rule"));
     assert_eq!(
         files.make(wanted.clone()).unwrap().0.root["mode"],

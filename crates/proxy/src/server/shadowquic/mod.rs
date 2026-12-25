@@ -16,8 +16,8 @@ use concord_common::InboundKind;
 use concord_common::serve::{InboundCx, Peer, ServeFuture};
 use concord_config::listener::ShadowQuicServer;
 use concord_quic::{
-    BbrProfile, Brutal, CONN_WINDOW, DatagramHub, ObfsSpec, QuicStream, SERVER_STREAMS,
-    STREAM_WINDOW, SwitchFactory, Transport, bbr_factory, bbr_window, or_default,
+    Brutal, CONN_WINDOW, DatagramHub, ObfsSpec, QuicStream, SERVER_STREAMS, STREAM_WINDOW,
+    SwitchFactory, Transport, bbr_factory, bbr_window, or_default,
 };
 use concord_tls::JlsAuth;
 use concord_tls::server::{JlsQuicOptions, JlsQuicServer, JlsReplays};
@@ -34,7 +34,7 @@ use super::mux::Mux;
 use super::quic::{self, BoundSocket, QuicServer};
 use super::{ServerError, bounded, flows, packets};
 use crate::addr_codec::SOCKS;
-use crate::quic::controller;
+use crate::quic::{bbr_profile, controller};
 use crate::shadowquic::read_uni;
 use crate::shadowquic::udp::{ShadowPackets, Shared};
 use crate::shadowquic::wire::{
@@ -169,7 +169,7 @@ impl ShadowQuic {
             (true, true, 0) => BrutalNegotiation::Skipped,
             (false, true, _) | (_, _, 0) => {
                 controllers.rebuild(bbr_factory(
-                    BbrProfile::parse(&self.bbr_profile),
+                    bbr_profile(&self.bbr_profile),
                     bbr_window(self.cwnd),
                 ));
                 BrutalNegotiation::Bbr

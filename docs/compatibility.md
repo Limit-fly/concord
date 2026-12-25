@@ -415,7 +415,8 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
   `seq-placement` or `uplink-data-placement` is refused, as in Xray, even where its mode does not use the value; mihomo
   ignores it.
   Listeners that support TLS client authentication require and verify client certificates when
-  `client-auth-cert` is nonempty and `client-auth-type` is omitted, set to `none` or unrecognized.
+  `client-auth-cert` is nonempty and `client-auth-type` is omitted, set to `none` or unrecognized. A type that is not
+  recognized is warned of, where mihomo says nothing.
   A client certificate flagged as a CA, as `openssl req -x509` makes, is taken when it is itself in `client-auth-cert`
   and not limited to other uses; mihomo also takes one that a certificate there issued. Without that flag, a
   certificate in `client-auth-cert` that another CA issued, that is X.509 v1, or whose only extended key usage is
@@ -839,7 +840,16 @@ JSON's own quotes, and a field that starts with a quote not closed that way is t
 A host reads a module (a Surge `.sgmodule`, a Loon plugin, a Quantumult X snippet or a Stash override) with
 `mitm.readModule`, which answers with each line by its line number: what goes into the MITM lists, the rules and rule sets with their policies for the host to map, the
 DNS, hosts and route changes in mihomo's keys, the remote files it reads, and every line Concord does not take with the
-reason. A module's `force-http-engine-hosts` comes back as a list of its own, `force-http-hostname`, for the host to
+reason. Conditions and logical rules in a module nest at most 32 deep; a line past that is left out with the
+reason. A module's text may be at most 64 MiB, or 8 MiB on iOS, and a longer module is refused. Filling its arguments
+in, and repeating what a line says for each thing it gives, may add as much again; what goes past is left out with the
+reason.
+A requirement's `CORE_VERSION` and `SYSTEM` come from Concord, and `LANGUAGE` and, on macOS and iOS, `SYSTEM_VERSION`
+from the host (`mitm.module-language` and `mitm.module-system-version` in a profile). `SYSTEM_VERSION` reads as
+`Version 17.4.1 (Build 21E236)`; `<`, `<=`, `>` and `>=`, and `=` and `!=` beside a bare version, compare its numbers
+part by part, a rule Surge's manual leaves open. `DEVICE_MODEL`, `DEVICE_NAME` and a `SYSTEM_VERSION` no host gave are
+unknown: a requirement that turns on one leaves its line or module out as `requirementUnreadable`.
+A module's `force-http-engine-hosts` comes back as a list of its own, `force-http-hostname`, for the host to
 decide on. A rule's `extended-matching` is reported as `extendedMatching`. On a DOMAIN, DOMAIN-SUFFIX, DOMAIN-KEYWORD or
 DOMAIN-WILDCARD rule, here and in a profile's own rules, it matches the name the flow was dialed by, the name sniffed
 from it, and the Host header of a request the MITM engine routes one by one, any of them; the SNI is known only with
@@ -883,6 +893,11 @@ file on the device, a format the behavior does not take, such as `mrs` for `clas
 read leave the provider out as `ruleType`; a script provider with only `payload` is left out as `noAttachment`. A
 module's `DOMAIN-SET` becomes a `domain` provider of format `domain-set`, so `.example.com` covers
 `example.com` too, as in Surge.
+A text is read as a Stash override when one of the top-level keys only an override has comes before any `[Section]`
+line; one that is not YAML comes back with the line it breaks at.
+In every format, a rewrite of `Content-Length` or `Transfer-Encoding` and a mock with a status under 200 are left out.
+So is a setting that lists no DNS server, skipped proxy, excluded route or real-IP name, which changes nothing in the
+profile; only a Stash `fake-ip-filter: []` marked `#!replace` empties the profile's.
 
 A profile puts modules in force under `mitm.modules`: each has a `name` and either `text` or a `path` inside the
 MITM directory (`mitm/` under the home directory), with `arguments` and `attachments` as `mitm.readModule` takes

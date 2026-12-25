@@ -976,6 +976,7 @@ async fn a_load_compiles_each_script_once_together_and_every_line_says_why_one_f
     let environment = Environment {
         system: String::new(),
         language: String::new(),
+        system_version: String::new(),
     };
     let module = AppliedModule {
         spec: ModuleSpec::default(),
@@ -986,8 +987,10 @@ async fn a_load_compiles_each_script_once_together_and_every_line_says_why_one_f
                 arguments: &none,
                 attachments: &none,
                 environment: &environment,
+                limit: concord_config::mitm::module::ModuleLimit::default(),
             },
-        ),
+        )
+        .unwrap(),
         problem: None,
         refused_rules: Vec::new(),
     };

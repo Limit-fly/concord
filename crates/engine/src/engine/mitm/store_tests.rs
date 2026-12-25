@@ -314,15 +314,17 @@ fn module_of(text: String) -> AppliedModule {
     module.spec.enabled = true;
     module.text = text;
     let empty = BTreeMap::new();
-    let env = concord_config::mitm::module::Environment::current("en".into());
+    let env = concord_config::mitm::module::Environment::current("en".into(), String::new());
     module.def = concord_config::mitm::module::read_module(
         &module.text,
         &concord_config::mitm::module::ModuleInput {
             arguments: &empty,
             attachments: &empty,
             environment: &env,
+            limit: concord_config::mitm::module::ModuleLimit::default(),
         },
-    );
+    )
+    .unwrap();
     module
 }
 
@@ -1135,6 +1137,40 @@ async fn an_update_that_does_not_compile_keeps_that_file_and_installs_the_others
     assert!(failure.unwrap().detail.contains("SyntaxError"));
     assert_eq!(rig.run("S0").await, r#"{"v":1}"#, "the file in force stays");
     assert_eq!(rig.run("S1").await, r#"{"v":2}"#, "the other one updates");
+    drop(rig.shutdown_into_dir().await);
+}
+
+#[cfg(feature = "script")]
+#[tokio::test]
+async fn each_file_one_line_reads_is_told_one_error() {
+    let rig = Rig::new();
+    let urls: Vec<String> = (0..50)
+        .map(|at| format!("https://cdn.test/{at}.js"))
+        .collect();
+    let (mut items, mut providers) = (Vec::new(), String::new());
+    for (at, url) in urls.iter().enumerate() {
+        rig.answers
+            .set(url, 200, format!("function ( {at}").as_bytes());
+        items.push(format!("{{match: ^x{at}, name: s{at}, type: response}}"));
+        providers += &format!("  s{at}: {{url: \"{url}\"}}\n");
+    }
+    let items = items.join(", ");
+    let text = format!("http: {{script: [{items}]}}\nscript-providers:\n{providers}");
+    let module = module_of(text);
+    assert_eq!(module.def.resources.len(), urls.len());
+    rig.apply_modules(vec![module]).await;
+    rig.wait_idle().await;
+
+    let told: HashSet<String> = urls
+        .iter()
+        .map(|url| {
+            let (file, state, failure) = rig.store.state_of_for_module("m", url);
+            assert_eq!((file, state), (None, ResourceState::Failed));
+            failure.unwrap().detail
+        })
+        .collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(lock(&rig.store.state).index.urls.len(), urls.len());
     drop(rig.shutdown_into_dir().await);
 }
 

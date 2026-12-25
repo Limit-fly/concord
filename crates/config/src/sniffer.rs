@@ -157,8 +157,13 @@ impl SnifferFields {
             let mut ports = Vec::new();
             let mut override_destination = out.override_destination;
             if let serde_json::Value::Object(entry) = value {
-                if let Some(list) = entry.get("ports") {
-                    for text in value_to_strings(list) {
+                if let Some(list) = entry.get("ports").filter(|list| !list.is_null()) {
+                    let texts = value_to_strings(list).ok_or_else(|| {
+                        within(ConfigError::new(format!(
+                            "sniffer.sniff.{name}.ports: must be a port or a list of ports"
+                        )))
+                    })?;
+                    for text in texts {
                         ports.extend(parse_port_ranges(&text).map_err(|err| {
                             within(err.prefixed(&format!("sniffer.sniff.{name}.ports: ")))
                         })?);

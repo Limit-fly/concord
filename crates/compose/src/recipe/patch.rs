@@ -1,21 +1,21 @@
 use serde_json::Value;
 
+use concord_config::yaml::ParsedDocument;
+use concord_config::{ConfigError, Map, Result, RuleLines, keys};
+
+use super::Losses;
+use super::entry::{Edit, PatchEntry};
 use super::outbound::{Marks, Site, fold_rules, match_target, resolve_outbounds, target_of};
 use super::pointer::index_in;
-use super::{Edit, PatchEntry, Report};
-use crate::Map;
-use crate::error::{ConfigError, Result};
-use crate::rule::RuleLines;
-use crate::yaml::ParsedDocument;
 
 /// Sets each entry over `document` in order, then resolves the outbound references the entries
 /// wrote; `otherwise: match` reads the last MATCH rule of the document as the patch found it.
+/// Gives how many of the inbounds in `losses` the patch did not set itself.
 pub fn apply_patch(
     document: &mut ParsedDocument,
     patch: &[PatchEntry],
-    losses: super::Losses,
-    report: &mut Report,
-) -> Result<()> {
+    losses: Losses,
+) -> Result<usize> {
     let matched = (!patch.is_empty())
         .then(|| match_target(document))
         .flatten();
@@ -32,10 +32,10 @@ pub fn apply_patch(
         let applied = apply(document, entry, &mut marks);
         applied.map_err(|err| err.with_path(entry.path.as_str()))?;
     }
-    report.inbounds = marks.losses.iter().map(|(_, n)| n).sum();
-    resolve_outbounds(document, matched, marks, report);
+    let inbounds = marks.losses.iter().map(|(_, n)| n).sum();
+    resolve_outbounds(document, matched, marks);
     fold_rules(document);
-    Ok(())
+    Ok(inbounds)
 }
 
 fn apply(document: &mut ParsedDocument, entry: &PatchEntry, marks: &mut Marks) -> Result<()> {
@@ -93,7 +93,7 @@ fn apply_value(
     let mut at = segments.to_vec();
     match edit {
         Edit::Fill => {
-            let value = crate::keys::default_at(segments.iter().map(String::as_str))
+            let value = keys::default_at(segments.iter().map(String::as_str))
                 .ok_or_else(|| ConfigError::new("the path has no default"))?;
             if get(root, segments).is_some() {
                 return Ok(());

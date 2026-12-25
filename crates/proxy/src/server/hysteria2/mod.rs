@@ -19,7 +19,7 @@ use bytes::Bytes;
 use concord_common::serve::{InboundCx, Peer, ServeFuture};
 use concord_common::{Address, InboundKind, PacketBuf};
 use concord_config::listener::{Hysteria2Obfs, Hysteria2Server};
-use concord_quic::{BbrProfile, Brutal, ObfsSpec, QuicStream, Sessions, SwitchFactory, bbr_window};
+use concord_quic::{Brutal, ObfsSpec, QuicStream, Sessions, SwitchFactory, bbr_window};
 use concord_transport::server::stamp_date;
 use quinn::congestion::ControllerFactory;
 use quinn::crypto::rustls::QuicServerConfig;
@@ -43,6 +43,7 @@ use crate::hysteria2::{
     AUTH_OK, DEFAULT_CONN_WINDOW, DEFAULT_STREAM_WINDOW, DEFAULT_UDP_MTU, Side, transport, window,
 };
 use crate::lazy::HeadFirst;
+use crate::quic::bbr_profile;
 use crate::util::parse_bps;
 
 /// quic-go's `http.DefaultMaxHeaderBytes`, which sing-quic's HTTP/3 server keeps
@@ -112,7 +113,7 @@ impl Hysteria2 {
                 0 => DEFAULT_UDP_MTU,
                 mtu => usize::try_from(mtu).unwrap_or(usize::MAX),
             },
-            bbr: BbrProfile::parse(&server.bbr_profile).hysteria2_factory(bbr_window(server.cwnd)),
+            bbr: bbr_profile(&server.bbr_profile).hysteria2_factory(bbr_window(server.cwnd)),
             crypto: Arc::new(crypto),
             stream_window: window(
                 server.initial_stream_window,

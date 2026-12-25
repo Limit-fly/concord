@@ -1,7 +1,7 @@
 use std::fmt::Write as _;
 use std::sync::{LazyLock, OnceLock};
 
-use concord_config::mitm::text::quote;
+use concord_config::mitm::text::{quote, shown_start};
 use concord_config::mitm::{IssueKind, LineError};
 use jaq_core::compile;
 use jaq_core::load::parse::Def;
@@ -51,7 +51,7 @@ pub(crate) struct JqError(String);
 
 impl From<JqError> for LineError {
     fn from(err: JqError) -> LineError {
-        LineError::new(IssueKind::Jq, err.to_string())
+        LineError::new(IssueKind::Jq, shown_start(&err.to_string()))
     }
 }
 
@@ -312,10 +312,10 @@ fn jq_defs() -> impl Iterator<Item = Def<&'static str>> {
 
 fn near(code: &str, rest: &str) -> String {
     let at = code.len().saturating_sub(rest.len());
-    match code.get(at..).map(str::trim) {
+    match code.get(at..).map(str::trim_start) {
         Some(tail) if !tail.is_empty() => {
             let shown: String = tail.chars().take(24).collect();
-            format!(" near {}", quote(&shown))
+            format!(" near {}", quote(shown.trim_end()))
         }
         _ => " at the end".to_string(),
     }

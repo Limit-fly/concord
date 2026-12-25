@@ -1,9 +1,7 @@
 use serde_json::Value;
 
-use crate::Map;
-use crate::error::{ConfigError, Result};
-use crate::rule::RuleLines;
-use crate::yaml::ParsedDocument;
+use concord_config::yaml::ParsedDocument;
+use concord_config::{ConfigError, Map, Result, RuleLines};
 
 /// Containers a script may count on, each one that a load reads the same whether it is missing
 /// or empty. `mesh` is not among them: its presence alone joins a network.

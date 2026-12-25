@@ -1,7 +1,8 @@
 use serde_json::{Value, json};
 
-use super::{Losses, Report, Source, note, text_of};
-use crate::Map;
+use concord_config::Map;
+
+use super::{Losses, Source};
 
 #[derive(Clone, Copy)]
 enum Scope {
@@ -45,15 +46,15 @@ const RULES: &[(Scope, Path, Action)] = &[
     (Certificate, &["tls", "custom-certifactes"], Remove),
 ];
 
-pub fn restrict_source(root: &mut Map, source: &Source, report: &mut Report) -> Losses {
-    restrict(root, Some(source), report)
+pub fn restrict_source(root: &mut Map, source: &Source) -> Losses {
+    restrict(root, Some(source))
 }
 
-pub fn withhold_host_effects(root: &mut Map, report: &mut Report) {
-    restrict(root, None, report);
+pub fn withhold_host_effects(root: &mut Map) {
+    restrict(root, None);
 }
 
-fn restrict(root: &mut Map, source: Option<&Source>, report: &mut Report) -> Losses {
+fn restrict(root: &mut Map, source: Option<&Source>) -> Losses {
     let mut losses = Losses::new();
     for &(scope, at, action) in RULES {
         let allowed = match (source, scope) {
@@ -97,7 +98,10 @@ fn restrict(root: &mut Map, source: Option<&Source>, report: &mut Report) -> Los
                 let old = std::mem::replace(value, json!({"enable": false}));
                 usize::from(old.get("enable") == Some(&Value::Bool(true)))
             }
-            Flag => usize::from(std::mem::replace(value, Value::Bool(false)) == Value::Bool(true)),
+            Flag => {
+                *value = Value::Bool(false);
+                0
+            }
             Tailnet => {
                 let open = ["tcp", "udp"].iter().any(|k| {
                     value
@@ -110,19 +114,11 @@ fn restrict(root: &mut Map, source: Option<&Source>, report: &mut Report) -> Los
             }
             Remove => {
                 map.remove(*key);
-                1
+                0
             }
         };
-        if count == 0 && !matches!(action, Tailnet) {
-            continue;
-        }
-        if source.is_some() {
-            note(&mut report.removed, text_of(path));
-            if matches!(scope, Inbound) && count != 0 {
-                losses.push((at, count));
-            }
-        } else {
-            note(&mut report.host_effects, text_of(path));
+        if matches!(scope, Inbound) && count != 0 {
+            losses.push((at, count));
         }
     }
     if source.is_some_and(|s| !s.system)

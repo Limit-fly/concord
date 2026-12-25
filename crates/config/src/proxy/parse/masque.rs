@@ -1,6 +1,6 @@
 use super::super::types::MasqueOpts;
 use super::{Fail, R};
-use crate::congestion::congestion_controller;
+use crate::congestion::{bbr_profile, congestion_controller};
 use crate::error::ConfigError;
 use crate::lenient::Fields;
 
@@ -26,7 +26,7 @@ pub(super) fn parse(f: &mut Fields<'_>) -> R<MasqueOpts> {
         network: f.string("network")?,
         congestion_controller: congestion_controller(f)?,
         cwnd: f.u32("cwnd")?,
-        bbr_profile: f.string("bbr-profile")?,
+        bbr_profile: bbr_profile(f)?,
         remote_dns_resolve: f.boolean("remote-dns-resolve")?,
         dns: f.strings("dns")?,
         ..MasqueOpts::default()

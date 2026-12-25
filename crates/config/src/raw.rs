@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use indexmap::IndexMap;
 use serde_json::Value;
 
@@ -11,7 +9,7 @@ use crate::lenient::scalar_text;
 use crate::report::{IGNORED, Kind, LoadReport, Notice};
 use crate::rule::RuleLines;
 use crate::shape::Shapes;
-use crate::yaml::{self, ParsedDocument, SourceLines};
+use crate::yaml::{self, ParsedDocument, SourceLines, Templates};
 
 #[derive(Clone, Debug)]
 pub struct RawConfig {
@@ -173,25 +171,30 @@ fn section_warnings(report: &mut LoadReport, top: &str, user: &Map) {
     }
 }
 
+/// The keys of `value` over the section's defaults.
+pub fn section_of(name: &str, value: Value) -> Result<Map> {
+    RawConfig::bare().section(name, value).map(std::mem::take)
+}
+
 /// Drops unknown keys whose value defined an anchor, once aliases have expanded.
-pub(crate) fn strip_anchored_templates(root: &mut Map, templates: &HashSet<Vec<String>>) {
-    fn walk(map: &mut Map, path: &mut Vec<String>, templates: &HashSet<Vec<String>>) {
+fn strip_anchored_templates(root: &mut Map, templates: &Templates) {
+    fn walk(map: &mut Map, path: &mut Vec<String>, templates: &Templates) {
         map.retain(|key, value| {
             let Some(known) = known_section_key(path, key) else {
                 return true;
             };
-            path.push(key.clone());
-            let keep = known || !templates.contains(path);
-            if keep && let Value::Object(child) = value {
-                walk(child, path, templates);
+            let Some(inside) = templates.get(key) else {
+                return true;
+            };
+            if known && let Value::Object(child) = value {
+                path.push(key.clone());
+                walk(child, path, inside);
+                path.pop();
             }
-            path.pop();
-            keep
+            known
         });
     }
-    if !templates.is_empty() {
-        walk(root, &mut Vec::with_capacity(3), templates);
-    }
+    walk(root, &mut Vec::with_capacity(3), templates);
 }
 
 fn section_user_keys(report: &mut LoadReport, name: &str, user: &Map, tiers: &Tiers) {
@@ -384,7 +387,7 @@ impl RawConfig {
         Ok(raw)
     }
 
-    pub(crate) fn section(&mut self, name: &str, value: Value) -> Result<()> {
+    fn section(&mut self, name: &str, value: Value) -> Result<&mut Map> {
         let user = expect_map(value, name)?;
         let (slot, defaults) = match name {
             "dns" => (&mut self.dns, keys::dns_defaults()),
@@ -399,7 +402,7 @@ impl RawConfig {
         if name == "sniffer" {
             stringify_sniff_ports(slot);
         }
-        Ok(())
+        Ok(slot)
     }
 
     fn sections(&self) -> [(&'static str, &Map); 9] {
@@ -562,10 +565,14 @@ pub fn parse_raw_str(text: &str) -> Result<RawConfig> {
     RawConfig::from_document(yaml::parse_document(text)?)
 }
 
-pub(crate) fn parse_encrypted_document(
-    bytes: &[u8],
-    age_secret_key: Option<&str>,
-) -> Result<ParsedDocument> {
+pub fn read_document(bytes: &[u8]) -> Result<ParsedDocument> {
+    let mut document = parse_encrypted_document(bytes, None)?;
+    strip_anchored_templates(&mut document.root, &document.anchored);
+    document.anchored = Templates::default();
+    Ok(document)
+}
+
+fn parse_encrypted_document(bytes: &[u8], age_secret_key: Option<&str>) -> Result<ParsedDocument> {
     let keys: Vec<&str> = age_secret_key.into_iter().collect();
     let plain = crypt::decrypt_config(bytes, &keys)?;
     let text = std::str::from_utf8(&plain)

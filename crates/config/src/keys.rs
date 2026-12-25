@@ -578,7 +578,8 @@ pub fn mesh_tailscale_defaults() -> Map {
     }))
 }
 
-pub(crate) fn default_at<'a>(mut path: impl Iterator<Item = &'a str>) -> Option<Value> {
+/// The default of the key at `path`, a path of keys from the top.
+pub fn default_at<'a>(mut path: impl Iterator<Item = &'a str>) -> Option<Value> {
     let value = match path.next()? {
         "dns" => dns_defaults(),
         "tun" => tun_defaults(),
