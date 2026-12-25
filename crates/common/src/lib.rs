@@ -26,6 +26,9 @@ pub mod xhttp;
 #[cfg(any(test, feature = "zstd"))]
 pub mod zstd;
 
+/// What `core.hello` answers as `server.version`.
+pub const VERSION: &str = env!("CONCORD_VERSION");
+
 #[cfg(feature = "io")]
 pub mod addr_codec;
 #[cfg(feature = "io")]

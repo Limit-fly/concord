@@ -406,7 +406,7 @@ impl Engine {
             Some(options) => self.patch_options(options, applied),
             None => self.sync_watchdog(applied),
         }
-        self.reconcile_listeners(applied, &state.host_credential)
+        self.reconcile_listeners(&mut state.tun, applied, &state.host_credential)
             .await;
         // The fault is the service's to report; what was asked for stays saved.
         if tun_on && self.tun_fault().is_some() {
@@ -613,6 +613,7 @@ impl Engine {
             self.start_applied_services(
                 &home,
                 &mut state.dns_server,
+                &mut state.tun,
                 applied_ref,
                 retiring,
                 post_commit,
@@ -663,6 +664,7 @@ impl Engine {
         &self,
         home: &Arc<concord_platform::HomeDir>,
         dns_server: &mut Option<super::DnsServer>,
+        tun: &mut super::tun::TunDevice,
         applied: &super::Applied,
         retiring: Option<tokio_util::sync::CancellationToken>,
         post_commit: super::mitm::PostCommitWork,
@@ -681,7 +683,7 @@ impl Engine {
         // an address no file holds.
         self.sync_dns_server(dns_server, applied, runtime).await;
         if self.is_running() && self.shared.host.tun == crate::TunOwner::Core {
-            self.reconcile_tun(applied).await;
+            self.reconcile_tun(tun, applied).await;
         }
         self.mitm.finish_post_commit(post_commit).await;
         if let Some(old) = retiring {

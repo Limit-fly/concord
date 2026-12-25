@@ -5,6 +5,10 @@ use std::time::Duration;
 use concord_common::{CoreEvent, CoreOptions, ResourcePhase};
 use concord_platform::NativePlatform;
 use concord_test_support::port_to_bind_later;
+use concord_tun::route::Op;
+use concord_tun::route::fake::{Gate, Recorder};
+use concord_tun::testing::start_fake;
+use concord_tun::{Prefix, Starting, TunOptions};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::mpsc;
@@ -27,9 +31,27 @@ impl Engine {
         self.state.lock().await
     }
 
-    pub(crate) async fn lock_tun_for_test(&self) -> tokio::sync::MutexGuard<'_, TunSlot> {
-        self.tun.lock().await
+    pub(crate) async fn hold_tun_close(&self) -> Arc<Gate> {
+        let (starting, gate) = gated(Op::Delete, 1);
+        self.state.lock().await.tun.admit(starting).await.unwrap();
+        gate
     }
+}
+
+pub(super) const MOVED_TUN: &str = "tun:\n  mtu: 1400\n";
+
+pub(super) fn gated(op: Op, at: usize) -> (Starting, Arc<Gate>) {
+    let gate = Gate::new(op, at);
+    let recorder = Recorder {
+        gate: Some(Arc::clone(&gate)),
+        ..Recorder::default()
+    };
+    let options = TunOptions {
+        auto_route: true,
+        inet4_address: vec![Prefix::parse("198.18.0.1/30").unwrap()],
+        ..TunOptions::default()
+    };
+    (start_fake(&options, recorder).unwrap(), gate)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -225,7 +247,7 @@ async fn shutdown_releases_dns_sockets_and_streams_before_reinit() {
     engine.init_async(home_dir, 0).await.unwrap();
     engine.setup(request()).await.unwrap();
     engine.start_listeners().await;
-    assert!(engine.faults.list().is_empty());
+    assert!(engine.status.services.list().is_empty());
 
     let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let udp_query =
@@ -265,7 +287,7 @@ async fn shutdown_releases_dns_sockets_and_streams_before_reinit() {
     engine.init_async(home_dir, 0).await.unwrap();
     engine.setup(request()).await.unwrap();
     engine.start_listeners().await;
-    assert!(engine.faults.list().is_empty());
+    assert!(engine.status.services.list().is_empty());
     assert_eq!(
         UdpSocket::bind(address).await.unwrap_err().kind(),
         std::io::ErrorKind::AddrInUse
@@ -2160,18 +2182,15 @@ async fn until_listener_picks(port: u16, method: u8) {
         .unwrap_or_else(|_| panic!("the listener never picked method {method}"));
 }
 
-/// Applies `config` while the TUN slot is held. The listeners are handed over before
-/// `reconcile_tun` waits on that slot, and the commit's disk work comes after it, so until the
-/// slot is let go a listener can have switched while nothing has been written.
-async fn reapply_held_at_tun<'a>(
-    engine: &'a Arc<Engine>,
+/// The listeners are handed over before `reconcile_tun` closes the held device, and the commit's
+/// disk work comes after: a listener can have switched while nothing has been written.
+async fn reapply_held_at_tun(
+    engine: &Arc<Engine>,
     home: &std::path::Path,
     config: String,
-) -> (
-    tokio::sync::MutexGuard<'a, super::tun::TunSlot>,
-    tokio::task::JoinHandle<()>,
-) {
-    let held = engine.tun.lock().await;
+) -> (Arc<Gate>, tokio::task::JoinHandle<()>) {
+    let held = engine.hold_tun_close().await;
+    let config = format!("{MOVED_TUN}{config}");
     let reapplying = tokio::spawn({
         let engine = engine.clone();
         let home = home.to_path_buf();
@@ -2223,7 +2242,7 @@ async fn a_listener_takes_a_tightened_login_before_the_mitm_index_is_written() {
         before,
         "the index was written before the listener took the login"
     );
-    drop(held);
+    held.release.notify_one();
     tokio::time::timeout(Duration::from_secs(20), reapplying)
         .await
         .unwrap()
@@ -2353,7 +2372,7 @@ async fn a_listener_takes_the_new_config_before_the_old_saver_has_written() {
         before,
         "the old saver wrote before the listener dropped the login"
     );
-    drop(held);
+    held.release.notify_one();
     tokio::time::timeout(Duration::from_secs(20), reapplying)
         .await
         .unwrap()
@@ -2719,7 +2738,7 @@ async fn memory_stats_require_a_live_initialized_engine() {
         .init_async(home.path().to_str().unwrap(), 0)
         .await
         .unwrap();
-    let guard = engine.tun.lock().await;
+    let guard = engine.state.lock().await;
     let stats = engine.extended_memory_stats(true).await.unwrap();
     assert!(stats.detail.unwrap().tun.is_none());
     let detail = stats.detail.unwrap();
@@ -2762,28 +2781,30 @@ async fn memory_stats_follow_the_live_tun_generation() {
     let options = TunOptions::default();
     let (device, net) = fake_device(8, 2048);
     let starting = start_fake_device(&options, Default::default(), TestDevice(device)).unwrap();
-    let mut slot = engine.tun.lock().await;
-    slot.admit(starting).await.unwrap();
+    let mut state = engine.state.lock().await;
+    state.tun.admit(starting).await.unwrap();
     assert!(net.inject(&[0; 20]));
     until("TUN did not read the packet", || {
-        slot.stats().is_some_and(|s| s.rx_packets == 1)
+        engine.tun_stats().is_some_and(|s| s.rx_packets == 1)
     })
     .await;
-    let first = slot.stats().unwrap();
-    drop(slot);
+    let first = engine.tun_stats().unwrap();
     let stats = engine.extended_memory_stats(true).await.unwrap();
     assert_eq!(stats.detail.unwrap().tun, Some(first));
-    let mut slot = engine.tun.lock().await;
-    assert_eq!(slot.stats(), Some(first));
     assert!(net.inject(&[0]));
-    until("ended TUN is still reported", || slot.stats().is_none()).await;
-    slot.close().await;
-    assert!(slot.stats().is_none());
-    slot.admit(start_fake(&options, Default::default()).unwrap())
+    until("ended TUN is still reported", || {
+        engine.tun_stats().is_none()
+    })
+    .await;
+    state.tun.close().await;
+    assert!(engine.tun_stats().is_none());
+    state
+        .tun
+        .admit(start_fake(&options, Default::default()).unwrap())
         .await
         .unwrap();
-    assert_eq!(slot.stats().unwrap().rx_packets, 0);
-    slot.close().await;
-    drop(slot);
+    assert_eq!(engine.tun_stats().unwrap().rx_packets, 0);
+    state.tun.close().await;
+    drop(state);
     engine.shutdown().await;
 }

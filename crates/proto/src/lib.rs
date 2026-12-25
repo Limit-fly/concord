@@ -14,8 +14,6 @@ pub use registry::{Cap, Exec, Kind, METHODS, MethodSpec, StreamPolicy, method};
 pub use schema::api_schema;
 
 pub const PROTOCOL_VERSION: u32 = 1;
-/// What `core.hello` answers as `server.version`, unless the build sets `CONCORD_VERSION`.
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The largest message the core accepts, which `core.hello` reports as `limits.maxMessage`.
 pub const MAX_MESSAGE: u64 = 64 * 1024 * 1024;
 /// The largest message the core sends. A reply can list everything the configuration holds, so

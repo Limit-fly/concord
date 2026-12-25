@@ -520,9 +520,9 @@ async fn shutdown_releases_dns_udp_and_tcp_ports_before_returning() {
         apply(&engine).await;
         timeout(PATIENCE, engine.start_listeners()).await.unwrap();
         assert!(
-            engine.faults.list().is_empty(),
+            engine.status.services.list().is_empty(),
             "{:?}",
-            engine.faults.list()
+            engine.status.services.list()
         );
 
         timeout(PATIENCE, engine.stop_listeners()).await.unwrap();

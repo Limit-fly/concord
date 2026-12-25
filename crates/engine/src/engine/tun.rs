@@ -1,16 +1,20 @@
 use std::io;
 #[cfg(unix)]
 use std::os::fd::OwnedFd;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
+use concord_common::Tasks;
 use concord_config::tun::TunConfig;
 use concord_tun::{
-    Congestion, DeviceSource, Finished, Prefix, Redirect, Refusal, SelfExclusion, StartError,
-    Starting, TunOptions, TunRunner,
+    Congestion, DeviceSource, Finished, Prefix, Redirect, Refusal, SelfExclusion, StackStats,
+    StartError, Starting, TunOptions, TunRunner,
 };
+use tokio::sync::watch;
 use tokio::task::JoinError;
+use tokio_util::task::AbortOnDropHandle;
 
 use super::Engine;
+use super::status::Status;
 use crate::apply::Applied;
 #[cfg(unix)]
 use crate::error::Failure;
@@ -57,40 +61,54 @@ impl DesiredTun {
 }
 
 /// Every start registers its receipt before awaiting anything, and every close waits for it.
-#[derive(Default)]
-pub(crate) struct TunSlot {
-    owner: Weak<Engine>,
+pub(crate) struct TunDevice {
+    status: Arc<Status>,
+    tasks: Tasks,
+    stats: watch::Sender<Option<Arc<StackStats>>>,
     /// What the last reconcile asked for.
     desired: Option<DesiredTun>,
-    runner: Option<TunRunner>,
+    live: Option<Live>,
     last: Option<Finished>,
 }
 
-impl TunSlot {
-    pub(super) fn new(owner: Weak<Engine>) -> Self {
+struct Live {
+    exit: AbortOnDropHandle<()>,
+    runner: TunRunner,
+}
+
+impl TunDevice {
+    pub(super) fn new(status: Arc<Status>, tasks: Tasks) -> Self {
         Self {
-            owner,
-            ..Self::default()
+            status,
+            tasks,
+            stats: watch::Sender::default(),
+            desired: None,
+            live: None,
+            last: None,
         }
     }
 
-    pub(super) fn stats(&self) -> Option<concord_tun::StatsSnapshot> {
-        let stats = self.runner.as_ref()?.stats().snapshot();
-        self.running().then_some(stats)
+    pub(super) fn watch_stats(&self) -> watch::Receiver<Option<Arc<StackStats>>> {
+        self.stats.subscribe()
     }
 
     fn running(&self) -> bool {
-        self.runner
+        self.live
             .as_ref()
-            .is_some_and(|runner| !runner.is_finished())
+            .is_some_and(|live| !live.runner.is_finished())
     }
 
     pub(crate) async fn close(&mut self) {
-        if let Some(runner) = self.runner.take() {
-            if let Some(owner) = self.owner.upgrade() {
-                owner.faults.set_tun(None);
-            }
-            runner.stop().await;
+        // Once a close has begun the device is not what was asked for, even if the close is dropped.
+        self.desired = None;
+        if let Some(live) = &mut self.live {
+            live.exit.abort();
+            let _ = (&mut live.exit).await;
+        }
+        self.stats.send_replace(None);
+        self.status.services.set_tun(None);
+        if let Some(live) = self.live.take() {
+            live.runner.stop().await;
         }
         if let Some(last) = &self.last {
             last.wait().await;
@@ -101,34 +119,26 @@ impl TunSlot {
         self.last = Some(starting.finished());
         let runner = starting.wait().await?;
         announce(&runner);
-        if let Some(engine) = self.owner.upgrade() {
-            let owner = self.owner.clone();
-            let mut exit = runner.stack_exit();
-            engine.own.spawn(async move {
-                let error = exit.wait().await;
-                let Some(engine) = owner.upgrade() else {
-                    return;
-                };
-                let slot = engine.tun.lock().await;
-                let Some(runner) = slot
-                    .runner
-                    .as_ref()
-                    .filter(|runner| exit.belongs_to(runner))
-                else {
-                    return;
-                };
-                tracing::error!(%error, "tun stack stopped");
-                engine.faults.set_tun(Some(ServiceFault {
-                    service: Service::Tun,
-                    address: runner.device_name().to_owned(),
-                    kind: error.kind(),
-                    message: error.to_string(),
-                }));
-                drop(slot);
-                engine.publish_standing();
-            });
-        }
-        self.runner = Some(runner);
+        self.stats.send_replace(Some(runner.stats().clone()));
+        let mut exit = runner.stack_exit();
+        let (status, stats) = (self.status.clone(), self.stats.clone());
+        let address = runner.device_name().to_owned();
+        let exit = self.tasks.spawn(async move {
+            let error = exit.wait().await;
+            // No await from here on: `close` aborts this task, which must not stop it between
+            // the fault and its publication.
+            tracing::error!(%error, "tun stack stopped");
+            stats.send_replace(None);
+            status.services.set_tun(Some(ServiceFault {
+                service: Service::Tun,
+                address,
+                kind: error.kind(),
+                message: error.to_string(),
+            }));
+            status.publish();
+        });
+        let exit = AbortOnDropHandle::new(exit);
+        self.live = Some(Live { exit, runner });
         Ok(())
     }
 }
@@ -159,17 +169,15 @@ impl Engine {
 
     /// `listener.ReCreateTun`: a running device with the same settings is left alone,
     /// and a start that failed is tried again by the next call.
-    pub(super) async fn reconcile_tun(&self, applied: &Applied) {
+    pub(super) async fn reconcile_tun(&self, tun: &mut TunDevice, applied: &Applied) {
         let ipv6 = applied.general.ipv6 && host_has_ipv6(&concord_platform::interface_addrs());
         let redirect = redirect::resolved(&applied.tun, applied.general.routing_mark);
         let desired = DesiredTun::of(&applied.tun, applied.tun_inet4, ipv6, redirect);
-        let mut slot = self.tun.lock().await;
-        let same = slot.desired.as_ref() == Some(&desired);
-        if same && slot.running() {
+        let same = tun.desired.as_ref() == Some(&desired);
+        if same && tun.running() {
             return;
         }
-        slot.close().await;
-        self.faults.set_tun(None);
+        tun.close().await;
         let asked = concord_tun::AUTO_REDIRECT && applied.tun.enable && applied.tun.auto_redirect;
         let options = TunOptions {
             auto_redirect: desired.redirect.clone().unwrap_or_default(),
@@ -190,7 +198,7 @@ impl Engine {
         let sets = RouteSets::of(&desired.config, providers.as_deref());
         drop(providers);
         let refused = desired.redirect.clone().err();
-        slot.desired = Some(desired);
+        tun.desired = Some(desired);
         if !applied.tun.enable {
             return;
         }
@@ -215,7 +223,7 @@ impl Engine {
             Some(exclusion),
             sets,
         );
-        if let Err(err) = slot.admit(starting).await {
+        if let Err(err) = tun.admit(starting).await {
             self.tun_failed(applied, err.kind, &err);
         }
     }
@@ -223,7 +231,7 @@ impl Engine {
     fn tun_failed(&self, applied: &Applied, kind: io::ErrorKind, err: &dyn std::fmt::Display) {
         let message = format!("Start TUN listening error: {err}");
         tracing::error!("{message}");
-        self.faults.set_tun(Some(ServiceFault {
+        self.status.services.set_tun(Some(ServiceFault {
             service: Service::Tun,
             address: applied.tun.device.clone(),
             kind,
@@ -234,12 +242,12 @@ impl Engine {
     #[cfg(unix)]
     async fn replace_inherited_tun(
         &self,
+        tun: &mut TunDevice,
         fd: OwnedFd,
-        tun: InheritedTun,
+        inherited: InheritedTun,
     ) -> Result<(), TunStartError> {
-        let mut slot = self.tun.lock().await;
-        slot.close().await;
-        let (options, congestion) = vpn_options(&tun, &self.shared.host.resources)?;
+        tun.close().await;
+        let (options, congestion) = vpn_options(&inherited, &self.shared.host.resources)?;
         let starting = self.begin_tun(
             &options,
             DeviceSource::Adopt(fd),
@@ -247,7 +255,7 @@ impl Engine {
             None,
             RouteSets::default(),
         );
-        slot.admit(starting).await?;
+        tun.admit(starting).await?;
         Ok(())
     }
 
@@ -265,13 +273,13 @@ impl Engine {
         let refused = |failure: Failure| TunStartError::Unavailable(failure.to_string());
         let ticket = self.life_ticket().map_err(refused)?;
         self.shared.sockets.protect_held().await;
-        let state = self.admitted(ticket).await.map_err(refused)?;
+        let mut state = self.admitted(ticket).await.map_err(refused)?;
         let engine = Arc::clone(self);
         let started = self.own.spawn_to_end_join(async move {
-            let result = engine.replace_inherited_tun(fd, tun).await;
+            let result = engine.replace_inherited_tun(&mut state.tun, fd, tun).await;
             if result.is_ok() {
                 if !engine.is_running() {
-                    engine.start_admitted(&state).await;
+                    engine.start_admitted(&mut state).await;
                     return Ok(());
                 }
                 engine.reset_resolver_connections();
@@ -289,12 +297,12 @@ impl Engine {
     }
 
     pub async fn stop_vpn_tun(self: &Arc<Self>) {
-        let state = self.state.clone().lock_owned().await;
+        let mut state = self.state.clone().lock_owned().await;
         let engine = Arc::clone(self);
         let stopped = self.own.spawn_to_end_join(async move {
-            engine.tun.lock().await.close().await;
+            state.tun.close().await;
             if engine.is_running() {
-                engine.stop_admitted().await;
+                engine.stop_admitted(&mut state.tun).await;
             } else {
                 engine.publish_standing();
             }

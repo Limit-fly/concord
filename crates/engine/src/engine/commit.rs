@@ -147,7 +147,7 @@ impl Lifecycle {
         self.now().stage
     }
 
-    fn ticket(&self) -> Result<LifeTicket, Failure> {
+    pub(super) fn ticket(&self) -> Result<LifeTicket, Failure> {
         let life = self.now();
         life.stage.admits()?;
         Ok(LifeTicket {

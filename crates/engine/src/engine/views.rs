@@ -7,7 +7,6 @@ use concord_common::sync::lock;
 use concord_tun::Congestion;
 
 use super::{Applied, Engine};
-use crate::apply;
 use crate::faults::ServiceFault;
 use crate::lan;
 use crate::probe::{OutboundIpResult, ServiceItem};
@@ -69,7 +68,7 @@ impl Engine {
                         .filter(|geo| *geo != Default::default()),
                     dns: runtime.as_ref().map(|r| r.dns.memory_usage()),
                     connections: self.shared.tunnel.connection_memory(),
-                    tun: self.tun.try_lock().ok().and_then(|slot| slot.stats()),
+                    tun: self.tun_stats(),
                     workers: metrics.num_workers(),
                     alive_tasks: metrics.num_alive_tasks(),
                     global_queue_depth: metrics.global_queue_depth(),
@@ -79,7 +78,7 @@ impl Engine {
     }
 
     pub fn capabilities(&self) -> Capabilities {
-        let config = apply::capabilities(self.shared.host.platform);
+        let config = concord_config::Capabilities::of_build(self.shared.host.platform);
         Capabilities {
             implementation: concord_common::CORE_NAME,
             version: crate::VERSION,
@@ -222,13 +221,11 @@ impl Engine {
     /// Services asked to run that did not start, as of the last apply, update, start or stop,
     /// and the mesh node in service while it has failed.
     pub fn faults(&self) -> Vec<ServiceFault> {
-        let mut faults = self.faults.list();
-        faults.extend(self.shared.mesh.error().map(ServiceFault::mesh));
-        faults
+        self.status.faults()
     }
 
     pub fn tun_fault(&self) -> Option<ServiceFault> {
-        self.faults.tun()
+        self.status.services.tun()
     }
 
     pub async fn probe_outbound_ip(

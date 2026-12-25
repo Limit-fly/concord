@@ -1,6 +1,6 @@
 //! Composition root: lifecycle, apply, and the state that outlives a config.
 
-pub const VERSION: &str = env!("CONCORD_VERSION");
+pub use concord_common::VERSION;
 
 mod accepted;
 mod apply;

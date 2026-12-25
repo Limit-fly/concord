@@ -97,6 +97,20 @@ impl Capabilities {
         }
     }
 
+    /// What a core built for this target runs: a node outside it is quarantined, and a
+    /// rule outside it refuses the config. mihomo reads a UID only on Linux and Android
+    /// (`rules/common/uid.go::NewUid`).
+    pub fn of_build(platform: Platform) -> Capabilities {
+        let mut capabilities = Capabilities {
+            platform,
+            ..Capabilities::full()
+        };
+        if !matches!(Platform::TARGET, Platform::Linux | Platform::Android) {
+            capabilities.rule_types.retain(|name| *name != "UID");
+        }
+        capabilities
+    }
+
     pub fn tier0() -> Capabilities {
         Capabilities {
             platform: Platform::TARGET,

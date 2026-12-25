@@ -17,6 +17,7 @@ use concord_net::{LoopbackGuard, Sockets};
 use concord_platform::{CallerScope, HomeDir, Platform};
 use concord_rules::geo::GeoStore;
 use concord_tls::TrustStore;
+use concord_tun::{StackStats, StatsSnapshot};
 use concord_tunnel::{ConnTable, Tunnel, TunnelStatus};
 use tokio::sync::{Mutex as AsyncMutex, watch};
 use tokio_util::sync::{CancellationToken, DropGuard};
@@ -25,7 +26,6 @@ use tokio_util::task::TaskTracker;
 use crate::apply::{self, Applied, Options, Shared};
 use crate::dns_server::DnsServer;
 use crate::error::Failure;
-use crate::faults::Faults;
 use crate::oom::{MemoryWatchdog, PressureArbiter};
 use crate::ops;
 use crate::probe::Prober;
@@ -64,6 +64,7 @@ mod saved_tests;
 mod selected_file;
 mod setup;
 mod source;
+mod status;
 #[cfg(any(test, feature = "test-support"))]
 mod test_support;
 #[cfg(test)]
@@ -72,7 +73,8 @@ mod tun;
 #[cfg(all(test, unix))]
 mod tun_tests;
 use setup::Save;
-use tun::TunSlot;
+use status::Status;
+use tun::TunDevice;
 mod update;
 mod views;
 
@@ -84,13 +86,13 @@ pub use update::is_geox_key;
 
 pub use commit::LifeTicket;
 pub(crate) use commit::{Claim, Lifecycle};
-pub use lifecycle::Standing;
 pub use mitm::{
     ConnectionExchanges, FailureReason, FetchFailure, MitmService, ModuleStatus, ResourceState,
     ResourceStatus,
 };
 pub use providers::Providers;
 pub use proxies::SelectFailure;
+pub use status::Standing;
 pub use update::UpdateRequest;
 pub(crate) use update::same_home;
 
@@ -216,25 +218,23 @@ struct RuntimeSettings {
 type HostCredential = Option<(String, String)>;
 
 /// What only the holder of the config guard reaches.
-#[derive(Default)]
 pub(crate) struct Exclusive {
     applied: Option<Applied>,
     dns_server: Option<DnsServer>,
     /// The listeners take it at the next reconcile, which every apply and patch runs.
     host_credential: HostCredential,
+    tun: TunDevice,
 }
 
 pub struct Engine {
-    configured: AtomicBool,
-    standing: watch::Sender<Standing>,
+    status: Arc<Status>,
     route: Arc<RouteCounters>,
     pub(crate) shared: Shared,
     pub(crate) table: Arc<ConnTable>,
     listeners: Listeners,
     /// `configMu`: one apply or update at a time, with what is in force.
     ///
-    /// Async lock order: `state`, then `accepted` and the MITM store's `gate`, then `tun` or
-    /// `intent`, never those two together. The middle two have no order of their own: a replay
+    /// Async lock order: `state`, `accepted` and MITM `gate`, `intent`. Of the middle two a replay
     /// takes `accepted` first, any other setup `gate`. So a task may hold both only while it
     /// holds `state`; without it, one at most.
     pub(crate) state: Arc<AsyncMutex<Exclusive>>,
@@ -242,8 +242,7 @@ pub struct Engine {
     /// so it does not wait while an apply other than a replay prepares. A replay's guard
     /// outlives the request that takes it.
     accepted: Arc<AsyncMutex<Option<crate::accepted::Target>>>,
-    tun: AsyncMutex<TunSlot>,
-    faults: Faults,
+    tun_stats: watch::Receiver<Option<Arc<StackStats>>>,
     warnings: ArcSwap<ConfigWarnings>,
     runtime_settings: StdMutex<RuntimeSettings>,
     dns_update_seq: AtomicU64,
@@ -388,17 +387,22 @@ impl Engine {
             test_mesh: mesh,
         };
         let startup_options = shared.host.resources.startup_options();
-        Arc::new_cyclic(|owner| Engine {
-            configured: AtomicBool::new(false),
-            standing: watch::Sender::default(),
+        let status = Status::new(life.clone(), shared.mesh.clone());
+        let tun = TunDevice::new(status.clone(), own.clone());
+        Arc::new(Engine {
+            status,
             route,
             shared,
             table: table.clone(),
             listeners: Listeners::native(),
-            state: Arc::default(),
+            tun_stats: tun.watch_stats(),
+            state: Arc::new(AsyncMutex::new(Exclusive {
+                applied: None,
+                dns_server: None,
+                host_credential: None,
+                tun,
+            })),
             accepted: Arc::new(AsyncMutex::new(None)),
-            tun: AsyncMutex::new(TunSlot::new(owner.clone())),
-            faults: Faults::default(),
             warnings: ArcSwap::default(),
             runtime_settings: StdMutex::default(),
             dns_update_seq: AtomicU64::new(0),
@@ -488,12 +492,16 @@ impl Engine {
 
     /// Whether a config, the one applied or the fallback for one rejected, is in force.
     pub fn is_configured(&self) -> bool {
-        self.configured.load(Ordering::SeqCst)
+        self.status.is_configured()
     }
 
     fn set_applied(&self, state: &mut Option<Applied>, applied: Option<Applied>) {
         *state = applied;
-        self.configured.store(state.is_some(), Ordering::SeqCst);
+        self.status.set_configured(state.is_some());
+    }
+
+    fn tun_stats(&self) -> Option<StatsSnapshot> {
+        self.tun_stats.borrow().as_ref().map(|s| s.snapshot())
     }
 
     pub fn sdk_version(&self) -> i32 {

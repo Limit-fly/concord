@@ -10,7 +10,7 @@ use tokio::time::timeout;
 
 use super::commit::{Claim, Stage};
 use super::lifecycle_tests::wait_for_clone;
-use super::tests::{STORED_FAKE_IP, running, setup_request};
+use super::tests::{MOVED_TUN, STORED_FAKE_IP, running, setup_request};
 use super::*;
 
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -75,7 +75,7 @@ pub(crate) async fn init_behind_commit(
     init
 }
 
-/// Returns once a teardown has begun; the caller holds the TUN slot, so it goes no further.
+/// Returns once a teardown has begun; the caller holds the TUN's close, so it goes no further.
 async fn tearing_down(engine: &Arc<Engine>) {
     until("the teardown did not begin", || {
         engine.life.stage() == Stage::Ending && engine.state.try_lock().is_err()
@@ -87,7 +87,7 @@ async fn tearing_down(engine: &Arc<Engine>) {
 async fn a_start_asked_for_while_shutdown_tears_down_is_refused_at_once_and_after_reinit() {
     let (engine, _, home) = running("rules:\n  - MATCH,DIRECT\n").await;
     engine.stop_listeners().await;
-    let held = engine.tun.lock().await;
+    let held = engine.hold_tun_close().await;
     let shutdown = tokio::spawn({
         let engine = engine.clone();
         async move { engine.shutdown().await }
@@ -110,7 +110,7 @@ async fn a_start_asked_for_while_shutdown_tears_down_is_refused_at_once_and_afte
         "{started:?}"
     );
 
-    drop(held);
+    held.release.notify_one();
     shutdown.await.unwrap();
     engine
         .init_async(home.path().to_str().unwrap(), 0)
@@ -216,7 +216,7 @@ async fn a_shutdown_dropped_while_an_init_waits_still_ends_that_lifetime() {
 async fn a_shutdown_whose_caller_goes_away_still_tears_down() {
     let (engine, port, _home) = running("rules:\n  - MATCH,DIRECT\n").await;
     let standing = engine.standing();
-    let held = engine.tun.lock().await;
+    let held = engine.hold_tun_close().await;
     let caller = tokio::spawn({
         let engine = engine.clone();
         async move { engine.shutdown().await }
@@ -230,7 +230,7 @@ async fn a_shutdown_whose_caller_goes_away_still_tears_down() {
         "the teardown went with its caller"
     );
 
-    drop(held);
+    held.release.notify_one();
     timeout(PATIENCE, engine.shutdown()).await.unwrap();
     assert_eq!(engine.life.stage(), Stage::Closed);
     assert!(standing.has_changed().unwrap());
@@ -406,7 +406,10 @@ async fn an_init_waits_for_the_commit_holding_the_config_and_then_switches_home(
     let home_b = tempfile::tempdir().unwrap();
     let old_runtime = engine.runtime().unwrap();
     // Held after the install, where nothing but the config guard stands in an init's way.
-    let held = engine.tun.lock().await;
+    let held = engine.hold_tun_close().await;
+    let profile = home_a.path().join("config.yaml");
+    let config = std::fs::read_to_string(&profile).unwrap();
+    std::fs::write(&profile, format!("{MOVED_TUN}{config}")).unwrap();
     let setup = tokio::spawn({
         let engine = engine.clone();
         async move { engine.setup(setup_request()).await }
@@ -419,7 +422,7 @@ async fn an_init_waits_for_the_commit_holding_the_config_and_then_switches_home(
     let init = init_behind_commit(&engine, home_b.path(), 1).await;
     assert_eq!(engine.home().unwrap().root(), home_a.path());
 
-    drop(held);
+    held.release.notify_one();
     timeout(PATIENCE, setup).await.unwrap().unwrap().unwrap();
     timeout(PATIENCE, init).await.unwrap().unwrap().unwrap();
     assert_eq!(engine.home().unwrap().root(), home_b.path());
@@ -430,7 +433,7 @@ async fn an_init_waits_for_the_commit_holding_the_config_and_then_switches_home(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_shutdown_that_joined_a_teardown_leaves_the_lifetime_after_it_open() {
     let (engine, _, home) = running("rules:\n  - MATCH,DIRECT\n").await;
-    let held = engine.tun.lock().await;
+    let held = engine.hold_tun_close().await;
     let first = tokio::spawn({
         let engine = engine.clone();
         async move { engine.shutdown().await }
@@ -439,7 +442,7 @@ async fn a_shutdown_that_joined_a_teardown_leaves_the_lifetime_after_it_open() {
 
     let mut joined = Box::pin(engine.shutdown());
     assert!(joined.as_mut().now_or_never().is_none());
-    drop(held);
+    held.release.notify_one();
     timeout(PATIENCE, first).await.unwrap().unwrap();
     engine
         .init_async(home.path().to_str().unwrap(), 0)
@@ -469,7 +472,7 @@ impl std::task::Wake for StageAtWake {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_dropped_teardown_is_owed_before_the_config_is_free_and_can_be_run_again() {
     let (engine, _, home) = running("rules:\n  - MATCH,DIRECT\n").await;
-    let held = engine.tun.lock().await;
+    let held = engine.hold_tun_close().await;
     let Some(Claim::Ours(teardown)) = engine.life.claim() else {
         panic!("nothing else is ending this engine");
     };
@@ -488,7 +491,7 @@ async fn a_dropped_teardown_is_owed_before_the_config_is_free_and_can_be_run_aga
     drop(run);
     assert_eq!(*lock(&woken.seen), Some(Stage::Owed));
     drop(next);
-    drop(held);
+    held.release.notify_one();
 
     let path = home.path().to_str().unwrap();
     assert!(matches!(
@@ -528,7 +531,7 @@ const NO_DEVICE: &str = "concord/none";
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_named_tun_that_does_not_come_up_is_turned_off_after_its_caller_goes_away() {
     let (engine, _, _home) = running("rules:\n  - MATCH,DIRECT\n").await;
-    let held = engine.tun.lock().await;
+    let held = engine.hold_tun_close().await;
     let caller = tokio::spawn({
         let engine = engine.clone();
         async move { engine.start_named_tun(Some(NO_DEVICE.into())).await }
@@ -540,7 +543,7 @@ async fn a_named_tun_that_does_not_come_up_is_turned_off_after_its_caller_goes_a
     caller.abort();
     let _ = caller.await;
 
-    drop(held);
+    held.release.notify_one();
     let state = timeout(PATIENCE, engine.state.lock()).await.unwrap();
     assert!(
         !state.applied.as_ref().unwrap().tun.enable,
@@ -570,6 +573,20 @@ async fn a_named_tun_that_does_not_come_up_answers_why_and_stays_off() {
             .enable
     );
     engine.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shutdown_takes_back_the_fault_of_a_tun_that_did_not_come_up() {
+    let (engine, _, _home) = running("rules:\n  - MATCH,DIRECT\n").await;
+    let standing = engine.standing();
+    let faulted = || {
+        let faults = &standing.borrow().faults;
+        faults.iter().any(|f| f.service == crate::Service::Tun)
+    };
+    let started = engine.start_named_tun(Some(NO_DEVICE.into())).await;
+    assert!(started.is_err() && faulted());
+    engine.shutdown().await;
+    assert!(!faulted());
 }
 
 /// On one thread the update, which never waits, runs to its end at the test's first yield.

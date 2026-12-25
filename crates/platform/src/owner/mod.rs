@@ -29,10 +29,6 @@ use concord_common::{Network, ProcessInfo};
 #[cfg(windows)]
 pub(crate) use windows::Owners;
 
-/// Whether an owner comes with the uid of its socket; mihomo refuses UID rules elsewhere
-/// (`rules/common/uid.go::NewUid`).
-pub const READS_UID: bool = cfg!(any(linux_host, target_os = "android"));
-
 #[derive(Clone, Copy)]
 enum Bound {
     Exactly,

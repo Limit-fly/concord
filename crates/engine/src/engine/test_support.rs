@@ -28,7 +28,7 @@ impl Engine {
 
     /// Leaves a fault as a service that fails between two steps does: nothing publishes it.
     pub fn leave_fault(&self, fault: crate::ServiceFault) {
-        self.faults.set_dns(Some(fault));
+        self.status.services.set_dns(Some(fault));
     }
 
     pub fn connection_count(&self) -> usize {

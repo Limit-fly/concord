@@ -46,6 +46,22 @@ pub struct ParsedDocument {
     pub tagged: bool,
 }
 
+impl ParsedDocument {
+    pub fn to_text(&self) -> String {
+        let mut out = String::new();
+        for (key, value) in &self.root {
+            write_entry(&mut out, key, value);
+        }
+        if let Some(rules) = &self.rules {
+            write_rules(&mut out, "rules", rules);
+        }
+        if out.is_empty() {
+            out.push_str("{}\n");
+        }
+        out
+    }
+}
+
 pub fn parse_document(text: &str) -> Result<ParsedDocument> {
     if u32::try_from(text.len()).is_err() {
         return Err(ConfigError::new("the profile is larger than 4 GiB"));

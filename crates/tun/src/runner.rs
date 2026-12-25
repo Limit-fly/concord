@@ -185,10 +185,6 @@ impl StackExit {
             None => io::Error::other("the tun stack ended"),
         }
     }
-
-    pub fn belongs_to(&self, runner: &TunRunner) -> bool {
-        self.0.same_channel(&runner.stack_ended)
-    }
 }
 
 fn failed(step: StartStep, err: &io::Error) -> StartError {

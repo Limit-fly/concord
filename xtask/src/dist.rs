@@ -224,7 +224,7 @@ fn artifacts(messages: &str, manifest: &Path) -> Result<Artifacts, String> {
                     core = Some(PathBuf::from(path));
                 }
             }
-            Some("build-script-executed") if id.contains("#concord-engine@") => {
+            Some("build-script-executed") if id.contains("#concord-common@") => {
                 version = value("CONCORD_VERSION");
             }
             Some("build-script-executed") if id.contains("#concord-tsnet@") => {
@@ -237,7 +237,7 @@ fn artifacts(messages: &str, manifest: &Path) -> Result<Artifacts, String> {
         }
     }
     let core = core.ok_or("cargo reported no core")?;
-    let version = version.ok_or("the engine build script reported no version")?;
+    let version = version.ok_or("the build script of concord-common reported no version")?;
     let (library, pin) = library.ok_or("cargo reported no Tailscale library")?;
     let pin = pin.ok_or("the Tailscale build script reported no pin")?;
     Ok(Artifacts {

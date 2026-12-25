@@ -6,6 +6,7 @@ use concord_group::Outbounds;
 use concord_inbound::{ListenSpec, TlsDialer, TlsFuture};
 use concord_tls::{TlsConnector, TlsOptions, TrustStore};
 
+use super::tun::TunDevice;
 use super::{Engine, Exclusive, HostCredential};
 use crate::LifeTicket;
 use crate::TunOwner;
@@ -60,7 +61,7 @@ impl Engine {
                 stopped.stop().await;
             }
         }
-        self.faults.set_dns(None);
+        self.status.services.set_dns(None);
         if address.is_empty() {
             return;
         }
@@ -78,7 +79,7 @@ impl Engine {
             Err(err) => {
                 let message = format!("Start DNS server error: {err}");
                 tracing::error!("{message}");
-                self.faults.set_dns(Some(ServiceFault {
+                self.status.services.set_dns(Some(ServiceFault {
                     service: Service::Dns,
                     address: address.to_string(),
                     kind: err.kind(),
@@ -89,10 +90,15 @@ impl Engine {
     }
 
     /// `updateListeners`: nothing happens until the host has asked the core to run.
-    pub(super) async fn reconcile_listeners(&self, applied: &Applied, credential: &HostCredential) {
+    pub(super) async fn reconcile_listeners(
+        &self,
+        tun: &mut TunDevice,
+        applied: &Applied,
+        credential: &HostCredential,
+    ) {
         self.hand_over_listeners(applied, credential).await;
         if self.is_running() && self.shared.host.tun == TunOwner::Core {
-            self.reconcile_tun(applied).await;
+            self.reconcile_tun(tun, applied).await;
         }
     }
 
@@ -128,7 +134,7 @@ impl Engine {
                 error.to_string(),
             )
         });
-        self.faults.set_listeners(
+        self.status.services.set_listeners(
             failed
                 .chain(applied.inbounds.unbuilt.iter().cloned())
                 .collect(),
@@ -169,16 +175,16 @@ impl Engine {
     }
 
     pub async fn start_listeners_with(self: &Arc<Self>, ticket: LifeTicket) -> Result<(), Failure> {
-        let state = self.admitted(ticket).await?;
+        let mut state = self.admitted(ticket).await?;
         let engine = Arc::clone(self);
         self.hand_over(async move {
-            engine.start_admitted(&state).await;
+            engine.start_admitted(&mut state).await;
             Ok(())
         })
         .await
     }
 
-    pub(super) async fn start_admitted(&self, state: &Exclusive) {
+    pub(super) async fn start_admitted(&self, state: &mut Exclusive) {
         self.set_running(true);
         if let Some(applied) = &state.applied {
             if applied.mesh.is_some() {
@@ -194,7 +200,7 @@ impl Engine {
                     .reconcile(concord_mesh::ReconcileGoal::Clear)
                     .await;
             }
-            self.reconcile_listeners(applied, &state.host_credential)
+            self.reconcile_listeners(&mut state.tun, applied, &state.host_credential)
                 .await;
             self.sync_watchdog(applied);
         }
@@ -204,10 +210,10 @@ impl Engine {
     }
 
     pub async fn stop_listeners_with(self: &Arc<Self>, ticket: LifeTicket) -> Result<(), Failure> {
-        let state = self.admitted(ticket).await?;
+        let mut state = self.admitted(ticket).await?;
         let engine = Arc::clone(self);
         self.hand_over(async move {
-            engine.stop_admitted().await;
+            engine.stop_admitted(&mut state.tun).await;
             drop(state);
             Ok(())
         })
@@ -215,15 +221,14 @@ impl Engine {
     }
 
     /// The caller holds `state`.
-    pub(super) async fn stop_admitted(&self) {
+    pub(super) async fn stop_admitted(&self, tun: &mut TunDevice) {
         self.watchdog.stop();
         self.shared.mesh.halt();
         self.set_running(false);
         self.listeners.stop_all(&self.own).await;
-        self.faults.set_listeners(Vec::new());
+        self.status.services.set_listeners(Vec::new());
         if self.shared.host.tun == TunOwner::Core {
-            self.tun.lock().await.close().await;
-            self.faults.set_tun(None);
+            tun.close().await;
         }
         self.reset_resolver_connections();
         self.route.reset();

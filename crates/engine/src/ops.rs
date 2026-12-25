@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use concord_config::proxy::ProxyParse;
-use concord_config::{Map, Platform, crypt, filter, parse_proxy, parse_raw, share_link};
+use concord_config::{
+    Capabilities, Map, Platform, crypt, filter, parse_proxy, parse_raw, share_link,
+};
 pub use concord_config::{ProfileBase, ProfileOutbound};
 use concord_platform::{CallerScope, HomeDir};
 use serde_json::Value;
@@ -261,7 +263,7 @@ pub(crate) fn clear_effect(home: &HomeDir, profile_id: i64) -> Result<(), Failur
 }
 
 pub fn validate_proxies(proxies: &[Map]) -> Vec<ValidationIssue> {
-    let capabilities = crate::apply::capabilities(Platform::TARGET);
+    let capabilities = Capabilities::of_build(Platform::TARGET);
     let mut issues = Vec::new();
     for (index, proxy) in proxies.iter().enumerate() {
         let message = match parse_proxy(proxy, &capabilities) {

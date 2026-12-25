@@ -235,13 +235,13 @@ fn the_core_and_library_are_taken_from_cargo_messages() {
     }));
     let manifest = Path::new("/w/bins/android/Cargo.toml");
     assert!(artifacts(&[script(""), core.clone()].join("\n"), manifest).is_err());
-    let engine = message(json!({
+    let common = message(json!({
         "reason": "build-script-executed",
-        "package_id": "path+file:///w/crates/engine#concord-engine@0.2.0",
+        "package_id": "path+file:///w/crates/common#concord-common@0.2.0",
         "env": [["CONCORD_VERSION", "1.2.3"]],
     }));
     let found = artifacts(
-        &[engine.clone(), script(""), core.clone()].join("\n"),
+        &[common.clone(), script(""), core.clone()].join("\n"),
         manifest,
     )
     .unwrap();
@@ -252,7 +252,7 @@ fn the_core_and_library_are_taken_from_cargo_messages() {
     );
     assert_eq!((found.version.as_str(), found.pin), ("1.2.3", None));
     let pinned = artifacts(
-        &[engine.clone(), script("ab12"), core.clone()].join("\n"),
+        &[common.clone(), script("ab12"), core.clone()].join("\n"),
         manifest,
     )
     .unwrap();
@@ -263,7 +263,7 @@ fn the_core_and_library_are_taken_from_cargo_messages() {
         "out_dir": "/t/build/tsnet/out",
         "env": [["CONCORD_TSNET_LIBRARY", "libconcord_tsnet.so"]],
     });
-    assert!(artifacts(&[engine, silent.to_string(), core].join("\n"), manifest).is_err());
+    assert!(artifacts(&[common, silent.to_string(), core].join("\n"), manifest).is_err());
     assert!(artifacts("", manifest).is_err());
 }
 

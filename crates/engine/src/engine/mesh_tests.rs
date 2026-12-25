@@ -1062,7 +1062,7 @@ async fn start_mesh_dns_listener<T>(
         if candidate.shared.dns_endpoint.load().is_some() {
             return (candidate, port, fixture);
         }
-        let faults = candidate.faults.list();
+        let faults = candidate.status.services.list();
         assert!(
             faults.iter().any(|f| {
                 f.service == crate::faults::Service::Dns && f.kind == std::io::ErrorKind::AddrInUse
@@ -1291,7 +1291,7 @@ async fn mesh_self_dns_still_dials_another_server_after_bind_failure() {
         .unwrap();
     engine.setup(setup_request()).await.unwrap();
     engine.start_listeners().await;
-    assert!(engine.faults.list().iter().any(
+    assert!(engine.status.services.list().iter().any(
         |f| f.service == crate::faults::Service::Dns && f.kind == std::io::ErrorKind::AddrInUse
     ));
     assert_eq!(mesh_control_ips(&engine).await, [IpAddr::V4(expected)]);
@@ -5746,7 +5746,8 @@ async fn check_node_question(host: &'static str, via: bool, bound: bool, proxy: 
         engine.start_listeners().await;
         assert!(
             engine
-                .faults
+                .status
+                .services
                 .list()
                 .iter()
                 .any(|f| f.service == crate::faults::Service::Dns

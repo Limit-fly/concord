@@ -1,12 +1,12 @@
 use std::sync::Arc;
 
 use concord_config::mitm::modules::{ModuleTexts, Unreadable};
-use concord_config::{Cause, ConfigError, LoadOptions, Profile, RawConfig};
+use concord_config::{Capabilities, Cause, ConfigError, LoadOptions, Profile, RawConfig};
 use concord_platform::{HomeDir, ReplaceError};
 
 use sha2::Digest as _;
 
-use super::{ApplyError, Shared, capabilities};
+use super::{ApplyError, Shared};
 use crate::compose::{ComposeError, ComposeReport, Document, Made, Stage};
 use crate::error::Failure;
 use crate::ops::{LoadContext, PROFILE_FILE_LIMIT, on_parse_stack};
@@ -220,7 +220,7 @@ fn load_profile(
     modules: ModuleTexts,
 ) -> Result<Profile, ConfigError> {
     let options = LoadOptions {
-        capabilities: capabilities(context.platform),
+        capabilities: Capabilities::of_build(context.platform),
         age_secret_key: None,
         modules,
     };

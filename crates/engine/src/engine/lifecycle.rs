@@ -7,18 +7,8 @@ use concord_tunnel::TunnelStatus;
 use tokio::sync::watch;
 
 use super::commit::{Claim, Teardown};
-use super::{Engine, LifeTicket, SHUTDOWN_GRACE};
+use super::{Engine, SHUTDOWN_GRACE, Standing};
 use crate::error::Failure;
-use crate::faults::ServiceFault;
-
-#[derive(Clone, Default)]
-pub struct Standing {
-    pub lifetime: Option<LifeTicket>,
-    pub initialized: bool,
-    pub configured: bool,
-    pub running: bool,
-    pub faults: Vec<ServiceFault>,
-}
 
 impl Engine {
     fn home_for(&self, home_dir: &str) -> HomeDir {
@@ -71,23 +61,15 @@ impl Engine {
     }
 
     pub fn standing(&self) -> watch::Receiver<Standing> {
-        self.standing.subscribe()
+        self.status.subscribe()
     }
 
     pub fn read_standing(&self) -> Standing {
-        Standing {
-            lifetime: self.life_ticket().ok(),
-            initialized: self.is_initialized(),
-            configured: self.is_configured(),
-            running: self.is_running(),
-            faults: self.faults(),
-        }
+        self.status.read()
     }
 
-    /// Reads under the channel's lock, so a reading never lands after a later one.
     pub fn publish_standing(&self) {
-        self.standing
-            .send_modify(|standing| *standing = self.read_standing());
+        self.status.publish();
     }
 
     /// Ends the lifetime from the first poll: its tickets are refused and its pressure is
@@ -126,7 +108,7 @@ impl Engine {
         self.mitm.shutdown().await;
         self.route.watch(false);
         self.listeners.stop_all(&self.own).await;
-        self.tun.lock().await.close().await;
+        state.tun.close().await;
         if let Some(stopped) = state.dns_server.take() {
             stopped.stop().await;
         }

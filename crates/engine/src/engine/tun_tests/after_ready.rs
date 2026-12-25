@@ -86,7 +86,7 @@ async fn after_ready(fault: Fault) {
     };
     let starting = start_fake_device(&TunOptions::default(), Default::default(), device).unwrap();
     let finished = starting.finished();
-    engine.tun.lock().await.admit(starting).await.unwrap();
+    engine.state.lock().await.tun.admit(starting).await.unwrap();
 
     let mut standing = engine.standing();
     engine.start_listeners().await;
@@ -99,7 +99,7 @@ async fn after_ready(fault: Fault) {
     assert!(net.inject(&ECHO));
     let reply = timeout(limit, net.take_vec()).await.unwrap();
     assert_eq!(reply.get(20), Some(&0));
-    assert_eq!(engine.tun.lock().await.stats().unwrap().icmp_echo, 1);
+    assert_eq!(engine.tun_stats().unwrap().icmp_echo, 1);
 
     probe.armed.store(true, Ordering::SeqCst);
     assert!(net.inject(&ECHO));
@@ -123,7 +123,7 @@ async fn after_ready(fault: Fault) {
         .unwrap()
         .detail
         .unwrap();
-    let stats = engine.tun.lock().await.stats();
+    let stats = engine.tun_stats();
     assert_eq!(detail.tun, stats);
     let ended = finished.wait().now_or_never().is_some();
     let running = engine.is_running();
@@ -201,22 +201,34 @@ async fn a_late_failure_cannot_mark_a_replacement_tunnel() {
         probe: probe.clone(),
     };
     let start = |dev| start_fake_device(&TunOptions::default(), Default::default(), dev).unwrap();
-    let mut slot = engine.tun.lock().await;
-    slot.admit(start(device)).await.unwrap();
-    probe.armed.store(true, Ordering::SeqCst);
-    assert!(old.inject(&ECHO));
     let limit = Duration::from_secs(1);
-    timeout(limit, probe.dropped.notified()).await.unwrap();
-    slot.close().await;
+    let owner = engine.clone();
+    // The device wakes this task before its end wakes the one that reports the failure.
+    let closed = tokio::spawn(async move {
+        let mut state = owner.state.lock().await;
+        state.tun.admit(start(device)).await.unwrap();
+        probe.armed.store(true, Ordering::SeqCst);
+        assert!(old.inject(&ECHO));
+        timeout(limit, probe.dropped.notified()).await.unwrap();
+        assert!(
+            owner.tun_stats().is_some(),
+            "the failure was reported before the close"
+        );
+        state.tun.close().await;
+    });
+    closed.await.unwrap();
     let (inner, fresh) = fake_device(8, 2048);
-    slot.admit(start(DeviceWithFault {
-        inner,
-        fault: Fault::Permanent,
-        probe: Arc::default(),
-    }))
-    .await
-    .unwrap();
-    drop(slot);
+    let mut state = engine.state.lock().await;
+    state
+        .tun
+        .admit(start(DeviceWithFault {
+            inner,
+            fault: Fault::Permanent,
+            probe: Arc::default(),
+        }))
+        .await
+        .unwrap();
+    drop(state);
     assert!(fresh.inject(&ECHO));
     assert_eq!(
         timeout(limit, fresh.take_vec()).await.unwrap().get(20),
