@@ -48,6 +48,7 @@ mod download_tests;
 mod events;
 #[cfg(test)]
 mod fetch_tests;
+mod install;
 mod lifecycle;
 #[cfg(test)]
 mod lifecycle_tests;
@@ -72,7 +73,6 @@ pub(crate) mod tests;
 mod tun;
 #[cfg(all(test, unix))]
 mod tun_tests;
-use setup::Save;
 use status::Status;
 use tun::TunDevice;
 mod update;

@@ -3,7 +3,6 @@
 //! request and from nothing else.
 
 use concord_common::mesh::InboundPorts;
-use concord_config::general::General;
 use concord_config::{ConfigError, Profile};
 use concord_inbound::{HeldPort, held_ports};
 
@@ -63,18 +62,14 @@ impl Source<'_> {
 
 /// Refuses a table that lists a port this core's own listeners hold: peers would reach the
 /// core itself, as a client on loopback. Every commit asks it of what it puts in force: an
-/// apply of its candidate, a patch of `applied` with the settings it patched into `general`,
-/// and both of the controller address that stands once they commit.
-pub(super) fn refuse_own_ports(
-    applied: &Applied,
-    general: &General,
-    controller: &str,
-) -> Result<(), Failure> {
+/// apply of its candidate, a patch of the config it makes, and both of the controller address
+/// that stands once they commit.
+pub(super) fn refuse_own_ports(applied: &Applied, controller: &str) -> Result<(), Failure> {
     let listed = &applied.peer_ports;
     if listed.is_empty() || applied.mesh.is_none() {
         return Ok(());
     }
-    let mut held = held_ports(&listen_spec(general), &applied.inbounds.listeners);
+    let mut held = held_ports(&listen_spec(&applied.general), &applied.inbounds.listeners);
     let named = |label: &str, address: &str, udp: bool| {
         let port = address.rsplit_once(':')?.1.parse::<u16>().ok()?;
         (port != 0).then(|| HeldPort {

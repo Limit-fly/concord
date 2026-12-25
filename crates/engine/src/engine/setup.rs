@@ -197,6 +197,12 @@ impl Engine {
             selections.replace_all(plan.selected.clone());
         }
         let ports = peer_ports::Source::of(standalone, &plan.inbound);
+        let base = candidate::Base {
+            patch: &plan.patch,
+            selections: &selections,
+            options: &plan.options,
+            previous,
+        };
         let candidate::Candidate {
             mut built,
             limits: mitm_limits,
@@ -204,17 +210,7 @@ impl Engine {
             fallback,
             report,
             digest,
-        } = self
-            .candidate(
-                &home,
-                plan.input,
-                &plan.patch,
-                &ports,
-                &selections,
-                &plan.options,
-                previous,
-            )
-            .await?;
+        } = self.candidate(&home, plan.input, &ports, base).await?;
         built.warnings.settled.extend(stood_in);
         (built.applied.recipe, built.applied.patch) = (plan.recipe.clone(), plan.patch);
         let accepted = fallback.is_none();
@@ -227,7 +223,7 @@ impl Engine {
         plan.accept.listen(&mut built.applied, !accepted, kept);
         let applied = &built.applied;
         let controller = &applied.general.external_controller;
-        peer_ports::refuse_own_ports(applied, &applied.general, controller)?;
+        peer_ports::refuse_own_ports(applied, controller)?;
         #[cfg(any(test, feature = "test-support"))]
         self.pause_after_setup_read().await;
         let (save, target, pins) = self
@@ -259,21 +255,22 @@ impl Engine {
             compose: report,
             digest,
         };
+        let prepared = install::Prepared {
+            state,
+            home,
+            origin,
+            options: plan.options,
+            selections,
+            built,
+            mitm: prepared_mitm,
+            save,
+            target,
+            held,
+            host_credential,
+            on_committed,
+        };
         self.hand_over(async move {
-            let committed = Arc::clone(&engine)
-                .commit_prepared_setup(
-                    state,
-                    home,
-                    origin,
-                    plan.options,
-                    selections,
-                    built,
-                    prepared_mitm,
-                    super::update::Accepting { save, target, held },
-                    host_credential,
-                    on_committed,
-                )
-                .await;
+            let committed = engine.commit_setup(prepared).await;
             engine.publish_standing();
             committed
         })

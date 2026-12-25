@@ -576,6 +576,41 @@ async fn a_named_tun_that_does_not_come_up_answers_why_and_stays_off() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_patch_is_read_whole_or_not_at_all() {
+    let (engine, _, home) = running("rules:\n  - MATCH,DIRECT\n").await;
+    let before = engine.general().await.unwrap();
+    let patch = || GeneralPatch {
+        unified_delay: Some(true),
+        tun: Some(TunPatch {
+            enable: true,
+            device: Some(NO_DEVICE.into()),
+            auto_route: None,
+        }),
+        ..GeneralPatch::default()
+    };
+    let header = home.path().join(crate::accepted::HEADER);
+    std::fs::remove_file(&header).unwrap();
+    std::fs::create_dir(&header).unwrap();
+    assert!(engine.update(patch().into()).await.is_err());
+    assert_eq!(engine.general().await.unwrap(), before);
+    std::fs::remove_dir(&header).unwrap();
+
+    let held = engine.hold_tun_close().await;
+    let update = tokio::spawn({
+        let engine = engine.clone();
+        async move { engine.update(patch().into()).await }
+    });
+    timeout(PATIENCE, held.reached.notified()).await.unwrap();
+    assert!(engine.general().now_or_never().is_none());
+    held.release.notify_one();
+    let after = timeout(PATIENCE, engine.general()).await.unwrap().unwrap();
+    assert_eq!(after.seq, before.seq + 1);
+    assert!(after.unified_delay && !after.tun.enable);
+    update.await.unwrap().unwrap();
+    engine.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_shutdown_takes_back_the_fault_of_a_tun_that_did_not_come_up() {
     let (engine, _, _home) = running("rules:\n  - MATCH,DIRECT\n").await;
     let standing = engine.standing();

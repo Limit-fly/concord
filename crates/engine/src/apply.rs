@@ -245,6 +245,7 @@ pub(crate) fn listen_spec(general: &General) -> ListenSpec {
 }
 
 /// What one config needs for as long as it is in force.
+#[derive(Clone)]
 pub(crate) struct Applied {
     pub general: General,
     /// The directory the profile serves under `/ui/`; only a core that owns its profile has one.
@@ -257,14 +258,14 @@ pub(crate) struct Applied {
     pub store_fake_ip: bool,
     pub sniffing: bool,
     pub fell_back: bool,
-    pub inbounds: crate::inbounds::Inbounds,
+    pub inbounds: Arc<crate::inbounds::Inbounds>,
     pub inbound_tls: Option<Arc<dyn concord_inbound::TlsDialer>>,
     pub mesh: Option<concord_mesh::TailscaleSpec>,
     /// The ports of the node's addresses that lead to the device's loopback.
     pub peer_ports: concord_common::mesh::InboundPorts,
     pub stop: CancellationToken,
     /// What the listeners' servers keep across reloads; the next config builds from it.
-    pub carried: crate::inbounds::Carried,
+    pub carried: Arc<crate::inbounds::Carried>,
     pub recipe: Option<Arc<crate::compose::InForce>>,
     /// What patches set over the profile since it was accepted.
     pub(crate) patch: crate::accepted::GeneralPatch,
@@ -595,7 +596,10 @@ fn build_inbounds(
     trust: &Arc<TrustStore>,
     dns: Arc<Resolver>,
     inbounds: &concord_config::listener::InboundDefs,
-) -> (crate::inbounds::Inbounds, crate::inbounds::Carried) {
+) -> (
+    Arc<crate::inbounds::Inbounds>,
+    Arc<crate::inbounds::Carried>,
+) {
     let resolver: Arc<dyn concord_common::HostResolver> = dns;
     let proxy_tasks = shared.proxy_tasks.tasks();
     let none = crate::inbounds::Carried::default();
@@ -612,7 +616,7 @@ fn build_inbounds(
             trust,
         },
     );
-    (inbounds, carried)
+    (Arc::new(inbounds), Arc::new(carried))
 }
 
 async fn build_dns(
