@@ -5,10 +5,11 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
+use concord_netstack::frag::Reassembler;
 use concord_netstack::testing::parse_ip;
 use concord_netstack::wire::{
-    FLAG_ACK, FLAG_SYN, L4Checksum, PROTO_ICMP, PROTO_ICMPV6, TcpHeader, TcpOptions, emit_ip,
-    emit_tcp, finish, parse_tcp, pseudo_header, sum_bytes,
+    FLAG_ACK, FLAG_SYN, L4Checksum, PROTO_ICMP, PROTO_ICMPV6, Parsed, TcpHeader, TcpOptions,
+    emit_ip, emit_tcp, finish, parse_packet, parse_tcp, parse_udp, pseudo_header, sum_bytes,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -144,6 +145,46 @@ async fn a_stopped_stack_refuses_a_udp_send_it_has_room_for() {
         panic!("a stopped stack took a datagram");
     };
     assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
+}
+
+#[tokio::test]
+async fn a_datagram_past_the_mtu_leaves_in_fragments_that_rebuild_it() {
+    let mtu = 1280;
+    let mut wired = Stack::start_within(
+        &StackConfig {
+            addrs: vec![ADDR.into(), ADDR6.into()],
+            mtu,
+            gso: false,
+        },
+        None,
+        &crate::testing::test_tasks(),
+    );
+    let port = wired.stack.bind_udp().unwrap();
+    let data: Vec<u8> = (0..3000u32).map(|i| (i % 251) as u8).collect();
+    for peer in [peer_at(53), SocketAddr::new(PEER6.into(), 53)] {
+        port.send_to(&data, peer).await.unwrap();
+        let mut reassembler = Reassembler::default();
+        let mut whole = Vec::new();
+        let mut rebuilt = false;
+        while !rebuilt {
+            let mut out = Vec::new();
+            let received = wired.recv.recv_many(&mut out, 8);
+            let received = tokio::time::timeout(Duration::from_secs(5), received).await;
+            received.expect("the datagram never left").unwrap();
+            for packet in &out {
+                assert!(packet.len() <= mtu);
+                let Ok(Parsed::Fragment(view)) = parse_packet(packet) else {
+                    panic!("expected a fragment");
+                };
+                rebuilt |= reassembler.push(&view, 0, &mut whole);
+            }
+        }
+        let Ok(Parsed::Packet(view)) = parse_packet(&whole) else {
+            panic!("expected a whole packet");
+        };
+        assert_eq!(view.dst, peer.ip());
+        assert_eq!(parse_udp(&view).unwrap().payload, &data[..]);
+    }
 }
 
 #[tokio::test]

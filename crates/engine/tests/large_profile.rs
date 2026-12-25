@@ -124,7 +124,7 @@ fn stages_of_a_large_profile() {
             .unwrap();
         report("engine");
         engine
-            .setup(SetupRequest {
+            .host_setup(SetupRequest {
                 source: concord_engine::ProfileSource::Whole { path, sha256: None },
                 selected: Default::default(),
                 options: Default::default(),

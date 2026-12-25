@@ -76,7 +76,7 @@ const ECHO: [u8; 28] = [
 
 async fn after_ready(fault: Fault) {
     let (engine, _home) = android_initialized("rules:\n  - MATCH,DIRECT\n").await;
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     let (inner, net) = fake_device(8, 2048);
     let probe = Arc::new(Probe::default());
     let device = DeviceWithFault {
@@ -198,7 +198,7 @@ async fn poller_failure_notifies_the_owner() {
 #[tokio::test(start_paused = true)]
 async fn a_late_failure_cannot_mark_a_replacement_tunnel() {
     let (engine, _home) = android_initialized("rules:\n  - MATCH,DIRECT\n").await;
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     engine.start_listeners().await;
     let mut standing = engine.standing();
     let (inner, old) = fake_device(8, 2048);

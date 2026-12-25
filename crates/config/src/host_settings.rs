@@ -89,8 +89,8 @@ pub(crate) fn empty_in(mut profile: Profile) -> Profile {
     let mut notes = vec![
         settings.interface(&mut general.interface_name, cause, "interface-name"),
         settings.mark(&mut general.routing_mark, cause, "routing-mark"),
-        settings.port(&mut general.redir_port, "redir-port"),
-        settings.port(&mut general.tproxy_port, "tproxy-port"),
+        settings.port(&mut general.listen.redir_port, "redir-port"),
+        settings.port(&mut general.listen.tproxy_port, "tproxy-port"),
         settings.mark(
             &mut profile.dns.listen_routing_mark,
             cause,

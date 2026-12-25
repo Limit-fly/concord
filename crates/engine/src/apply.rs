@@ -8,13 +8,13 @@ use arc_swap::ArcSwap;
 use concord_common::mesh::MeshClaims;
 use concord_common::{ClockOffset, CoreOptions, EventSink, SockOpts};
 use concord_config::general::General;
+use concord_config::geox::GeoConfig;
 use concord_config::ntp::NtpConfig;
 use concord_config::sniffer::{SniffProtocol, SnifferConfig};
 use concord_config::tun::TunConfig;
 use concord_config::{Capabilities, ConfigError, Profile};
 use concord_dns::{
-    DnsError, DomainMatch, GeoIpLookup, Resolver, ResolverDeps, RuleEnv, RuleError,
-    domain_matchers, ip_matchers,
+    DnsError, DomainMatch, Resolver, ResolverDeps, RuleEnv, RuleError, domain_matchers, ip_matchers,
 };
 use concord_group::{
     EnvFactory, GroupDeps, GroupError, Outbounds, ProxyFactory, SelectionStore, TestDefaults,
@@ -23,7 +23,7 @@ use concord_inbound::ListenSpec;
 use concord_net::{LoopbackGuard, Sockets};
 use concord_platform::{HomeDir, Platform};
 use concord_proxy::BuildCtx;
-use concord_rules::geo::{GeoError, GeoFile, GeoStore};
+use concord_rules::geo::{Country, GeoError, GeoFile, GeoStore};
 use concord_rules::{CompileEnv, CompileError, RouteProgram, RuleSetStore};
 use concord_tls::TrustStore;
 use concord_tun::Prefix;
@@ -31,11 +31,11 @@ use concord_tunnel::sniff::{Dispatcher, DispatcherConfig, SnifferEntry, SnifferK
 use concord_tunnel::{DnsUpstreams, LiveOptions, Runtime, Tunnel};
 use tokio_util::sync::CancellationToken;
 
-use crate::engine::{Resources, same_home};
+use crate::engine::Resources;
 use crate::error::{Failure, GeoUpdateError, RuleLoadError};
 use crate::fake_ip_store::FakeIpStore;
 use crate::ops::on_parse_stack;
-use crate::resources::{GeoUrls, Identity, RuleProviders, TunnelFetcher};
+use crate::resources::{Identity, RuleProviders, TunnelFetcher};
 use crate::route::RouteCounters;
 use crate::trust::TrustCache;
 use crate::views::{ConfigWarnings, log_warnings};
@@ -130,11 +130,11 @@ impl concord_dns::IpMatch for RuleSetIp {
     }
 }
 
-struct GeoMatch(Arc<GeoStore>);
+struct CountryIp(Country, Arc<GeoStore>);
 
-impl GeoIpLookup for GeoMatch {
-    fn country_codes(&self, ip: IpAddr) -> Vec<String> {
-        self.0.country_codes(ip)
+impl concord_dns::IpMatch for CountryIp {
+    fn matches(&self, ip: IpAddr) -> bool {
+        self.0.matches(ip, &self.1, &mut None)
     }
 }
 
@@ -154,11 +154,9 @@ impl RuleEnv for DnsRules {
         Ok(Arc::new(RuleSetMatch(handle, self.geo.clone())))
     }
 
-    fn geoip(&self) -> Result<Arc<dyn GeoIpLookup>, RuleError> {
-        match self.geo.ensure(GeoFile::Mmdb) {
-            Ok(()) => Ok(Arc::new(GeoMatch(self.geo.clone()))),
-            Err(err) => Err(err.into()),
-        }
+    fn geoip(&self, code: &str) -> Result<Arc<dyn concord_dns::IpMatch>, RuleError> {
+        let country = self.geo.country(code)?;
+        Ok(Arc::new(CountryIp(country, self.geo.clone())))
     }
 
     fn ip_rule_set(&self, name: &str) -> Result<Arc<dyn concord_dns::IpMatch>, RuleError> {
@@ -236,21 +234,21 @@ pub(crate) fn sock_opts(general: &General) -> SockOpts {
 pub(crate) fn listen_spec(general: &General) -> ListenSpec {
     let port = |port: u16| (port != 0).then_some(port);
     ListenSpec {
-        mixed_port: port(general.mixed_port),
-        http_port: port(general.port),
-        socks_port: port(general.socks_port),
-        redir_port: port(general.redir_port),
-        tproxy_port: port(general.tproxy_port),
-        allow_lan: general.allow_lan,
-        bind_address: general.bind_address.clone(),
-        lan_allowed_ips: general.lan_allowed_ips.clone(),
-        lan_disallowed_ips: general.lan_disallowed_ips.clone(),
+        mixed_port: port(general.listen.mixed_port),
+        http_port: port(general.listen.port),
+        socks_port: port(general.listen.socks_port),
+        redir_port: port(general.listen.redir_port),
+        tproxy_port: port(general.listen.tproxy_port),
+        allow_lan: general.listen.allow_lan,
+        bind_address: general.listen.bind_address.clone(),
+        lan_allowed_ips: general.listen.lan_allowed_ips.clone(),
+        lan_disallowed_ips: general.listen.lan_disallowed_ips.clone(),
         authentication: general
             .authentication
             .iter()
             .map(|credential| (credential.user.clone(), credential.pass.clone()))
             .collect(),
-        skip_auth: general.skip_auth_prefixes.clone(),
+        skip_auth: general.listen.skip_auth_prefixes.clone(),
         tcp_keepalive: !keep_alive_disabled(general),
         keepalive_idle_secs: general.keep_alive_idle,
         keepalive_interval_secs: general.keep_alive_interval,
@@ -263,7 +261,7 @@ pub(crate) fn listen_spec(general: &General) -> ListenSpec {
 pub(crate) struct Applied {
     pub general: General,
     /// The directory the profile serves under `/ui/`; only a core that owns its profile has one.
-    pub external_ui: Option<concord_platform::file_server::ServedDir>,
+    pub external_ui: Option<concord_net::file_server::ServedDir>,
     pub ntp: NtpConfig,
     pub tun: TunConfig,
     pub tun_inet4: Option<Prefix>,
@@ -301,7 +299,8 @@ pub(crate) struct Built {
 /// What a config sets on the engine outside its runtime. A build downloads with its own geo URLs
 /// and identity before they are in force, so a config that fails to build leaves them as they were.
 pub(crate) struct Globals {
-    geo_urls: Arc<GeoUrls>,
+    home: Arc<HomeDir>,
+    geo_urls: Arc<GeoConfig>,
     identity: Arc<Identity>,
     skip_cert_verify: bool,
     ip4p: bool,
@@ -312,12 +311,14 @@ pub(crate) struct Globals {
 impl Globals {
     fn of(
         profile: &Profile,
+        home: Arc<HomeDir>,
         options: &CoreOptions,
         trust: &Arc<TrustStore>,
         mesh: Option<Arc<dyn MeshClaims>>,
     ) -> Self {
         Globals {
-            geo_urls: Arc::new(GeoUrls::from_config(&profile.geo)),
+            home,
+            geo_urls: Arc::new(profile.geo.clone()),
             identity: Arc::new(Identity {
                 user_agent: user_agent(&profile.general),
                 trust: trust.clone(),
@@ -330,7 +331,7 @@ impl Globals {
     }
 
     pub(crate) fn put_in_force(self, env: &BuildEnv, resources: &Resources) {
-        resources.put_in_force(self.geo_urls, self.identity);
+        resources.put_in_force(self.home, self.geo_urls, self.identity);
         env.sockets.set_ip4p(self.ip4p);
         env.options.set_unified_delay(self.unified_delay);
     }
@@ -487,7 +488,7 @@ pub(crate) async fn build(
         .trust
         .for_custom(profile.tls.custom_certificates.clone());
     let (staged_mesh, mesh_claims) = stage_mesh(env, home, &profile, &trust).await?;
-    let globals = Globals::of(&profile, options, &trust, mesh_claims);
+    let globals = Globals::of(&profile, home.clone(), options, &trust, mesh_claims);
 
     let store = Arc::new(RuleSetStore::new());
     let rule_providers = rule_providers_of(env, resources, home, &mut profile, &store)?;
@@ -630,13 +631,7 @@ async fn build_dns(
     let previous = previous.as_ref().map(|runtime| &runtime.dns);
     // A resolver of another home hands on copies: a pool shared with it would go on changing
     // after the switch.
-    let installed = resources.rule_providers();
-    let shareable = previous.filter(|_| {
-        installed
-            .as_ref()
-            .is_some_and(|installed| same_home(installed.home(), home))
-    });
-    drop(installed);
+    let shareable = previous.filter(|_| resources.runs_in(home));
     let mut fetched = HashSet::new();
     let dns = loop {
         let deps = ResolverDeps {
@@ -776,18 +771,16 @@ mod tests {
 
     #[test]
     fn the_lan_keys_reach_the_listen_spec() {
-        let mut general = General {
-            allow_lan: true,
-            bind_address: "192.168.1.2".into(),
-            lan_disallowed_ips: vec![IpCidr::parse("192.168.1.1/32").unwrap()],
-            ..General::default()
-        };
+        let mut general = General::default();
+        general.listen.allow_lan = true;
+        general.listen.bind_address = "192.168.1.2".into();
+        general.listen.lan_disallowed_ips = vec![IpCidr::parse("192.168.1.1/32").unwrap()];
         let spec = listen_spec(&general);
         assert!(spec.allow_lan);
         assert_eq!(spec.bind_address, "192.168.1.2");
         assert_eq!(spec.lan_allowed_ips.len(), 2);
         assert_eq!(spec.lan_disallowed_ips.len(), 1);
-        general.lan_allowed_ips.clear();
+        general.listen.lan_allowed_ips.clear();
         assert!(listen_spec(&general).lan_allowed_ips.is_empty());
     }
 }

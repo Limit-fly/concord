@@ -1,6 +1,7 @@
 use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
 
+use super::ProxyKind;
 use super::types::*;
 
 /// A WireGuard `dns` entry the core can use, and whether it is TCP: plain UDP, or `udp://` or `tcp://` with an

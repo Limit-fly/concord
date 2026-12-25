@@ -21,6 +21,17 @@ const PARSE_STACK_BYTES: usize = 32 * 1024 * 1024;
 /// text `concord_config::yaml::parse_document` indexes. Nothing longer is read.
 pub(crate) const PROFILE_FILE_LIMIT: u64 = u32::MAX as u64 + 3;
 
+/// For work on files, which needs no deep stack.
+pub(crate) async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, Failure> {
+    match tokio::task::spawn_blocking(work).await {
+        Ok(value) => Ok(value),
+        Err(err) if err.is_panic() => resume_unwind(err.into_panic()),
+        Err(_) => Err(Failure::core("the runtime ended before the work was done")),
+    }
+}
+
 /// YAML, regex and JSON trees all recurse with the depth of the document.
 pub(crate) async fn on_parse_stack<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,

@@ -2,14 +2,14 @@ use std::collections::HashMap;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
-use concord_common::sync::lock;
 use concord_common::{DialCx, DialEnv, PacketSession, SockOpts, Tasks};
 use gotatun::device::{Device, DeviceBuilder, Peer};
 use gotatun::x25519::{PublicKey, StaticSecret};
+use tokio::sync::Mutex;
 use tokio::time::{Instant, sleep};
 use tokio_util::sync::CancellationToken;
 
@@ -72,7 +72,7 @@ impl Reach {
 }
 
 struct Endpoints {
-    resolved: HashMap<usize, SocketAddr>,
+    resolved: Vec<SocketAddr>,
     checked: Instant,
 }
 
@@ -180,7 +180,7 @@ impl Tunnel {
             let publics: Vec<[u8; 32]> = config.peers.iter().map(|peer| peer.public_key).collect();
             let amnezia = Arc::new(Amnezia::new(settings.clone(), own.as_bytes(), &publics));
             for (index, endpoint) in resolved.iter().enumerate() {
-                amnezia.set_endpoint(index, *endpoint);
+                amnezia.add_endpoint(index, *endpoint);
             }
             amnezia
         });
@@ -223,7 +223,7 @@ impl Tunnel {
             amnezia,
             broken,
             endpoints: Mutex::new(Endpoints {
-                resolved: resolved.iter().copied().enumerate().collect(),
+                resolved,
                 checked: Instant::now(),
             }),
             epoch: AtomicU64::new(0),
@@ -250,16 +250,19 @@ impl Tunnel {
         let Some(interval) = config.refresh else {
             return;
         };
-        {
-            let mut endpoints = lock(&self.endpoints);
-            if endpoints.checked.elapsed() < interval {
-                return;
-            }
-            endpoints.checked = Instant::now();
+        let Some(device) = &self.device else { return };
+        // Held to the end, as mihomo does: flows that come meanwhile use the addresses there are.
+        let Ok(mut endpoints) = self.endpoints.try_lock() else {
+            return;
+        };
+        if endpoints.checked.elapsed() < interval {
+            return;
         }
+        let mut done = true;
         for (index, peer) in config.peers.iter().enumerate() {
             let Ok(fresh) = resolve_server(cx, &peer.address(), egress.version()).await else {
                 tracing::warn!("wireguard could not refresh the address of {}", peer.server);
+                done = false;
                 continue;
             };
             if !self.reach.takes(fresh, egress.is_carried(cx, fresh)) {
@@ -269,32 +272,39 @@ impl Tunnel {
                 );
                 continue;
             }
-            let old = {
-                let mut endpoints = lock(&self.endpoints);
-                endpoints.resolved.insert(index, fresh)
-            };
-            if old == Some(fresh) {
+            if endpoints.resolved.get(index) == Some(&fresh) {
                 continue;
             }
             let key = PublicKey::from(peer.public_key);
-            let Some(device) = &self.device else { return };
-            let updated = device
+            if peer.reserved != [0; 3] {
+                let mut map = (**self.reserved.load()).clone();
+                map.insert(fresh, peer.reserved);
+                self.reserved.store(Arc::new(map));
+            }
+            if let Some(amnezia) = &self.amnezia {
+                amnezia.add_endpoint(index, fresh);
+            }
+            let moved = device
                 .write(async |device| {
                     device
                         .modify_peer(&key, |peer| peer.set_endpoint(Some(fresh)))
                         .await
                 })
                 .await;
-            if updated.is_ok()
-                && let Some(amnezia) = &self.amnezia
-            {
-                amnezia.set_endpoint(index, fresh);
+            if !matches!(moved, Ok(true)) {
+                tracing::warn!(
+                    "wireguard could not move {} to {fresh}: {moved:?}",
+                    peer.server
+                );
+                done = false;
+                continue;
             }
-            if updated.is_ok() && peer.reserved != [0; 3] {
-                let mut map = (**self.reserved.load()).clone();
-                map.insert(fresh, peer.reserved);
-                self.reserved.store(Arc::new(map));
+            if let Some(known) = endpoints.resolved.get_mut(index) {
+                *known = fresh;
             }
+        }
+        if done {
+            endpoints.checked = Instant::now();
         }
     }
 }
@@ -334,6 +344,7 @@ where
 #[cfg(test)]
 mod tests {
     use concord_common::Initiator;
+    use concord_common::sync::lock;
     use concord_config::proxy::CommonOpts;
 
     use super::*;

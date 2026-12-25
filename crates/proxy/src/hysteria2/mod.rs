@@ -9,8 +9,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use concord_common::{
-    Address, BoxStream, DialCx, DialEnv, Initiator, Outbound, OutboundInfo, OutboundKind,
-    PacketSession, Tasks,
+    Address, BoxStream, DialCx, DialEnv, Initiator, Outbound, OutboundInfo, PacketSession, Tasks,
 };
 use concord_config::proxy::{Hysteria2Opts, ProxyDef};
 use concord_quic::{
@@ -426,7 +425,7 @@ fn build_hy2(
         me: me.clone(),
         info: link
             .egress
-            .info(OutboundKind::Hysteria2, &opts.server, opts.port, true),
+            .info(def.kind.outbound_kind(), &opts.server, opts.port, true),
         link,
         realm,
         password: opts.password.clone(),

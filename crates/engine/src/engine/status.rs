@@ -22,7 +22,7 @@ pub(super) struct Status {
     mesh: Arc<Mesh>,
     configured: AtomicBool,
     pub(super) services: Faults,
-    standing: watch::Sender<Standing>,
+    changed: watch::Sender<()>,
 }
 
 impl Status {
@@ -32,7 +32,7 @@ impl Status {
             mesh,
             configured: AtomicBool::new(false),
             services: Faults::default(),
-            standing: watch::Sender::default(),
+            changed: watch::Sender::default(),
         })
     }
 
@@ -50,8 +50,8 @@ impl Status {
         faults
     }
 
-    pub(super) fn subscribe(&self) -> watch::Receiver<Standing> {
-        self.standing.subscribe()
+    pub(super) fn subscribe(&self) -> watch::Receiver<()> {
+        self.changed.subscribe()
     }
 
     pub(super) fn read(&self) -> Standing {
@@ -64,9 +64,7 @@ impl Status {
         }
     }
 
-    /// Reads under the channel's lock, so a reading never lands after a later one.
     pub(super) fn publish(&self) {
-        self.standing
-            .send_modify(|standing| *standing = self.read());
+        self.changed.send_replace(());
     }
 }

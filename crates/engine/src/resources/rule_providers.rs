@@ -9,13 +9,13 @@ use concord_common::backoff::{Attempt, keep_fresh, retry_until_loaded};
 use concord_common::budget::{ByteBudget, DEFAULT_MRS_INFLATE_LIMIT, DEFAULT_RESOURCE_LIMIT};
 use concord_common::sync::lock;
 use concord_common::{
-    CoreEvent, EventSink, Fetch, Refresh, ResourceKind, ResourcePhase, ResourceUpdate,
+    CoreEvent, EventSink, Fetch, Refresh, ResourceKind, ResourcePhase, ResourceUpdate, first_load,
 };
 use concord_config::provider::{HttpSource, RuleBehavior, RuleFormat, RuleProviderDef, RuleSource};
 use concord_download::{FetchRequest, Fetcher, download_spilled};
 use concord_group::{
-    CacheGate, CacheGuard, Claim, Payload, Response, Revalidation, commit_cache, confine_source,
-    is_stale, warn_unusable_cache,
+    CacheGate, CacheGuard, Claim, Payload, Response, Revalidation, VehicleType, commit_cache,
+    confine_source, is_stale, warn_unusable_cache,
 };
 use concord_platform::HomeDir;
 use concord_rules::{
@@ -78,11 +78,11 @@ pub(crate) fn behavior_of(behavior: RuleBehavior) -> Behavior {
 }
 
 impl RuleProvider {
-    pub fn vehicle(&self) -> &'static str {
+    pub fn vehicle(&self) -> VehicleType {
         match self.def.source {
-            RuleSource::File { .. } => "File",
-            RuleSource::Http(_) => "HTTP",
-            RuleSource::Inline { .. } => "Inline",
+            RuleSource::File { .. } => VehicleType::File,
+            RuleSource::Http(_) => VehicleType::Http,
+            RuleSource::Inline { .. } => VehicleType::Inline,
         }
     }
 
@@ -150,10 +150,6 @@ pub(crate) struct RuleProviders {
 }
 
 impl RuleProviders {
-    pub fn home(&self) -> &HomeDir {
-        &self.home
-    }
-
     pub fn new(
         defs: Vec<RuleProviderDef>,
         store: &Arc<RuleSetStore>,
@@ -650,29 +646,10 @@ impl RuleProviders {
             _ => None,
         };
         let report = |phase| self.report(provider, phase);
-        let (fetch, initial) = {
-            let load = self.initial(provider);
-            tokio::pin!(load);
-            tokio::select! {
-                initial = &mut load => (None, initial),
-                () = answered.cancelled() => (Some(Fetch::start(report)), load.await),
-            }
-        };
-        let fetch = match fetch {
-            Some(fetch) => fetch,
-            None => {
-                answered.cancelled().await;
-                Fetch::start(report)
-            }
-        };
-        let (stale, retry) = match initial {
-            Ok(stale) => {
-                fetch.finish(ResourcePhase::Updated);
-                (stale, false)
-            }
+        let (stale, retry) = match first_load(self.initial(provider), answered, report).await {
+            Ok(stale) => (stale, false),
             Err(err) => {
                 tracing::error!("initial rule provider {} error: {err}", provider.def.name);
-                fetch.finish(ResourcePhase::Failed(err.to_string()));
                 let remote = matches!(provider.def.source, RuleSource::Http(_));
                 (false, remote && provider.def.interval > 0)
             }
@@ -753,7 +730,9 @@ mod tests {
 
     use super::{GEO_REPARSES, RuleProvider, RuleProviders, default_cache_path};
     use crate::engine::tests::minimal_mmdb_bytes;
-    use crate::resources::geo::{GeoUpdater, GeoUrls};
+    use concord_config::geox::GeoConfig;
+
+    use crate::resources::geo::GeoUpdater;
     use crate::route::RouteCounters;
 
     fn sha256_of(bytes: &[u8]) -> [u8; 32] {
@@ -1168,9 +1147,9 @@ mod tests {
                 tokio_util::task::TaskTracker::new(),
             );
             updater.set_home(home.clone());
-            updater.urls.store(Arc::new(GeoUrls {
-                geosite: SITE_URL.into(),
-                mmdb: MMDB_URL.into(),
+            updater.urls.store(Arc::new(GeoConfig {
+                geosite_url: SITE_URL.into(),
+                mmdb_url: MMDB_URL.into(),
                 ..Default::default()
             }));
             let (sender, requests) = tokio::sync::mpsc::unbounded_channel();

@@ -93,7 +93,7 @@ impl SlotState {
 
     /// Bumps the slot's view revision (`rev`) and writes it `SeqCst` into the active attempt's
     /// `NodeSlot` gate under `SlotInner.state`, returning the active `NodeSlot` for off-lock
-    /// Stage 2 `drain()` invalidation (`§13.7 ③.2`, 三审 3).
+    /// Stage 2 `drain()` invalidation.
     fn bump_rev(&mut self) -> (u64, Option<Arc<crate::attempt::NodeSlot>>) {
         self.rev = self.rev.wrapping_add(1);
         let node = match &self.phase {
@@ -274,7 +274,7 @@ impl SlotState {
         (None, false, Retired::default())
     }
 
-    /// Rule M2: a commit the slot refused while closing toward `Stopped` leaves it `Failed`
+    /// A commit the slot refused while closing toward `Stopped` leaves it `Failed`
     /// with that refusal once the close finishes; any other end of the close stands.
     pub(crate) fn fail_after_close(&mut self, why: &'static str) {
         if let SlotPhase::Closing { plan, reason, .. } = &mut self.phase
@@ -720,7 +720,7 @@ struct SlotInner {
 mod access;
 #[path = "slot_inbound.rs"]
 mod inbound;
-pub(crate) use access::{ScopedClaims, SlotDeferred, TunnelGenErr};
+pub(crate) use access::{SlotDeferred, TunnelGenErr};
 pub use inbound::Inbound;
 
 #[path = "slot_names.rs"]

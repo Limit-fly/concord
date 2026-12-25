@@ -30,7 +30,7 @@ impl Shared {
             let resolver = &cx.env.resolver;
             resolver.lookup(host, version, cx.initiator).await?
         } else {
-            self.l4_dns.lookup_tcp(host, &open).await?
+            self.l4_dns.lookup(None, host, open).await?
         };
         dial_found(cx, found, dst, version, open).await
     }

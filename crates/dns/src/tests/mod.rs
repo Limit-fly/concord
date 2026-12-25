@@ -1559,7 +1559,6 @@ async fn dns_memory_counts_distinct_caches_and_pools_once() {
     let (mut own, _) = build(&cfg);
     let inner = Arc::get_mut(&mut own).unwrap();
     inner.main = resolver.main.clone();
-    inner.enhancer.pool4 = resolver.enhancer.pool4.clone();
     Arc::get_mut(&mut resolver).unwrap().own = Some(own);
     assert_eq!(resolver.memory_usage(), single);
     resolver.clear_cache();

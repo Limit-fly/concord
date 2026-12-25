@@ -16,7 +16,7 @@ pub enum StatusClass {
 }
 
 impl StatusClass {
-    pub fn of(status: i32, error: &str, pending: bool) -> Self {
+    pub(crate) fn of(status: i32, error: &str, pending: bool) -> Self {
         if !error.is_empty() {
             return StatusClass::Failed;
         }
@@ -44,7 +44,7 @@ impl StatusClass {
     }
 
     /// What the rate counts as an error.
-    pub fn is_error(self) -> bool {
+    pub(crate) fn is_error(self) -> bool {
         matches!(
             self,
             StatusClass::ClientError | StatusClass::ServerError | StatusClass::Failed
@@ -69,7 +69,7 @@ pub enum ContentKind {
 
 impl ContentKind {
     /// `mime` is the type without its parameters, in lower case.
-    pub fn of(mime: &str) -> Self {
+    pub(crate) fn of(mime: &str) -> Self {
         let (top, sub) = mime.split_once('/').unwrap_or((mime, ""));
         match (top, sub) {
             (_, "json") | (_, "ld+json") => ContentKind::Json,

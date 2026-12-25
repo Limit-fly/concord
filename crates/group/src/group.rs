@@ -11,7 +11,7 @@ use arc_swap::ArcSwap;
 use concord_common::sync::lock;
 use concord_common::{CoreError, FlowMeta, OutboundKind, is_refused};
 use concord_config::group::GroupKind;
-use concord_config::members::Selection;
+use concord_config::members::{Selection, selected};
 use concord_platform::is_local_exhaustion;
 use tokio::time::Instant;
 
@@ -38,7 +38,18 @@ pub enum Policy {
     Smart { tolerance: u16, priority: Priority },
     Fallback,
     LoadBalance(Strategy),
-    Relay,
+}
+
+impl Policy {
+    fn kind(&self) -> GroupKind {
+        match self {
+            Policy::Select { .. } => GroupKind::Select,
+            Policy::UrlTest { .. } => GroupKind::UrlTest,
+            Policy::Smart { .. } => GroupKind::Smart,
+            Policy::Fallback => GroupKind::Fallback,
+            Policy::LoadBalance(_) => GroupKind::LoadBalance,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -183,15 +194,12 @@ impl Group {
         &self.parts.policy
     }
 
+    pub(crate) fn kind(&self) -> GroupKind {
+        self.parts.policy.kind()
+    }
+
     pub fn type_name(&self) -> &'static str {
-        match self.parts.policy {
-            Policy::Select { .. } => GroupKind::Select.display_name(),
-            Policy::UrlTest { .. } => GroupKind::UrlTest.display_name(),
-            Policy::Smart { .. } => GroupKind::Smart.display_name(),
-            Policy::Fallback => GroupKind::Fallback.display_name(),
-            Policy::LoadBalance(_) => GroupKind::LoadBalance.display_name(),
-            Policy::Relay => "Relay",
-        }
+        self.kind().display_name()
     }
 
     pub fn health(&self) -> &NodeHealth {
@@ -232,13 +240,7 @@ impl Group {
 
     /// Select, url-test, smart and fallback take a manual pick.
     pub fn is_selectable(&self) -> bool {
-        matches!(
-            self.parts.policy,
-            Policy::Select { .. }
-                | Policy::UrlTest { .. }
-                | Policy::Smart { .. }
-                | Policy::Fallback
-        )
+        !self.is_load_balance()
     }
 
     pub fn empty_fallback(&self) -> &Arc<Leaf> {
@@ -297,7 +299,7 @@ impl Group {
         }
         let next = Arc::new(self.compute());
         if let Some(pick) = pending.as_deref() {
-            if self.lists(&next, pick) {
+            if self.keeps(&next, pick) {
                 self.parts
                     .shared
                     .selections
@@ -317,6 +319,16 @@ impl Group {
                 && self.empty_fallback().name().as_ref() == proxy)
     }
 
+    fn is_dropped(&self, members: &Members, name: &str) -> bool {
+        members.ghosts().iter().any(|ghost| *ghost.name == *name)
+            || self.parts.quarantined.contains(name)
+    }
+
+    /// A dropped member cannot be picked anew, but a group already set to one refuses.
+    fn keeps(&self, members: &Members, proxy: &str) -> bool {
+        self.lists(members, proxy) || self.is_dropped(members, proxy)
+    }
+
     fn awaiting_provider(&self, members: &Members) -> bool {
         self.parts
             .uses
@@ -327,7 +339,7 @@ impl Group {
 
     pub(crate) fn restore_pick(&self, proxy: &str) -> bool {
         let members = self.members();
-        if self.lists(&members, proxy) {
+        if self.keeps(&members, proxy) {
             return true;
         }
         if self.awaiting_provider(&members) {
@@ -398,14 +410,9 @@ impl Group {
         }
     }
 
-    /// The members the host lists: the members, or the empty fallback standing in
-    /// for none, or nothing when the group refuses.
     pub(crate) fn listed<'a>(&self, members: &'a Members) -> Cow<'a, [Node]> {
-        match members.emptiness() {
-            Emptiness::NotEmpty => members.nodes().into(),
-            Emptiness::Fallback => vec![Node::Leaf(self.parts.empty_fallback.clone())].into(),
-            Emptiness::Quarantined => Vec::new().into(),
-        }
+        let fallback = || Node::Leaf(self.parts.empty_fallback.clone());
+        members.emptiness().listed(members.nodes(), fallback)
     }
 
     pub fn listing(&self, members: &Members) -> Vec<Arc<str>> {
@@ -456,27 +463,19 @@ impl Group {
         };
         match &self.parts.policy {
             Policy::Select { default_selected } => {
-                let chosen = self
-                    .parts
-                    .shared
-                    .selections
-                    .get(&self.parts.name)
-                    .or_else(|| Some(default_selected.clone()).filter(|name| !name.is_empty()));
-                if let Some(chosen) = chosen {
-                    if let Some(node) = members.find(&chosen) {
-                        return Pick::Node(node.clone());
-                    }
-                    let ghost = members.ghosts().iter().find(|ghost| ghost.name == chosen);
-                    if ghost.is_some() || self.parts.quarantined.contains(&*chosen) {
-                        return Pick::Rejected {
-                            reason: Arc::from(format!(
-                                "the selected node {chosen} is not supported by this core"
-                            )),
-                            shown: ghost.map_or_else(|| chosen.clone(), |ghost| ghost.name.clone()),
-                        };
-                    }
+                let pick = self.parts.shared.selections.get(&self.parts.name);
+                let pick = pick.as_deref().unwrap_or_default();
+                let is_dropped = |name: &str| self.is_dropped(members, name);
+                let find = |name: &str| members.find(name);
+                match selected(pick, default_selected, first, find, is_dropped) {
+                    Ok(node) => Pick::Node(node.clone()),
+                    Err(dropped) => Pick::Rejected {
+                        reason: Arc::from(format!(
+                            "the selected node {dropped} is not supported by this core"
+                        )),
+                        shown: Arc::from(dropped),
+                    },
                 }
-                Pick::Node(first.clone())
             }
             Policy::UrlTest { tolerance } => Pick::Node(self.url_test_pick(members, *tolerance)),
             Policy::Smart { .. } => {
@@ -511,10 +510,6 @@ impl Group {
                 let index = strategy.pick(nodes, flow, host, &self.parts.url, touch == Touch::Yes);
                 Pick::Node(nodes.get(index).unwrap_or(first).clone())
             }
-            Policy::Relay => Pick::Rejected {
-                reason: Arc::from("relay groups are not supported by this core"),
-                shown: Arc::from(""),
-            },
         }
     }
 
@@ -633,18 +628,11 @@ impl Group {
         (pick.name().to_string(), id)
     }
 
-    /// What `proxy.list` shows as `fixed`: a manual pick of an url-test or fallback.
-    pub fn fixed(&self) -> String {
-        match self.parts.policy {
-            Policy::UrlTest { .. } | Policy::Smart { .. } | Policy::Fallback => self
-                .parts
-                .shared
-                .selections
-                .get(&self.parts.name)
-                .map(|name| name.to_string())
-                .unwrap_or_default(),
-            _ => String::new(),
-        }
+    /// The manual pick, empty for one the group does not list.
+    pub(crate) fn fixed(&self, members: &Members) -> String {
+        let pick = self.parts.shared.selections.get(&self.parts.name);
+        pick.filter(|pick| self.lists(members, pick))
+            .map_or_else(String::new, |pick| pick.to_string())
     }
 
     /// A load balancer answers for its members. Other groups defer unless disabled.

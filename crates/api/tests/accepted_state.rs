@@ -863,13 +863,14 @@ async fn the_geo_urls_the_host_and_the_controller_patch_are_replayed_as_they_wer
     let first = core(dir.path()).await;
     apply_whole(&first, dir.path(), PROFILE).await.unwrap();
     let patch: ConfigPatchParams =
-        serde_json::from_value(json!({"geoxUrl": {"mmdb": "http://a.test/old.mmdb"}})).unwrap();
+        serde_json::from_value(json!({"geoxUrl": {"MMDB": "http://a.test/old.mmdb", "Mmdb": ""}}))
+            .unwrap();
     first.config_patch(patch).await.unwrap();
     let request = concord_engine::GeneralPatch {
-        geox_url: [("MMDB", "http://a.test/new.mmdb"), ("Mmdb", "")]
-            .into_iter()
-            .map(|(kind, link)| (kind.to_owned(), link.to_owned()))
-            .collect(),
+        geox_url: concord_engine::GeoPatch {
+            mmdb: Some("http://a.test/new.mmdb".into()),
+            ..Default::default()
+        },
         ..Default::default()
     }
     .into();

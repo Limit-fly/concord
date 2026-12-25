@@ -7,15 +7,13 @@ use std::sync::Arc;
 use concord_common::mesh::TAILSCALE;
 use concord_common::{OutboundKind, TestUrl};
 
-use crate::builtin::REJECT_REPLIES;
+use crate::builtin::{Builtin, GLOBAL};
 use crate::error::Result;
 use crate::group::{GroupDef, GroupKind};
-use crate::members::{Candidate, Emptiness, Selection};
+use crate::members::{Candidate, Emptiness, Selection, selected};
 use crate::provider::{ProxyProviderDef, ProxySource, parse_provider_content_bounded};
-use crate::proxy::{Capabilities, ProxyDef, ProxyKind, ProxyParse, parse_proxy};
+use crate::proxy::{Capabilities, ProxyDef, ProxyParse, parse_proxy};
 use crate::{Map, Profile};
-
-const GLOBAL: &str = "GLOBAL";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NodeView {
@@ -29,7 +27,7 @@ pub struct NodeView {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GroupView {
     pub name: Arc<str>,
-    pub kind: &'static str,
+    pub kind: GroupKind,
     pub now: Option<String>,
     pub all: Option<Vec<Arc<str>>>,
     pub test_url: String,
@@ -43,21 +41,20 @@ pub struct GroupView {
 impl GroupView {
     /// Leaves out what a group of its kind has none of.
     pub fn of_its_kind(mut self, default_url: &TestUrl) -> GroupView {
-        let is = |kind: GroupKind| self.kind == kind.display_name();
-        let (selects, balances) = (is(GroupKind::Select), is(GroupKind::LoadBalance));
-        let tests = [GroupKind::UrlTest, GroupKind::Smart, GroupKind::Fallback].map(is);
-        if balances {
-            self.now = None;
-            self.all = self.all.filter(|all| !all.is_empty());
-        }
-        if selects {
-            self.expected_status = None;
-            if self.test_url == **default_url {
-                self.test_url.clear();
+        match self.kind {
+            GroupKind::LoadBalance => {
+                self.now = None;
+                self.all = self.all.filter(|all| !all.is_empty());
+                self.fixed = None;
             }
-        }
-        if !tests.contains(&true) {
-            self.fixed = None;
+            GroupKind::Select => {
+                self.expected_status = None;
+                self.fixed = None;
+                if self.test_url == **default_url {
+                    self.test_url.clear();
+                }
+            }
+            GroupKind::UrlTest | GroupKind::Smart | GroupKind::Fallback => {}
         }
         self
     }
@@ -143,6 +140,10 @@ impl Listed {
             name: name.into(),
             kind: Kind::Live(kind),
         }
+    }
+
+    fn builtin(node: Builtin) -> Listed {
+        Listed::live(node.name(), node.kind().wire_name())
     }
 
     fn node(def: &ProxyDef) -> Listed {
@@ -234,40 +235,6 @@ impl Listing {
     }
 }
 
-impl ProxyKind {
-    /// Of the node the core builds from it.
-    pub fn outbound_kind(&self) -> OutboundKind {
-        match self {
-            ProxyKind::Direct(_) => OutboundKind::Direct,
-            ProxyKind::Reject(_) => OutboundKind::Reject,
-            ProxyKind::Dns(_) => OutboundKind::Dns,
-            ProxyKind::Rematch(_) => OutboundKind::Rematch,
-            ProxyKind::Ss(_) => OutboundKind::Shadowsocks,
-            ProxyKind::Vmess(_) => OutboundKind::Vmess,
-            ProxyKind::Vless(_) => OutboundKind::Vless,
-            ProxyKind::Trojan(_) => OutboundKind::Trojan,
-            ProxyKind::Hysteria2(_) => OutboundKind::Hysteria2,
-            ProxyKind::Tuic(_) => OutboundKind::Tuic,
-            ProxyKind::AnyTls(_) => OutboundKind::AnyTls,
-            ProxyKind::Socks5(_) => OutboundKind::Socks5,
-            ProxyKind::GostRelay(_) => OutboundKind::GostRelay,
-            ProxyKind::Http(_) => OutboundKind::Http,
-            ProxyKind::WireGuard(_) => OutboundKind::WireGuard,
-            ProxyKind::Masque(_) => OutboundKind::Masque,
-            ProxyKind::OpenVpn(_) => OutboundKind::OpenVpn,
-            ProxyKind::Hysteria(_) => OutboundKind::Hysteria,
-            ProxyKind::Ssr(_) => OutboundKind::ShadowsocksR,
-            ProxyKind::Snell(_) => OutboundKind::Snell,
-            ProxyKind::Mieru(_) => OutboundKind::Mieru,
-            ProxyKind::Ssh(_) => OutboundKind::Ssh,
-            ProxyKind::ShadowQuic(_) => OutboundKind::ShadowQuic,
-            ProxyKind::Naive(_) => OutboundKind::Naive,
-            ProxyKind::TrustTunnel(_) => OutboundKind::TrustTunnel,
-            ProxyKind::EasyTier(_) => OutboundKind::EasyTier,
-        }
-    }
-}
-
 fn node_view(item: &Listed, provider: Option<&Arc<str>>) -> Option<(Arc<str>, ProxyView)> {
     let Kind::Live(kind) = item.kind else {
         return None;
@@ -280,21 +247,12 @@ fn node_view(item: &Listed, provider: Option<&Arc<str>>) -> Option<(Arc<str>, Pr
     Some((item.name.clone(), ProxyView::Node(view)))
 }
 
-/// Those a list shows; a group can also name one of `REJECT_REPLIES`.
 fn own_nodes(profile: &Profile) -> Vec<Listed> {
-    let builtins = [
-        ("DIRECT", OutboundKind::Direct),
-        ("REJECT", OutboundKind::Reject),
-        ("REJECT-DROP", OutboundKind::RejectDrop),
-        ("COMPATIBLE", OutboundKind::Compatible),
-        ("PASS", OutboundKind::Pass),
-        ("PASS-RULE", OutboundKind::PassRule),
-    ];
     let mesh = profile.mesh.tailscale.as_ref();
-    let mesh = mesh.map(|_| (TAILSCALE, OutboundKind::Tailscale));
-    let builtins = builtins.into_iter().chain(mesh);
-    let builtins = builtins.map(|(name, kind)| Listed::live(name, kind.wire_name()));
+    let mesh = mesh.map(|_| Listed::live(TAILSCALE, OutboundKind::Tailscale.wire_name()));
+    let builtins = Builtin::LISTED.into_iter().map(Listed::builtin);
     builtins
+        .chain(mesh)
         .chain(profile.proxies.iter().map(Listed::node))
         .collect()
 }
@@ -341,9 +299,7 @@ struct Table<'a> {
 
 impl<'a> Table<'a> {
     fn of(profile: &'a Profile, own: &'a [Listed], providers: &'a [Provider]) -> Table<'a> {
-        let replies = REJECT_REPLIES
-            .iter()
-            .map(|name| (*name, Listed::live(name, OutboundKind::Reject.wire_name())));
+        let replies = Builtin::replies().map(|reply| (reply.name(), Listed::builtin(reply)));
         let own = own.iter().map(|item| (item.name.as_ref(), item.clone()));
         let providers = providers
             .iter()
@@ -383,41 +339,42 @@ impl<'a> Table<'a> {
         let empty_fallback: Arc<str> = empty_fallback.into();
         let any_dropped = !dropped.is_empty() || profile.refused_groups.contains(&def.name);
         let emptiness = Emptiness::of(live.is_empty(), any_dropped, explicit);
-        let all: Vec<Arc<str>> = match emptiness {
-            Emptiness::NotEmpty => live.into_iter().map(|item| item.name).collect(),
-            Emptiness::Fallback => vec![empty_fallback.clone()],
-            Emptiness::Quarantined => Vec::new(),
-        };
+        let live: Vec<_> = live.into_iter().map(|item| item.name).collect();
+        let all = emptiness
+            .listed(&live, || empty_fallback.clone())
+            .into_owned();
 
-        let pick = options.picks.get(&def.name);
-        let pick = pick.filter(|pick| all.iter().any(|name| **name == ***pick));
+        let pick = options.picks.get(&def.name).map_or("", String::as_str);
+        let find = |name: &str| all.iter().find(|listed| ***listed == *name);
+        let fixed = find(pick).map_or_else(String::new, ToString::to_string);
         let used = def.use_providers.iter();
         let used = used.filter_map(|name| profile.proxy_providers.iter().find(|p| p.name == *name));
         let checked_at = used.filter_map(|provider| provider.health_check.url.as_ref());
         let url = def.test_url(checked_at, options.default_url);
+        let is_dropped = |name: &str| {
+            dropped.iter().any(|item| *item.name == *name)
+                || profile.quarantined_names.contains(name)
+        };
         let now = (def.kind == GroupKind::Select).then(|| {
-            let default = Some(&def.default_selected).filter(|name| !name.is_empty());
-            let chosen = pick.or(default).map(String::as_str).filter(|chosen| {
-                all.iter().any(|name| &**name == *chosen)
-                    || dropped.iter().any(|item| &*item.name == *chosen)
-            });
-            let first = || all.first().or(dropped.first().map(|item| &item.name));
-            match emptiness {
-                Emptiness::NotEmpty => chosen.or_else(|| first().map(|name| &**name)),
-                _ => first().map(|name| &**name),
-            }
-            .unwrap_or_default()
-            .to_owned()
+            let used = match (emptiness, all.first()) {
+                (Emptiness::NotEmpty, Some(first)) => {
+                    selected(pick, &def.default_selected, first, find, is_dropped)
+                        .map_or_else(|dropped| dropped, |name| &**name)
+                }
+                (_, Some(fallback)) => fallback,
+                (_, None) => dropped.first().map_or("", |item| &*item.name),
+            };
+            used.to_owned()
         });
         let view = GroupView {
             name: def.name.as_str().into(),
-            kind: def.kind.display_name(),
+            kind: def.kind,
             now,
             all: Some(all),
             test_url: url.to_string(),
             expected_status: Some(def.expected_status.clone()),
-            fixed: Some(pick.cloned().unwrap_or_default()),
-            hidden: def.hidden || def.builtin_global,
+            fixed: Some(fixed),
+            hidden: def.hidden,
             icon: def.icon.clone(),
             empty_fallback,
         };

@@ -13,6 +13,7 @@ doctest = false
 
 [dependencies]
 concord-common = { workspace = true }
+concord-proto = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 granit-parser = { workspace = true }

@@ -20,8 +20,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use concord_common::error::context;
 use concord_common::{
-    Address, BoxStream, CoreError, DialCx, Outbound, OutboundInfo, OutboundKind, PacketSession,
-    Tasks, UdpIp,
+    Address, BoxStream, CoreError, DialCx, Outbound, OutboundInfo, PacketSession, Tasks, UdpIp,
 };
 use concord_config::proxy::{OpenVpnOpts, ProxyDef};
 
@@ -103,10 +102,8 @@ impl Outbound for OpenVpn {
     }
 
     async fn resolve_udp(&self, cx: &DialCx<'_>, host: &str) -> Option<io::Result<UdpIp>> {
-        if self.shared.config.dns.is_empty() {
-            return None;
-        }
-        Some(net::resolve_udp(self.shared.tunnel(cx), cx, host).await)
+        let servers = &self.shared.config.dns;
+        net::resolve_udp(servers, self.shared.tunnel(cx), cx, host).await
     }
 
     fn reset_sessions(&self) {
@@ -129,7 +126,7 @@ fn construct(def: &ProxyDef, opts: &OpenVpnOpts, ctx: &BuildCtx) -> Result<OpenV
     let egress = Egress::new(&def.name, &def.common);
     Ok(OpenVpn {
         shared: Arc::new(Shared {
-            info: egress.info(OutboundKind::OpenVpn, &opts.server, opts.port, true),
+            info: egress.info(def.kind.outbound_kind(), &opts.server, opts.port, true),
             egress,
             config: Arc::new(config),
             slot: SessionSlot::default(),

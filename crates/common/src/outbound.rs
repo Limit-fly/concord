@@ -188,6 +188,9 @@ pub struct LookupIps {
     pub v6: Vec<IpAddr>,
 }
 
+/// What the joined network answered for a name: its addresses, or why there are none.
+pub type NameAnswer = Result<LookupIps, Arc<io::Error>>;
+
 impl LookupIps {
     pub fn first(&self, version: IpVersion) -> Option<IpAddr> {
         match version {
@@ -392,7 +395,7 @@ impl DialEnv {
 pub struct MeshName<'a> {
     pub name: &'a str,
     /// What the network answered for it, when routing asked.
-    pub answer: Option<&'a LookupIps>,
+    pub answer: Option<&'a NameAnswer>,
 }
 
 pub struct DialCx<'a> {

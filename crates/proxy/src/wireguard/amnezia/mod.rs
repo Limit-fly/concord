@@ -348,9 +348,10 @@ impl Amnezia {
         }
     }
 
-    pub(super) fn set_endpoint(&self, peer: usize, endpoint: SocketAddr) {
+    /// Adds an address of `peer`. The ones before it stay, so that what the device still sends to
+    /// them is framed for the same peer.
+    pub(super) fn add_endpoint(&self, peer: usize, endpoint: SocketAddr) {
         let mut map = (**self.endpoints.load()).clone();
-        map.retain(|_, held| *held != peer);
         map.insert(endpoint, peer);
         self.endpoints.store(Arc::new(map));
     }

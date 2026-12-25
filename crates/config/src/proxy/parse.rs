@@ -22,6 +22,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use indexmap::IndexMap;
 use serde_json::Value;
 
+use super::ProxyKind;
 use super::types::*;
 use crate::Map;
 use crate::congestion::congestion_controller;

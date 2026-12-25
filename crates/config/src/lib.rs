@@ -38,6 +38,7 @@ pub mod sniffer;
 pub mod subscription;
 pub mod tls;
 pub mod tun;
+mod wire;
 pub mod yaml;
 
 pub type Map = serde_json::Map<String, serde_json::Value>;

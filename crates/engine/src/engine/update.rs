@@ -1,12 +1,11 @@
-use std::path::Path;
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use concord_common::{Change, CoreOptions, Origin};
-use concord_config::general::General;
 
 use super::{Engine, Exclusive, Outcome};
 use crate::LifeTicket;
-use crate::accepted::{GeneralPatch, TunPatch};
+use crate::accepted::GeneralPatch;
 use crate::apply::Applied;
 use crate::error::Failure;
 
@@ -26,91 +25,6 @@ impl From<GeneralPatch> for UpdateRequest {
             general,
             ..UpdateRequest::default()
         }
-    }
-}
-
-/// Sets what `patch` changes of a config's general settings and TUN, as a patch and a replay
-/// of patches both do. The `geox-url` links are the resources' to set.
-pub(crate) fn assign(
-    general: &mut General,
-    tun: &mut concord_config::tun::TunConfig,
-    patch: &GeneralPatch,
-) {
-    let GeneralPatch {
-        tun: tun_patch,
-        allow_lan,
-        bind_address,
-        lan_allowed_ips,
-        lan_disallowed_ips,
-        mixed_port,
-        find_process_mode,
-        mode,
-        log_level,
-        ipv6,
-        tcp_concurrent,
-        unified_delay,
-        authentication,
-        geo_auto_update,
-        geo_update_interval,
-        geox_url: _,
-    } = patch;
-    if let Some(TunPatch {
-        enable,
-        device,
-        auto_route,
-    }) = tun_patch
-    {
-        tun.enable = *enable;
-        if let Some(auto_route) = auto_route {
-            tun.auto_route = *auto_route;
-        }
-        if let Some(device) = device {
-            tun.device.clone_from(device);
-        }
-    }
-    let set = |value: &Option<bool>, into: &mut bool| {
-        if let Some(value) = value {
-            *into = *value;
-        }
-    };
-    set(allow_lan, &mut general.allow_lan);
-    set(ipv6, &mut general.ipv6);
-    set(tcp_concurrent, &mut general.tcp_concurrent);
-    set(unified_delay, &mut general.unified_delay);
-    set(geo_auto_update, &mut general.geo_auto_update);
-    if let Some(bind) = bind_address {
-        general.bind_address.clone_from(bind);
-    }
-    if let Some(allowed) = lan_allowed_ips {
-        general.lan_allowed_ips.clone_from(allowed);
-    }
-    if let Some(disallowed) = lan_disallowed_ips {
-        general.lan_disallowed_ips.clone_from(disallowed);
-    }
-    if let Some(port) = mixed_port {
-        general.mixed_port = *port;
-    }
-    if let Some(mode) = find_process_mode {
-        general.find_process_mode = *mode;
-    }
-    if let Some(mode) = mode {
-        general.mode = *mode;
-    }
-    if let Some(level) = log_level {
-        general.log_level = *level;
-    }
-    if let Some(lines) = authentication {
-        general.authentication = lines
-            .iter()
-            .filter_map(|line| line.split_once(':'))
-            .map(|(user, pass)| concord_config::general::Credential {
-                user: user.to_string(),
-                pass: pass.to_string(),
-            })
-            .collect();
-    }
-    if let Some(hours) = geo_update_interval.and_then(|hours| u32::try_from(hours).ok()) {
-        general.geo_update_interval = hours;
     }
 }
 
@@ -142,62 +56,6 @@ pub(crate) fn merge_onto(mut current: CoreOptions, options: &CoreOptions) -> Cor
 }
 
 impl Engine {
-    fn commit_init_home(&self, home: Arc<concord_platform::HomeDir>, sdk: i32) {
-        self.resources.open(&home);
-        home.reclaim();
-        self.life.initialized(sdk);
-    }
-
-    async fn start_mitm(
-        &self,
-        home: Arc<concord_platform::HomeDir>,
-    ) -> Result<Arc<concord_platform::HomeDir>, Failure> {
-        if let Some(current) = self.home()
-            && same_directory(current.root(), home.root())
-        {
-            if !current.same_access(&home) {
-                return Err(Failure::core(
-                    "cannot re-initialize same home directory with a different access policy",
-                ));
-            }
-            return Ok(current);
-        }
-        self.mitm
-            .start(
-                &home,
-                &self.env.tunnel,
-                self.env.proxy_tasks.tasks(),
-                self.memory.pressure(),
-                &self.env.host.resources,
-                self.is_running(),
-            )
-            .await?;
-        if let Some(hooks) = self.mitm.script_hooks() {
-            self.env.scripts.set(hooks);
-        }
-        Ok(home)
-    }
-
-    /// The caller holds the config guard, so no commit runs across the switch of home.
-    pub(super) async fn run_init_switch(
-        &self,
-        mut home: concord_platform::HomeDir,
-        sdk: i32,
-    ) -> Result<(), Failure> {
-        home.validate_root()?;
-        let previous = self.home();
-        let home = self.start_mitm(Arc::new(home)).await?;
-        if previous.is_none_or(|previous| !Arc::ptr_eq(&previous, &home)) {
-            self.config.selected_file.close().await;
-        }
-        // Before the first init this engine has no TUN, and later ones remove their own rules.
-        if !self.is_initialized() {
-            concord_tun::remove_stale_redirect().await;
-        }
-        self.commit_init_home(home, sdk);
-        Ok(())
-    }
-
     pub fn set_cli_watchdog_options(&self, options: &concord_common::CoreOptions) {
         self.memory.set_startup(options);
     }
@@ -235,19 +93,6 @@ impl Engine {
         self.memory.apply(config);
     }
 
-    pub async fn update(self: &Arc<Self>, request: UpdateRequest) -> Result<(), Failure> {
-        self.update_as(Origin::Host, request).await.map(|_| ())
-    }
-
-    pub(crate) async fn update_as(
-        self: &Arc<Self>,
-        origin: Origin,
-        request: UpdateRequest,
-    ) -> Result<u64, Failure> {
-        let ticket = self.life_ticket()?;
-        self.update_with(ticket, origin, request, None).await
-    }
-
     /// Returns the change it made, or the last change when it made none. Once the request is
     /// read, the update is the commit task's: a caller that goes away leaves it to finish.
     pub async fn update_with(
@@ -261,8 +106,6 @@ impl Engine {
         if state.applied.is_none() {
             return Err(Failure::core("config is not applied"));
         }
-        let mut request = request;
-        request.general.geox_url = crate::resources::GeoUrls::changes(&request.general.geox_url);
         let engine = Arc::clone(self);
         self.hand_over(async move {
             let committed = engine
@@ -281,6 +124,7 @@ impl Engine {
         &self,
         next: &mut Applied,
         request: &UpdateRequest,
+        system_proxy: Option<SocketAddr>,
     ) -> Result<(), Failure> {
         let mut accepted = self.config.target.lock().await;
         let saved = accepted.as_ref().map(|target| {
@@ -303,7 +147,7 @@ impl Engine {
             Some(_) => listens.map_or("", |(address, _)| address),
             None => &next.general.external_controller,
         };
-        super::peer_ports::refuse_own_ports(next, controller)?;
+        super::peer_ports::refuse_own_ports(next, controller, system_proxy)?;
         if let (Some(target), Some(header)) = (accepted.as_mut(), saved) {
             target.commit(header).await?;
             if request.controller.touches() {
@@ -322,8 +166,10 @@ impl Engine {
     ) -> Result<u64, Failure> {
         let applied = state.applied.as_ref();
         let mut next = applied.expect("checked before hand-over").clone();
-        assign(&mut next.general, &mut next.tun, &request.general);
-        if let Err(failure) = self.save_update(&mut next, &request).await {
+        request.general.assign(&mut next.general, &mut next.tun);
+        let system_proxy = state.listeners.system_proxy();
+        let saved = self.save_update(&mut next, &request, system_proxy).await;
+        if let Err(failure) = saved {
             if let Some(on_committed) = on_committed {
                 on_committed(Outcome::Failed(&failure));
             }
@@ -399,48 +245,5 @@ impl Engine {
             changes.publish(origin, Change::General(general));
         }
         changes.last()
-    }
-}
-
-/// Whether an [`UpdateRequest`] takes a URL under this `geox-url` key.
-pub fn is_geox_key(key: &str) -> bool {
-    crate::resources::GeoUrls::default().set(key, String::new())
-}
-
-/// Whether `a` and `b` are one home: one directory under one access policy, as an init
-/// tells them apart.
-pub(crate) fn same_home(a: &concord_platform::HomeDir, b: &concord_platform::HomeDir) -> bool {
-    same_directory(a.root(), b.root()) && a.same_access(b)
-}
-
-/// Whether the two paths lead to one directory, however each is spelled: a second resource
-/// store on a directory would sweep the files of the first.
-fn same_directory(a: &Path, b: &Path) -> bool {
-    #[cfg(unix)]
-    let identity = |dir: &Path| {
-        use std::os::unix::fs::MetadataExt;
-        std::fs::metadata(dir).map(|meta| (meta.dev(), meta.ino()))
-    };
-    #[cfg(not(unix))]
-    let identity = |dir: &Path| std::fs::canonicalize(dir);
-    a == b || matches!((identity(a), identity(b)), (Ok(a), Ok(b)) if a == b)
-}
-
-#[cfg(all(test, target_os = "macos"))]
-mod tests {
-    use super::same_directory;
-
-    /// A firmlink, like a bind mount, keeps its own canonical path.
-    #[test]
-    fn a_directory_is_known_by_its_identity_whatever_its_path() {
-        // Not under `TMPDIR`, which may already be spelled through the firmlink.
-        let dir = tempfile::tempdir_in("/private/tmp").unwrap();
-        let canonical = std::fs::canonicalize(dir.path()).unwrap();
-        let mut firmlink = std::ffi::OsString::from("/System/Volumes/Data");
-        firmlink.push(&canonical);
-        let firmlink = std::path::PathBuf::from(firmlink);
-        assert_ne!(std::fs::canonicalize(&firmlink).unwrap(), canonical);
-        assert!(same_directory(&canonical, &firmlink));
-        assert!(!same_directory(&canonical, &canonical.join("new")));
     }
 }

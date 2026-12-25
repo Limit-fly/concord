@@ -68,6 +68,10 @@ impl Platform {
     pub fn host_owns_tun(self) -> bool {
         matches!(self, Platform::Android | Platform::Ios | Platform::Ohos)
     }
+
+    pub fn can_set_clock(self) -> bool {
+        !self.host_owns_tun()
+    }
 }
 
 impl Default for Platform {

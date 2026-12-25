@@ -12,8 +12,7 @@ use async_trait::async_trait;
 use base64::Engine;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use concord_common::{
-    Address, BoxStream, CoreError, DialCx, Outbound, OutboundInfo, OutboundKind, PacketSession,
-    Tasks,
+    Address, BoxStream, CoreError, DialCx, Outbound, OutboundInfo, PacketSession, Tasks,
 };
 use concord_config::proxy::{ProxyDef, SshOpts};
 use russh::client::{self, Handle, Handler};
@@ -541,7 +540,7 @@ pub(crate) fn build(
     Ok(Arc::new(Ssh {
         info: link
             .egress
-            .info(OutboundKind::Ssh, &opts.server, opts.port, false),
+            .info(def.kind.outbound_kind(), &opts.server, opts.port, false),
         link,
         username: opts.username.clone(),
         password: opts.password.clone(),

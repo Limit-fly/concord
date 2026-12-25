@@ -60,7 +60,7 @@ fn dial_error(err: io::Error) -> FetchError {
 fn http_error(err: HttpError) -> FetchError {
     match err {
         HttpError::Budget(exceeded) => FetchError::with_source(FetchErrorKind::Other, exceeded),
-        HttpError::Tls(msg) => FetchError::new(FetchErrorKind::Tls, msg),
+        HttpError::Tls(err) => FetchError::with_source(FetchErrorKind::Tls, err),
         HttpError::Protocol(msg) => FetchError::new(FetchErrorKind::Connection, msg),
         HttpError::Url(msg) => FetchError::new(FetchErrorKind::Other, msg),
     }
@@ -214,6 +214,7 @@ impl Fetcher for FetchAs<'_> {
         let tls = TlsSettings {
             trust: self.identity.trust.clone(),
             skip_cert_verify: self.skip_cert_verify,
+            alpn: Vec::new(),
         };
         let mut hops = Vec::new();
         let exchange = async {

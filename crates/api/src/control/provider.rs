@@ -194,5 +194,5 @@ impl ListedProxyProvider<'_> {
 }
 
 fn member((node, state): (NodeView, NodeStateView)) -> (NodeInfo, ProxyState) {
-    (convert::node_info(&node), convert::proxy_state(state))
+    ((&node).into(), convert::proxy_state(state))
 }

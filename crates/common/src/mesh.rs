@@ -115,7 +115,12 @@ mod claims {
             false
         }
 
-        async fn place(&self, host: &str, deadline: tokio::time::Instant) -> Option<Placed> {
+        /// Asks the network for `host`; `None` when it was not asked, which the dial then does.
+        async fn place(
+            &self,
+            host: &str,
+            deadline: tokio::time::Instant,
+        ) -> Option<io::Result<Placed>> {
             let _ = (host, deadline);
             None
         }

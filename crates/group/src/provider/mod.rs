@@ -13,7 +13,7 @@ use concord_common::{CoreEvent, Fetch, Refresh, ResourceKind, ResourcePhase, Res
 use concord_config::LoadReport;
 use concord_config::provider::{ProxyProviderDef, ProxySource, parse_provider_content_bounded};
 pub use concord_config::subscription::SubscriptionInfo;
-use concord_config::subscription::{INFO_LIMIT, INFO_SUFFIX};
+use concord_config::subscription::{INFO_LIMIT, info_file};
 use concord_download::{FetchRequest, download_spilled};
 use md5::{Digest, Md5};
 use serde_json::{Map, Value};
@@ -76,15 +76,6 @@ struct State {
     updated_at: Option<SystemTime>,
     info: Option<SubscriptionInfo>,
     failures: u32,
-}
-
-pub struct ProviderView {
-    pub name: Arc<str>,
-    pub vehicle: VehicleType,
-    pub count: usize,
-    pub updated_at: Option<SystemTime>,
-    pub path: String,
-    pub subscription: Option<SubscriptionInfo>,
 }
 
 pub struct ProxyProvider {
@@ -256,7 +247,7 @@ impl ProxyProvider {
                 }),
                 gate: Arc::default(),
                 updating: Arc::default(),
-                check: Check::new(params, Source::Provider(weak.clone())),
+                check: Check::new(params, Source::provider(weak.clone())),
                 shared,
             }
         }))
@@ -328,17 +319,6 @@ impl ProxyProvider {
         self.state().info
     }
 
-    pub fn view(&self) -> ProviderView {
-        ProviderView {
-            name: self.name.clone(),
-            vehicle: self.vehicle_type(),
-            count: self.count(),
-            updated_at: self.updated_at(),
-            path: self.path(),
-            subscription: self.subscription_info(),
-        }
-    }
-
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         lock(&self.state)
     }
@@ -351,22 +331,18 @@ impl ProxyProvider {
     }
 
     fn save_info(&self, userinfo: &str) {
-        if let Err(err) = ByteBudget::ensure_len(userinfo.len(), INFO_LIMIT) {
+        let Some(info) = SubscriptionInfo::read(userinfo.as_bytes()) else {
             tracing::warn!(
-                "[Provider] {} ignore oversized subscription-userinfo: {err}",
-                self.name
+                "[Provider] {} ignore a subscription-userinfo of {} bytes",
+                self.name,
+                userinfo.len()
             );
             return;
-        }
-        self.state().info = Some(SubscriptionInfo::parse(userinfo));
+        };
+        self.state().info = Some(info);
         if let Some(path) = self.file_path() {
-            let mut name = path.clone().into_os_string();
-            name.push(INFO_SUFFIX);
-            if let Err(err) = self
-                .shared
-                .home
-                .write_atomic(PathBuf::from(name), userinfo.as_bytes())
-            {
+            let kept = (self.shared.home).write_atomic(info_file(path), userinfo.as_bytes());
+            if let Err(err) = kept {
                 tracing::debug!("[Provider] {} keep subscription info: {err}", self.name);
             }
         }
@@ -376,13 +352,7 @@ impl ProxyProvider {
         let Some(path) = self.file_path() else {
             return;
         };
-        let mut name = path.clone().into_os_string();
-        name.push(INFO_SUFFIX);
-        let bytes = match self
-            .shared
-            .home
-            .read_bounded(PathBuf::from(name), INFO_LIMIT)
-        {
+        let bytes = match (self.shared.home).read_bounded(info_file(path), INFO_LIMIT) {
             Ok(bytes) => bytes,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
             Err(err) => {
@@ -393,11 +363,8 @@ impl ProxyProvider {
                 return;
             }
         };
-        let text = String::from_utf8_lossy(&bytes);
         let mut state = self.state();
-        if state.info.is_none() && !text.is_empty() {
-            state.info = Some(SubscriptionInfo::parse(&text));
-        }
+        state.info = state.info.or_else(|| SubscriptionInfo::read(&bytes));
     }
 
     async fn parse_source(&self, source: Arc<Payload>) -> Result<Content, ProviderError> {

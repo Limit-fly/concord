@@ -454,6 +454,8 @@ impl Outbound for Node {
 fn product_direct() -> Arc<dyn Outbound> {
     concord_proxy::builtin::direct(
         "DIRECT",
+        OutboundKind::Direct,
+        None,
         Tasks::current(Default::default(), Default::default()),
     )
 }

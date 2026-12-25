@@ -138,18 +138,9 @@ struct SpyFactory(Arc<AtomicUsize>);
 
 impl NodeFactory for SpyFactory {
     fn builtin(&self, which: Builtin) -> Arc<dyn Outbound> {
-        let name = match which {
-            Builtin::Direct => "DIRECT",
-            Builtin::Reject => "REJECT",
-            Builtin::RejectReply(name) => name,
-            Builtin::RejectDrop => "REJECT-DROP",
-            Builtin::Compatible => "COMPATIBLE",
-            Builtin::Pass => "PASS",
-            Builtin::PassRule => "PASS-RULE",
-        };
         Arc::new(SpyOutbound {
             info: OutboundInfo {
-                name: Arc::from(name),
+                name: Arc::from(which.name()),
                 kind: OutboundKind::Direct,
                 addr: Arc::from(""),
                 udp: false,
@@ -219,7 +210,7 @@ impl EngineFixture {
     async fn setup_yaml(&self, yaml: &str, options: CoreOptions) {
         self.write_yaml(yaml);
         self.engine
-            .setup(SetupRequest {
+            .host_setup(SetupRequest {
                 source: crate::ProfileSource::Working,
                 selected: Default::default(),
                 options,

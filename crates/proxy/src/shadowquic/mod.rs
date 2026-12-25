@@ -10,9 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use concord_common::{
-    Address, BoxStream, DialCx, Outbound, OutboundInfo, OutboundKind, PacketSession,
-};
+use concord_common::{Address, BoxStream, DialCx, Outbound, OutboundInfo, PacketSession};
 use concord_config::congestion::Congestion;
 use concord_config::proxy::{ProxyDef, ShadowQuicOpts};
 use concord_quic::{
@@ -334,7 +332,7 @@ pub(crate) fn build(
     Ok(Arc::new(ShadowQuic {
         info: link
             .egress
-            .info(OutboundKind::ShadowQuic, &opts.server, opts.port, true),
+            .info(def.kind.outbound_kind(), &opts.server, opts.port, true),
         link,
         settings: Settings {
             over_stream: opts.udp_over_stream,

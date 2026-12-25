@@ -674,105 +674,10 @@ pub struct RematchOpts {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ProxyKind {
-    Direct(DirectOpts),
-    Reject(RejectOpts),
-    Dns(DnsOpts),
-    Rematch(RematchOpts),
-    Ss(SsOpts),
-    Vmess(Box<VmessOpts>),
-    Vless(Box<VlessOpts>),
-    Trojan(Box<TrojanOpts>),
-    Hysteria2(Box<Hysteria2Opts>),
-    Tuic(Box<TuicOpts>),
-    AnyTls(Box<AnyTlsOpts>),
-    Socks5(Socks5Opts),
-    GostRelay(Box<GostRelayOpts>),
-    Http(HttpProxyOpts),
-    WireGuard(Box<WireGuardOpts>),
-    Masque(Box<MasqueOpts>),
-    OpenVpn(Box<super::OpenVpnOpts>),
-    Hysteria(Box<HysteriaOpts>),
-    Ssr(SsrOpts),
-    Snell(SnellOpts),
-    Mieru(MieruOpts),
-    Ssh(SshOpts),
-    ShadowQuic(Box<ShadowQuicOpts>),
-    Naive(Box<NaiveOpts>),
-    TrustTunnel(Box<TrustTunnelOpts>),
-    EasyTier(Box<super::EasyTierOpts>),
-}
-
-impl ProxyKind {
-    pub fn type_name(&self) -> &'static str {
-        match self {
-            ProxyKind::Direct(_) => "direct",
-            ProxyKind::Reject(_) => "reject",
-            ProxyKind::Dns(_) => "dns",
-            ProxyKind::Rematch(_) => "rematch",
-            ProxyKind::Ss(_) => "ss",
-            ProxyKind::Vmess(_) => "vmess",
-            ProxyKind::Vless(_) => "vless",
-            ProxyKind::Trojan(_) => "trojan",
-            ProxyKind::Hysteria2(_) => "hysteria2",
-            ProxyKind::Tuic(_) => "tuic",
-            ProxyKind::AnyTls(_) => "anytls",
-            ProxyKind::Socks5(_) => "socks5",
-            ProxyKind::GostRelay(_) => "gost-relay",
-            ProxyKind::Http(_) => "http",
-            ProxyKind::WireGuard(_) => "wireguard",
-            ProxyKind::Masque(_) => "masque",
-            ProxyKind::OpenVpn(_) => "openvpn",
-            ProxyKind::Hysteria(_) => "hysteria",
-            ProxyKind::Ssr(_) => "ssr",
-            ProxyKind::Snell(_) => "snell",
-            ProxyKind::Mieru(_) => "mieru",
-            ProxyKind::Ssh(_) => "ssh",
-            ProxyKind::ShadowQuic(_) => "shadowquic",
-            ProxyKind::Naive(_) => "naive",
-            ProxyKind::TrustTunnel(_) => "trusttunnel",
-            ProxyKind::EasyTier(_) => "easytier",
-        }
-    }
-
-    pub fn server(&self) -> Option<(&str, u16)> {
-        match self {
-            ProxyKind::Direct(_)
-            | ProxyKind::Reject(_)
-            | ProxyKind::Dns(_)
-            | ProxyKind::Rematch(_)
-            | ProxyKind::WireGuard(_)
-            | ProxyKind::EasyTier(_) => None,
-            ProxyKind::Masque(o) => Some((&o.server, o.port)),
-            ProxyKind::OpenVpn(o) => Some((&o.server, o.port)),
-
-            ProxyKind::Ss(o) => Some((&o.server, o.port)),
-            ProxyKind::Vmess(o) => Some((&o.server, o.port)),
-            ProxyKind::Vless(o) => Some((&o.server, o.port)),
-            ProxyKind::Trojan(o) => Some((&o.server, o.port)),
-            ProxyKind::Hysteria2(o) => Some((&o.server, o.port)),
-            ProxyKind::Tuic(o) => Some((&o.server, o.port)),
-            ProxyKind::AnyTls(o) => Some((&o.server, o.port)),
-            ProxyKind::Socks5(o) => Some((&o.server, o.port)),
-            ProxyKind::GostRelay(o) => Some((&o.server, o.port)),
-            ProxyKind::Http(o) => Some((&o.server, o.port)),
-            ProxyKind::Hysteria(o) => Some((&o.server, o.port)),
-            ProxyKind::Ssr(o) => Some((&o.server, o.port)),
-            ProxyKind::Snell(o) => Some((&o.server, o.port)),
-            ProxyKind::Mieru(o) => Some((&o.server, o.port)),
-            ProxyKind::Ssh(o) => Some((&o.server, o.port)),
-            ProxyKind::ShadowQuic(o) => Some((&o.server, o.port)),
-            ProxyKind::Naive(o) => Some((&o.server, o.port)),
-            ProxyKind::TrustTunnel(o) => Some((&o.server, o.port)),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProxyDef {
     pub name: String,
     pub common: CommonOpts,
-    pub kind: ProxyKind,
+    pub kind: super::ProxyKind,
     pub smux: Option<SmuxOpts>,
     /// Keys read past with a reason, each at the level it is reported.
     pub ignored: Vec<crate::lenient::Ignored>,

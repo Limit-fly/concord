@@ -6,7 +6,6 @@ members = [
     "crates/compose",
     "crates/rules",
     "crates/platform",
-    "crates/dylib",
     "crates/tsnet",
     "crates/net",
     "crates/tls",
@@ -54,7 +53,6 @@ repository = "https://github.com/concord-net/concord"
 concord-common = { path = "crates/common", default-features = false }
 concord-config = { path = "crates/config" }
 concord-rules = { path = "crates/rules" }
-concord-dylib = { path = "crates/dylib" }
 concord-tsnet = { path = "crates/tsnet" }
 concord-platform = { path = "crates/platform" }
 concord-net = { path = "crates/net" }

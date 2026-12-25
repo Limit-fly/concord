@@ -7,9 +7,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use concord_common::{
-    Address, BoxStream, DialCx, Outbound, OutboundInfo, OutboundKind, PacketSession,
-};
+use concord_common::{Address, BoxStream, DialCx, Outbound, OutboundInfo, PacketSession};
 use concord_config::proxy::{GostRelayOpts, ProxyDef, Transport};
 use concord_transport::{Layer, TransportStack};
 use tokio::io::AsyncWriteExt;
@@ -112,7 +110,7 @@ pub(crate) fn build(
     }
     Ok(Arc::new(GostRelay {
         info: link.egress.info(
-            OutboundKind::GostRelay,
+            def.kind.outbound_kind(),
             &opts.server,
             opts.port,
             def.common.udp,

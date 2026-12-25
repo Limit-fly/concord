@@ -7,10 +7,11 @@ use std::time::Duration;
 
 use concord_api::{ControlService, PolicyQueue, QueueStream, ServiceInfo, Subscription};
 use concord_common::sync::lock;
+use concord_message::{MessageChannel, MessageReader, MessageWriter, SendError, ServerConfig};
 use concord_proto::ApiError;
 use concord_proto::StreamPolicy;
 use concord_proto::types::*;
-use concord_rpc::{MessageChannel, MessageReader, MessageWriter, SendError, Server, ServerConfig};
+use concord_rpc::Server;
 use futures_util::stream::{Stream, StreamExt};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc};
@@ -1217,8 +1218,8 @@ struct ScriptedWriter {
 }
 
 impl MessageReader for ScriptedReader {
-    async fn recv(&mut self) -> std::io::Result<Option<concord_rpc::Incoming>> {
-        Ok(self.0.recv().await.map(concord_rpc::Incoming::Message))
+    async fn recv(&mut self) -> std::io::Result<Option<concord_message::Incoming>> {
+        Ok(self.0.recv().await.map(concord_message::Incoming::Message))
     }
 }
 

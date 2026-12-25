@@ -182,16 +182,8 @@ impl FakeFactory {
 
 impl NodeFactory for FakeFactory {
     fn builtin(&self, which: Builtin) -> Arc<dyn Outbound> {
-        let (name, kind) = match which {
-            Builtin::Direct => ("DIRECT", OutboundKind::Direct),
-            Builtin::Reject => ("REJECT", OutboundKind::Reject),
-            Builtin::RejectReply(name) => (name, OutboundKind::Reject),
-            Builtin::RejectDrop => ("REJECT-DROP", OutboundKind::RejectDrop),
-            Builtin::Compatible => ("COMPATIBLE", OutboundKind::Compatible),
-            Builtin::Pass => ("PASS", OutboundKind::Pass),
-            Builtin::PassRule => ("PASS-RULE", OutboundKind::PassRule),
-        };
-        FakeNode::outbound(name, kind, true, self.book.get(name))
+        let name = which.name();
+        FakeNode::outbound(name, which.kind(), true, self.book.get(name))
     }
 
     fn build_def(&self, def: &ProxyDef) -> Result<Arc<dyn Outbound>, BuildFailure> {

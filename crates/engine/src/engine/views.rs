@@ -121,17 +121,18 @@ impl Engine {
         let urls = self.resources.geo().urls.load();
         GeneralView {
             seq: 0,
-            port: general.port,
-            socks_port: general.socks_port,
-            redir_port: general.redir_port,
-            tproxy_port: general.tproxy_port,
-            mixed_port: general.mixed_port,
-            allow_lan: general.allow_lan,
-            bind_address: general.bind_address.clone(),
-            lan_allowed_ips: lan::texts(&general.lan_allowed_ips),
-            lan_disallowed_ips: lan::texts(&general.lan_disallowed_ips),
+            port: general.listen.port,
+            socks_port: general.listen.socks_port,
+            redir_port: general.listen.redir_port,
+            tproxy_port: general.listen.tproxy_port,
+            mixed_port: general.listen.mixed_port,
+            allow_lan: general.listen.allow_lan,
+            bind_address: general.listen.bind_address.clone(),
+            lan_allowed_ips: lan::texts(&general.listen.lan_allowed_ips),
+            lan_disallowed_ips: lan::texts(&general.listen.lan_disallowed_ips),
             users: users_of(general),
             skip_auth_prefixes: general
+                .listen
                 .skip_auth_prefixes
                 .iter()
                 .map(ToString::to_string)

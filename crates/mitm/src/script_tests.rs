@@ -922,7 +922,7 @@ async fn a_body_that_does_not_decode_goes_on_as_it_came_and_a_bare_deflate_is_re
 
 /// What the newest captured exchange says was left undone.
 fn last_skipped(rig: &Rig) -> Vec<String> {
-    let query = concord_common::exchange_query::ExchangeQuery::default();
+    let query = crate::ExchangeQuery::default();
     let newest = rig
         .mitm
         .query(&query)

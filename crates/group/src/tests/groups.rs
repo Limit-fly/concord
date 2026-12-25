@@ -70,11 +70,11 @@ async fn select_refuses_a_missing_group_or_proxy_and_a_group_without_picks() {
 }
 
 #[tokio::test]
-async fn clearing_a_selector_stores_an_empty_pick_and_lands_on_the_first_member() {
+async fn clearing_a_selector_forgets_its_pick_and_lands_on_the_first_member() {
     let rig = Rig::new(&config("  - {name: g, type: select, proxies: [a, b]}\n"));
     rig.out.select("g", "b").await.unwrap();
     assert_eq!(rig.out.select("g", "").await, Ok(true));
-    assert_eq!(rig.store.get("g").as_deref(), Some(""));
+    assert_eq!(rig.store.get("g"), None);
     assert_eq!(rig.leaf("g"), "a");
 }
 
@@ -350,7 +350,8 @@ async fn a_url_test_group_skips_dead_members_and_honors_a_pin() {
     assert_eq!(rig.leaf("u"), "c");
     rig.out.select("u", "b").await.unwrap();
     assert_eq!(rig.leaf("u"), "b");
-    assert_eq!(rig.out.group("u").unwrap().fixed(), "b");
+    let group = rig.out.group("u").unwrap();
+    assert_eq!(group.fixed(&group.members()), "b");
 }
 
 #[tokio::test]
@@ -487,6 +488,23 @@ proxy-groups:
     assert_eq!(rig.leaf("g"), "a");
     rig.store.set("g", "ts");
     assert_eq!(rig.leaf("g"), "<rejected>");
+}
+
+#[tokio::test]
+async fn a_saved_pick_of_a_dropped_node_is_restored_and_refused() {
+    let rig = Rig::new(
+        "proxies:
+  - {name: a, type: direct}
+  - {name: ts, type: zerotier}
+proxy-groups:
+  - {name: g, type: select, proxies: [a, ts]}
+",
+    );
+    rig.out.restore_selections([("g".into(), "ts".into())]);
+    assert_eq!(rig.leaf("g"), "<rejected>");
+    assert_eq!(rig.out.select("g", "ts").await, Err(SelectError::NoProxy));
+    rig.out.select("g", "a").await.unwrap();
+    assert_eq!(rig.leaf("g"), "a");
 }
 
 #[tokio::test]

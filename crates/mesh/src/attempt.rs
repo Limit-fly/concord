@@ -152,12 +152,12 @@ impl NodeSlot {
     }
 
     /// Writes the slot's current view revision (`SeqCst`) under `SlotInner.state`; Gate 2/3 read
-    /// it inside `NodeSlot.inner` without introducing a lock edge (`§13.7 ②`).
+    /// it inside `NodeSlot.inner` without introducing a lock edge.
     pub(crate) fn set_rev(&self, rev: u64) {
         self.rev.store(rev, Ordering::SeqCst);
     }
 
-    /// Invalidation barrier (`§13.7 ③.2` stage 2): acquires and releases `NodeSlot.inner` off
+    /// Invalidation barrier: acquires and releases `NodeSlot.inner` off
     /// slot/current locks so any synchronous FFI call that already passed the `(Open, rev)`
     /// check finishes enqueuing before the new view becomes visible.
     pub(crate) fn drain(&self) {
@@ -235,7 +235,7 @@ impl NodeSlot {
 
     /// Gate 2 (view-authorized DNS): checks `(Open, rev)` inside `NodeSlot.inner`
     /// and executes `f(node)` under that same lock so view revision invalidation (`set_rev` +
-    /// `drain()`) and FFI submission are strictly serialized (`§13.7 ③.2`, 三审 3).
+    /// `drain()`) and FFI submission are strictly serialized.
     pub(crate) fn with_admitted_rev<R>(
         &self,
         rev: u64,

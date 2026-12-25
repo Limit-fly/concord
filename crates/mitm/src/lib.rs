@@ -52,8 +52,8 @@ mod view_tests;
 
 pub use ca::{Authority, Ca, CaError, CertificateInfo};
 pub use capture::{
-    Action, AnsweredBy, App, Body, Exchange, ExchangeList, ExchangeSummary, Facets, QueryAnswer,
-    RateBucket, RouteNote,
+    Action, AnsweredBy, App, Body, ContentKind, Exchange, ExchangeFilter, ExchangeList,
+    ExchangeQuery, ExchangeSummary, Facets, QueryAnswer, RateBucket, RouteNote, StatusClass,
 };
 pub use concord_config::mitm::{IssueKind, LineError};
 pub use config::{Config, Issue, LineEntry, RawConfig, SectionError, Validation};

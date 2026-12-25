@@ -9,9 +9,8 @@ use concord_tls::{TlsConnector, TlsOptions, TrustStore};
 
 use super::listeners::ListenerSet;
 use super::tun::TunDevice;
-use super::{Engine, Exclusive};
+use super::{Engine, Exclusive, peer_ports};
 use crate::LifeTicket;
-use crate::TunOwner;
 use crate::apply::{Applied, listen_spec};
 use crate::error::Failure;
 use crate::ntp::{self, NtpSettings};
@@ -51,7 +50,7 @@ impl Engine {
         applied: &Applied,
     ) {
         self.hand_over_listeners(listeners, applied).await;
-        if self.is_running() && self.env.host.tun == TunOwner::Core {
+        if self.is_running() {
             self.reconcile_tun(tun, applied).await;
         }
     }
@@ -72,21 +71,26 @@ impl Engine {
         &self,
         applied: &Applied,
     ) -> Result<concord_mesh::MeshPlan, concord_mesh::Stale> {
-        let goal = match applied.mesh.clone() {
-            None => concord_mesh::ReconcileGoal::Clear,
-            Some(spec) if self.is_running() => concord_mesh::ReconcileGoal::EnsureRunning(spec),
-            Some(spec) => concord_mesh::ReconcileGoal::ConfigureStopped(spec),
+        let plan = match applied.mesh.clone() {
+            None => self.env.mesh.prepare_clear().await,
+            Some(spec) => {
+                let target = if self.is_running() {
+                    concord_mesh::CommitTarget::Running
+                } else {
+                    concord_mesh::CommitTarget::Stopped
+                };
+                self.env.mesh.prepare(spec, target).await?
+            }
         };
-        let plan = self.env.mesh.prepare(goal).await?;
         Ok(plan.with_inbound(concord_mesh::Inbound {
             ports: applied.peer_ports.clone(),
             handler: self.env.peer_handler.clone(),
         }))
     }
 
-    pub(super) fn apply_mesh(plan: concord_mesh::MeshPlan) {
-        if let concord_mesh::Committed::AppliedWithFault(reason) = plan.apply() {
-            tracing::error!("[Tailscale] mesh config committed, its node did not: {reason}");
+    pub(super) fn note_mesh(committed: concord_mesh::Committed) {
+        if let concord_mesh::Committed::AppliedWithFault(reason) = committed {
+            tracing::error!("[Tailscale] the node did not take the change: {reason}");
         }
     }
 
@@ -107,6 +111,10 @@ impl Engine {
         system_proxy: Option<SocketAddr>,
     ) -> Result<(), Failure> {
         let mut state = self.admitted(ticket).await?;
+        if let Some(applied) = &state.applied {
+            let controller = &applied.general.external_controller;
+            peer_ports::refuse_own_ports(applied, controller, system_proxy)?;
+        }
         state.listeners.set_system_proxy(system_proxy);
         let engine = Arc::clone(self);
         self.hand_over(async move {
@@ -119,19 +127,11 @@ impl Engine {
     pub(super) async fn start_admitted(&self, state: &mut Exclusive) {
         self.set_running(true);
         if let Some(applied) = &state.applied {
-            if applied.mesh.is_some() {
-                let _ = self
-                    .env
-                    .mesh
-                    .reconcile(concord_mesh::ReconcileGoal::StartCurrent)
-                    .await;
-            } else {
-                let _ = self
-                    .env
-                    .mesh
-                    .reconcile(concord_mesh::ReconcileGoal::Clear)
-                    .await;
-            }
+            let mesh = &self.env.mesh;
+            Self::note_mesh(match applied.mesh {
+                Some(_) => mesh.start_current().await,
+                None => mesh.prepare_clear().await.apply(),
+            });
             self.reconcile_listeners(&mut state.listeners, &mut state.tun, applied)
                 .await;
             self.sync_watchdog(applied);
@@ -157,7 +157,7 @@ impl Engine {
         self.env.mesh.halt();
         self.set_running(false);
         state.listeners.stop().await;
-        if self.env.host.tun == TunOwner::Core {
+        if !self.env.host.platform.host_owns_tun() {
             state.tun.close().await;
         }
         self.reset_resolver_connections();
@@ -172,7 +172,7 @@ impl Engine {
             return;
         }
         let mut write_to_system = ntp.write_to_system;
-        if write_to_system && !self.env.host.can_set_clock {
+        if write_to_system && !self.env.host.platform.can_set_clock() {
             tracing::warn!(
                 "ntp write-to-system ignored: {} does not let apps set the system time",
                 self.env.host.platform.name()

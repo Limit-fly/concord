@@ -64,7 +64,7 @@ pub(super) fn build(
     let link = plugin_link(def, opts, ctx)?;
     Ok(Arc::new(StreamShadowsocks {
         info: link.egress.info(
-            OutboundKind::Shadowsocks,
+            def.kind.outbound_kind(),
             &opts.server,
             opts.port,
             def.common.udp,

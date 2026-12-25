@@ -53,7 +53,10 @@ impl TunnelNet {
         initiator: Initiator,
     ) -> io::Result<LookupIps> {
         match &self.dns {
-            Some(dns) => dns.lookup(&self.stack, host, self.congestion).await,
+            Some(dns) => {
+                let connect = |server| self.stack.connect(server, self.congestion, None);
+                dns.lookup(Some(&self.stack), host, connect).await
+            }
             None => resolver.lookup(host, self.version, initiator).await,
         }
     }
@@ -107,21 +110,24 @@ pub(crate) async fn associate<T: StackTunnel>(
     Ok(Arc::new(session))
 }
 
-/// `Outbound::resolve_udp` for a node whose tunnel has servers of its own.
+/// `Outbound::resolve_udp` for a node that asks `servers` through its tunnel: not its to answer
+/// when there are none.
 pub(crate) async fn resolve_udp<T: StackTunnel>(
+    servers: &[DnsServer],
     tunnel: impl Future<Output = io::Result<Arc<T>>>,
     cx: &DialCx<'_>,
     host: &str,
-) -> io::Result<UdpIp> {
+) -> Option<io::Result<UdpIp>> {
+    if servers.is_empty() {
+        return None;
+    }
     let resolved = async {
         let tunnel = tunnel.await?;
         let net = tunnel.net();
         net.resolve(&*cx.env.resolver, host, cx.initiator).await
     };
-    resolved
-        .await
-        .map(Into::into)
-        .map_err(|err| context(err, "can't resolve ip"))
+    let resolved = resolved.await.map(Into::into);
+    Some(resolved.map_err(|err| context(err, "can't resolve ip")))
 }
 
 struct Udp<T> {

@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use concord_common::{CoreEvent, CoreOptions, ResourcePhase};
 use concord_platform::NativePlatform;
+use concord_rules::{Behavior, Format};
 use concord_test_support::port_to_bind_later;
 use concord_tun::testing::{Gate, Op, Recorder, start_fake};
 use concord_tun::{Prefix, Starting, TunOptions};
@@ -14,6 +15,7 @@ use tokio::sync::mpsc;
 
 use super::source::Requested;
 use super::*;
+use crate::ProviderHolds;
 
 struct NoEvents;
 
@@ -80,7 +82,7 @@ async fn repeated_applies_release_the_runtimes_they_replace() {
         );
         std::fs::write(home.path().join("config.yaml"), config).unwrap();
         engine
-            .setup(SetupRequest {
+            .host_setup(SetupRequest {
                 source: crate::ProfileSource::Working,
                 selected: BTreeMap::new(),
                 options: CoreOptions::default(),
@@ -243,7 +245,7 @@ async fn shutdown_releases_dns_sockets_and_streams_before_reinit() {
         options: CoreOptions::default(),
     };
     engine.init_async(home_dir, 0).await.unwrap();
-    engine.setup(request()).await.unwrap();
+    engine.host_setup(request()).await.unwrap();
     engine.start_listeners().await;
     assert!(engine.status.services.list().is_empty());
 
@@ -283,7 +285,7 @@ async fn shutdown_releases_dns_sockets_and_streams_before_reinit() {
     );
     drop((rebound_udp, rebound_tcp));
     engine.init_async(home_dir, 0).await.unwrap();
-    engine.setup(request()).await.unwrap();
+    engine.host_setup(request()).await.unwrap();
     engine.start_listeners().await;
     assert!(engine.status.services.list().is_empty());
     assert_eq!(
@@ -325,7 +327,7 @@ async fn shutdown_ends_a_geo_update_in_flight_and_frees_its_claim() {
         format!("geox-url:\n  asn: http://127.0.0.1:{port}/asn\nrules:\n  - MATCH,DIRECT\n");
     std::fs::write(home.path().join("config.yaml"), config).unwrap();
     engine
-        .setup(SetupRequest {
+        .host_setup(SetupRequest {
             source: crate::ProfileSource::Working,
             selected: BTreeMap::new(),
             options: CoreOptions::default(),
@@ -528,7 +530,7 @@ pub(super) async fn running_as(
         .init_async(home.path().to_str().unwrap(), 0)
         .await
         .unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     engine.start_listeners().await;
     (engine, port, home)
 }
@@ -571,7 +573,7 @@ async fn a_core_that_owns_its_profile_keeps_running_the_one_a_rejected_profile_w
     let working = std::fs::read(home.path().join("config.yaml")).unwrap();
 
     let rejected = engine
-        .setup(SetupRequest {
+        .host_setup(SetupRequest {
             source: ProfileSource::Text(UNBUILDABLE.into()),
             ..setup_request()
         })
@@ -604,7 +606,7 @@ async fn a_profile_that_fails_to_build_is_not_saved_as_the_working_one() {
     let working = std::fs::read(home.path().join("config.yaml")).unwrap();
 
     let rejected = engine
-        .setup(SetupRequest {
+        .host_setup(SetupRequest {
             source: ProfileSource::Text(UNBUILDABLE.into()),
             ..setup_request()
         })
@@ -634,7 +636,7 @@ async fn a_profile_that_fails_to_build_leaves_geo_urls_user_agent_and_trust_in_f
     let identity = engine.resources.fetcher().identity.load_full();
     let urls = engine.resources.geo().urls.load_full();
     assert_eq!(identity.user_agent, "in-force");
-    assert_eq!(urls.mmdb, "http://a.test/country.mmdb");
+    assert_eq!(urls.mmdb_url, "http://a.test/country.mmdb");
     std::fs::write(
         home.path().join("config.yaml"),
         "global-ua: rejected\ngeox-url:\n  mmdb: http://127.0.0.1:1/country.mmdb\n\
@@ -811,7 +813,7 @@ async fn concurrent_reload_and_rule_stats_toggle_stay_in_step() {
     };
     write_cfg(0);
     engine
-        .setup(SetupRequest {
+        .host_setup(SetupRequest {
             source: crate::ProfileSource::Working,
             selected: BTreeMap::new(),
             options: CoreOptions::default(),
@@ -834,7 +836,7 @@ async fn concurrent_reload_and_rule_stats_toggle_stay_in_step() {
         for round in 1..=8 {
             write_cfg(round);
             engine
-                .setup(SetupRequest {
+                .host_setup(SetupRequest {
                     source: crate::ProfileSource::Working,
                     selected: BTreeMap::new(),
                     options: CoreOptions::default(),
@@ -1715,7 +1717,7 @@ async fn inbound_https_forward_uses_installed_trust_and_ignores_failed_candidate
         &format!("mixed-port: {proxy_port}\nrules:\n  - MATCH,DIRECT\n"),
     );
     std::fs::write(home.path().join("config.yaml"), gen2_yaml).unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     let ok2 = proxy_https_get("second install, CA 2", proxy_port, p2, &seen2).await;
     assert!(
         ok2.contains("200 OK") && ok2.ends_with("from-ca2"),
@@ -1743,7 +1745,7 @@ async fn an_empty_profile_file_changes_nothing() {
         .await
         .unwrap();
     let refused = engine
-        .setup(SetupRequest {
+        .host_setup(SetupRequest {
             source: ProfileSource::File(file),
             ..setup_request()
         })
@@ -1769,7 +1771,7 @@ async fn a_profile_read_before_the_home_switched_is_refused() {
         .unwrap();
 
     let refused = engine
-        .setup(SetupRequest {
+        .host_setup(SetupRequest {
             source: ProfileSource::File(file),
             ..setup_request()
         })
@@ -1809,7 +1811,7 @@ fn fake_host_of(runtime: &concord_tunnel::Runtime, ip: std::net::IpAddr) -> Opti
 async fn a_fake_ip_the_replaced_resolver_hands_out_is_not_given_to_another_name() {
     let (engine, _, _home) = running(STORED_FAKE_IP).await;
     let old = engine.runtime().unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     let new = engine.runtime().unwrap();
 
     let late = fake_ip_of(&old, "late.example");
@@ -1829,7 +1831,7 @@ async fn a_home_left_and_taken_again_before_an_apply_keeps_its_pool() {
         let path = dir.path().to_str().unwrap();
         engine.init_async(path, 0).await.unwrap();
     }
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     let new = engine.runtime().unwrap();
 
     let late = fake_ip_of(&old, "late.example");
@@ -1860,14 +1862,14 @@ async fn the_fake_ips_carried_into_another_home_are_written_there_whole() {
     .unwrap();
     let other_path = other.path().to_str().unwrap().to_string();
     engine.init_async(&other_path, 0).await.unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     written(home.path().join("fake-ip.cache")).await;
     engine.shutdown().await;
     written(other.path().join("fake-ip.cache")).await;
 
     let restarted = bare_engine();
     restarted.init_async(&other_path, 0).await.unwrap();
-    restarted.setup(setup_request()).await.unwrap();
+    restarted.host_setup(setup_request()).await.unwrap();
 
     let found = fake_host_of(&restarted.runtime().unwrap(), carried);
     assert_eq!(found.as_deref(), Some("carried.example"));
@@ -1885,7 +1887,7 @@ rules:
 
 async fn reapply(engine: &Arc<Engine>, home: &std::path::Path, config: &str) {
     std::fs::write(home.join("config.yaml"), config).unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2423,7 +2425,7 @@ async fn a_host_apply_still_reading_its_file_holds_up_no_shutdown() {
         };
         async move {
             engine
-                .setup(SetupRequest {
+                .host_setup(SetupRequest {
                     source,
                     ..setup_request()
                 })
@@ -2670,11 +2672,17 @@ async fn a_rule_set_of_undeclared_behavior_serves_as_an_ip_list() {
          rules:\n  - MATCH,DIRECT\n",
     )
     .await;
-    let view = || engine.providers().get("any").unwrap();
-    assert_eq!((view().behavior, view().format), ("", ""));
+    let read = || {
+        let view = engine.providers().get("any").unwrap();
+        let ProviderHolds::Rules { behavior, format } = view.holds else {
+            panic!("{view:?}");
+        };
+        (behavior, format, view.count)
+    };
+    assert_eq!(read(), (None, None, 0));
     std::fs::write(home.path().join("any.list"), "10.0.0.0/8\n").unwrap();
     tokio::time::timeout(Duration::from_secs(20), async {
-        while (view().behavior, view().format, view().count) != ("ipcidr", "text", 1) {
+        while read() != (Some(Behavior::IpCidr), Some(Format::Text), 1) {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
@@ -2717,7 +2725,7 @@ proxy-groups: [{name: g, type: select, use: [p]}]
         .init_async(home.path().to_str().unwrap(), 0)
         .await
         .unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     let out = engine.outbounds().unwrap();
     let provider = out.provider("p").unwrap();
     provider.initial().await.unwrap();

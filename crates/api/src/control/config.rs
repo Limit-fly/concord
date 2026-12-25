@@ -1,11 +1,12 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use concord_common::mesh::InboundPorts;
 use concord_common::{CoreOptions, Origin};
 use concord_engine::{
-    ControllerCors, ControllerPatch, Failure, GeneralPatch, IpCidr, Legacy, LifeTicket,
-    OnCommitted, Outcome, PeerAdmission, ProfileSource, SetupRequest, TunPatch as EngineTunPatch,
-    UpdateRequest, inbound_table, is_geox_key, ops,
+    ControllerCors, ControllerPatch, Credential, Failure, GeneralPatch, GeoPatch, IpCidr, Legacy,
+    LifeTicket, OnCommitted, Outcome, PeerAdmission, ProfileSource, SetupRequest,
+    TunPatch as EngineTunPatch, UpdateRequest, inbound_table, ops,
 };
 use concord_proto::ApiError;
 use concord_proto::types::*;
@@ -21,35 +22,22 @@ pub enum Reload {
     Started,
 }
 
-#[derive(Default)]
-struct Apply {
-    keep_listener_settings: bool,
+fn credentials(lines: Vec<String>) -> Result<Vec<Credential>, ApiError> {
+    let users: Option<_> = lines.iter().map(|line| Credential::parse(line)).collect();
+    users.ok_or_else(|| ApiError::invalid_field("authentication", "a line is not `user:password`"))
 }
 
-/// A value the engine would pass over while committing the rest of the patch.
-fn patchable(params: &ConfigPatchParams) -> Result<(), ApiError> {
-    if let Some(hours) = params.geo_update_interval
-        && u32::try_from(hours).is_err()
-    {
-        return Err(ApiError::invalid_field(
+fn hours(hours: i64) -> Result<u32, ApiError> {
+    u32::try_from(hours).map_err(|_| {
+        ApiError::invalid_field(
             "geoUpdateInterval",
             format!("{hours} is not a number of hours"),
-        ));
-    }
-    if let Some(key) = params.geox_url.keys().find(|key| !is_geox_key(key)) {
-        return Err(ApiError::invalid_field(
-            "geoxUrl",
-            format!("unknown geo resource {key:?}"),
-        ));
-    }
-    let lines = params.authentication.iter().flatten();
-    if lines.into_iter().any(|line| !line.contains(':')) {
-        return Err(ApiError::invalid_field(
-            "authentication",
-            "a line is not `user:password`",
-        ));
-    }
-    Ok(())
+        )
+    })
+}
+
+fn geo_links(links: BTreeMap<String, String>) -> Result<GeoPatch, ApiError> {
+    GeoPatch::parse(links).map_err(|err| ApiError::invalid_field("geoxUrl", err.to_string()))
 }
 
 fn core_options(options: Options) -> CoreOptions {
@@ -130,10 +118,7 @@ impl Control {
             failure => core_error(failure),
         };
         let params = ApplySetup::default();
-        let apply = Apply {
-            keep_listener_settings: !force,
-        };
-        self.config_apply_with(ticket, origin, source, params, profile_error, apply)
+        self.config_apply_with(ticket, origin, source, params, profile_error, !force)
             .await
     }
 
@@ -189,8 +174,7 @@ impl Control {
                 (ProfileSource::Replay { legacy }, setup)
             }
         };
-        let apply = Apply::default();
-        self.config_apply_with(ticket, origin, source, setup, core_error, apply)
+        self.config_apply_with(ticket, origin, source, setup, core_error, false)
             .await
     }
 
@@ -201,7 +185,7 @@ impl Control {
         source: ProfileSource,
         params: ApplySetup,
         error: impl FnOnce(Failure) -> ApiError,
-        apply: Apply,
+        keep_listener_settings: bool,
     ) -> Result<ConfigApplyResult, ApiError> {
         self.require_initialized()?;
         let _answering = self.engine.hold_first_loads();
@@ -209,7 +193,7 @@ impl Control {
         let host_credential = host.host_credential.take();
         let admission = PeerAdmission {
             host_ports: self.host_peer_ports(params.tailscale_inbound)?,
-            keep_listener_settings: apply.keep_listener_settings,
+            keep_listener_settings,
             host_controller: ControllerPatch {
                 address: host.external_controller,
                 cors: host.external_controller_cors.map(controller_cors),
@@ -218,7 +202,7 @@ impl Control {
         };
         let installed = self
             .engine
-            .setup_admitting(
+            .setup(
                 ticket,
                 origin,
                 SetupRequest {
@@ -300,8 +284,6 @@ impl Control {
         params: ConfigPatchParams,
     ) -> Result<ChangeSeq, ApiError> {
         let ticket = self.life_ticket()?;
-        patchable(&params)?;
-        self.require_configured()?;
         let request = UpdateRequest {
             general: GeneralPatch {
                 tun: params.tun.map(|tun| EngineTunPatch {
@@ -320,10 +302,10 @@ impl Control {
                 ipv6: params.ipv6,
                 tcp_concurrent: params.tcp_concurrent,
                 unified_delay: params.unified_delay,
-                authentication: params.authentication,
+                authentication: params.authentication.map(credentials).transpose()?,
                 geo_auto_update: params.geo_auto_update,
-                geo_update_interval: params.geo_update_interval,
-                geox_url: params.geox_url,
+                geo_update_interval: params.geo_update_interval.map(hours).transpose()?,
+                geox_url: geo_links(params.geox_url)?,
             },
             host_credential: params.host_credential,
             options: params.options.map(core_options),
@@ -333,6 +315,7 @@ impl Control {
                 secret: params.secret,
             },
         };
+        self.require_configured()?;
         self.commit_config_update(ticket, Origin::Host, request)
             .await
     }

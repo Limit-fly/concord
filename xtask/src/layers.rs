@@ -29,7 +29,11 @@ impl Opt {
 /// depends on directly.
 const LAYERS: &[(&str, Opt, &[&str])] = &[
     ("concord-common", Opt::Speed, &[]),
-    ("concord-config", Opt::Size, &["concord-common"]),
+    (
+        "concord-config",
+        Opt::Size,
+        &["concord-common", "concord-proto"],
+    ),
     (
         "concord-compose",
         Opt::Inherit,
@@ -41,11 +45,10 @@ const LAYERS: &[(&str, Opt, &[&str])] = &[
         &["concord-common", "concord-config"],
     ),
     ("concord-platform", Opt::Inherit, &["concord-common"]),
-    ("concord-dylib", Opt::Inherit, &["concord-platform"]),
     (
         "concord-tsnet",
         Opt::Inherit,
-        &["concord-common", "concord-dylib", "concord-platform"],
+        &["concord-common", "concord-platform"],
     ),
     (
         "concord-net",
@@ -188,6 +191,7 @@ const LAYERS: &[(&str, Opt, &[&str])] = &[
         &[
             "concord-api",
             "concord-common",
+            "concord-net",
             "concord-platform",
             "concord-proto",
         ],
@@ -214,6 +218,7 @@ const LAYERS: &[(&str, Opt, &[&str])] = &[
             "concord-api",
             "concord-common",
             "concord-ipc",
+            "concord-message",
             "concord-platform",
             "concord-rpc",
         ],

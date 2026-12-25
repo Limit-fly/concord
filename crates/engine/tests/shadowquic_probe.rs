@@ -252,7 +252,7 @@ async fn start_concord_engine(
         .await
         .unwrap();
     engine
-        .setup(SetupRequest {
+        .host_setup(SetupRequest {
             source: concord_engine::ProfileSource::Working,
             selected: BTreeMap::new(),
             options: CoreOptions::default(),
@@ -405,7 +405,7 @@ async fn run_concord_shadowquic_client(
         .await
         .map_err(|e| format!("{e:?}"))?;
     engine
-        .setup(SetupRequest {
+        .host_setup(SetupRequest {
             source: concord_engine::ProfileSource::Working,
             selected: BTreeMap::new(),
             options: CoreOptions::default(),

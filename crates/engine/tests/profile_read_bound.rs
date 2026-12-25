@@ -44,7 +44,7 @@ async fn setup_error(engine: &Arc<Engine>, source: ProfileSource) -> String {
         selected: Default::default(),
         options: Default::default(),
     };
-    engine.setup(request).await.unwrap_err().to_string()
+    engine.host_setup(request).await.unwrap_err().to_string()
 }
 
 #[tokio::test]

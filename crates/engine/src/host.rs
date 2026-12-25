@@ -10,18 +10,9 @@ pub use concord_tun::TcpBufferCeilings;
 pub struct HostProfile {
     /// Which platform's rules a profile is read and reported by, and what `core.hello` names.
     pub platform: Platform,
-    pub tun: TunOwner,
+    /// Off where the core's own sockets are kept out of the TUN by the host.
     pub loopback_guard: bool,
-    pub can_set_clock: bool,
     pub resources: ResourceProfile,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TunOwner {
-    /// The core opens the device and a config reload reconciles it.
-    Core,
-    /// The host's VPN service hands the core a descriptor, and a config reload leaves it alone.
-    Host,
 }
 
 /// What the core's tables and buffers may grow to. The default is what a process with no
@@ -143,9 +134,7 @@ impl HostProfile {
     pub fn native() -> Self {
         HostProfile {
             platform: Platform::TARGET,
-            tun: TunOwner::Core,
             loopback_guard: true,
-            can_set_clock: true,
             resources: ResourceProfile::default(),
         }
     }
@@ -154,9 +143,7 @@ impl HostProfile {
     pub fn android() -> Self {
         HostProfile {
             platform: Platform::Android,
-            tun: TunOwner::Host,
             loopback_guard: false,
-            can_set_clock: false,
             resources: ResourceProfile::default(),
         }
     }
@@ -176,9 +163,7 @@ impl HostProfile {
         let (stream, connection) = (IOS_STREAM_WINDOW, IOS_CONNECTION_WINDOW);
         HostProfile {
             platform: Platform::Ios,
-            tun: TunOwner::Host,
             loopback_guard: false,
-            can_set_clock: false,
             resources: ResourceProfile {
                 tcp_flows: Some(IOS_TCP_FLOWS),
                 udp_flows: Some(IOS_UDP_FLOWS),
@@ -224,22 +209,6 @@ fn ios_mitm() -> Option<HostCeilings> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_host_owns_the_tun_exactly_where_its_platform_says_so() {
-        for host in [
-            HostProfile::android(),
-            HostProfile::ohos(),
-            HostProfile::ios(),
-        ] {
-            assert_eq!(
-                host.platform.host_owns_tun(),
-                host.tun == TunOwner::Host,
-                "{:?}",
-                host.platform
-            );
-        }
-    }
 
     fn ios_h2_windows() -> Option<H2WindowLimit> {
         H2WindowLimit::new(IOS_STREAM_WINDOW.get(), IOS_CONNECTION_WINDOW.get())

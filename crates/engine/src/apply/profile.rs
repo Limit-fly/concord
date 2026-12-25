@@ -8,7 +8,7 @@ use sha2::Digest as _;
 
 use super::{ApplyError, BuildEnv};
 use crate::error::Failure;
-use crate::ops::{LoadContext, PROFILE_FILE_LIMIT, on_parse_stack};
+use crate::ops::{LoadContext, PROFILE_FILE_LIMIT, blocking, on_parse_stack};
 
 type Staged = Result<(RawConfig, Saves), ApplyError>;
 
@@ -207,7 +207,7 @@ fn limits_within(
 
 pub(crate) async fn save_profile(home: &Arc<HomeDir>, bytes: Vec<u8>) -> Result<(), Failure> {
     let home = home.clone();
-    on_parse_stack(move || {
+    blocking(move || {
         let path = home.join("config.yaml");
         match home.replace_private(&path, &bytes) {
             Ok(()) => Ok(()),

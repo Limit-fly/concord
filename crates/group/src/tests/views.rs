@@ -1,3 +1,5 @@
+use concord_config::group::GroupKind;
+
 use super::*;
 use crate::ProxyView;
 
@@ -81,7 +83,7 @@ async fn a_provider_node_wins_a_name_it_shares_with_a_config_node() {
 async fn a_selector_view_lists_members_and_hides_the_default_test_url() {
     let rig = Rig::new(CONFIG);
     let view = group(&rig, "sel");
-    assert_eq!(view.kind, "Selector");
+    assert_eq!(view.kind, GroupKind::Select);
     assert_eq!(view.now.as_deref(), Some("a"));
     let all: Vec<&str> = view
         .all
@@ -101,14 +103,14 @@ async fn url_test_and_fallback_views_carry_the_url_the_fixed_pick_and_the_icon()
     let rig = Rig::new(CONFIG);
     rig.out.select("ut", "b").await.unwrap();
     let ut = group(&rig, "ut");
-    assert_eq!(ut.kind, "URLTest");
+    assert_eq!(ut.kind, GroupKind::UrlTest);
     assert_eq!(ut.test_url, TEST_URL);
     assert_eq!(ut.expected_status.as_deref(), Some("204"));
     assert_eq!(ut.fixed.as_deref(), Some("b"));
     assert_eq!(ut.now.as_deref(), Some("b"));
     assert_eq!(ut.icon, "bolt");
     let fb = group(&rig, "fb");
-    assert_eq!(fb.kind, "Fallback");
+    assert_eq!(fb.kind, GroupKind::Fallback);
     assert_eq!(fb.fixed.as_deref(), Some(""));
 }
 
@@ -438,7 +440,7 @@ async fn a_profile_lists_the_same_without_a_core() {
     let mut views = rig.out.views();
     for (_, view) in &mut views.proxies {
         if let ProxyView::Group(group) = view
-            && group.kind != "Selector"
+            && group.kind != GroupKind::Select
         {
             group.now = None;
         }

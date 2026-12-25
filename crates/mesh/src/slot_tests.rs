@@ -17,7 +17,7 @@ use crate::launch::{Attempt, AttemptExit, ManagedNode, NodeSlot};
 use crate::slot_view::{NameVerdict, canonical_dir_key};
 use crate::testing::{test_env, test_platform};
 use crate::tunnel::{Bridge, Start};
-use concord_common::mesh::{MeshLogin, NameClaim};
+use concord_common::mesh::{MeshClaims, MeshLogin, NameClaim};
 use concord_tsnet::Through;
 
 impl TailnetSlot {
@@ -75,7 +75,7 @@ impl TailnetSlot {
     }
 
     pub(crate) fn scoped_claims(&self) -> Arc<dyn concord_common::mesh::MeshClaims> {
-        Arc::new(ScopedClaims::new(self.clone()))
+        Arc::new(self.clone())
     }
 }
 
@@ -1464,7 +1464,7 @@ async fn node_slot_launch_permit_blocks_after_revoke_and_drains_mid_start_revoke
 
     let tracked = crate::testing::Tracked::new();
 
-    // Case A (§13.7 ⑤.5 a): revoke before launch -> closure runs 0 times, empty ticket finishes.
+    // Case A: revoke before launch -> closure runs 0 times, empty ticket finishes.
     let (attempt_a, _) = Attempt::new_for_unit(10, &tracked.tasks);
     attempt_a.node.revoke();
     let calls = AtomicUsize::new(0);
@@ -1488,7 +1488,7 @@ async fn node_slot_launch_permit_blocks_after_revoke_and_drains_mid_start_revoke
         .dispatch_on(&tracked.tasks);
     assert!(attempt_a.receipt.is_empty());
 
-    // Case B (§13.7 ⑤.5 b): revoke while inside start_fn -> handle installed into original ticket,
+    // Case B: revoke while inside start_fn -> handle installed into original ticket,
     // gate stays Revoked, done stays false until ticket runs cts_stop (Drop).
     let (attempt_b, _) = Attempt::new_for_unit(11, &tracked.tasks);
     let (entered_tx, entered_rx) = std::sync::mpsc::channel();
@@ -1981,7 +1981,7 @@ async fn authority_confirm_requires_digest_and_ready_tunnel_and_seals_unconfirme
     assert!(!slot_b2.is_sealed_terminal());
 
     // 4. Restarting confirmed B2 (origin = Restart) and failing before confirm yields ordinary
-    //    Failed (NOT Sealed), so StartCurrent can retry.
+    //    Failed (NOT Sealed), so start_current can retry.
     let (b2_r1, _) = Attempt::new_for_unit(5, &tracked.tasks);
     assert!(matches!(
         slot_b2.apply(SlotEvent::Start(StartRequest {
@@ -2049,14 +2049,13 @@ async fn authority_confirm_requires_digest_and_ready_tunnel_and_seals_unconfirme
     ready_stop.cancel();
 }
 
-/// §13.7 ⑤.8 (b)(c)(e)(e′):
-/// - (b) Ready + NeedsLogin settles frozen host to Refuse with zero Go `query_dns`;
-/// - (c) Generation bump `g -> g+1` causes `answer` to re-judge and rejects old-gen permit;
-/// - (e) Same-generation `rev` drift `r -> r+1` rejects stale permit with `StaleRev` & zero FFI;
-/// - (e′) Three-stage publish `drain()` blocks Refuse view visibility until an in-flight FFI call
-///   that already passed the `(Open, g, r)` gate finishes enqueuing (三审 3).
+/// - Ready + NeedsLogin settles frozen host to Refuse with zero Go `query_dns`;
+/// - Generation bump `g -> g+1` causes `answer` to re-judge and rejects old-gen permit;
+/// - Same-generation `rev` drift `r -> r+1` rejects stale permit with `StaleRev` & zero FFI;
+/// - Three-stage publish `drain()` blocks Refuse view visibility until an in-flight FFI call
+///   that already passed the `(Open, g, r)` gate finishes enqueuing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn dns_verdict_needs_login_rev_drift_and_drain_barrier_v5_8() {
+async fn dns_verdict_needs_login_rev_drift_and_drain_barrier() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
@@ -2350,12 +2349,12 @@ async fn dns_verdict_needs_login_rev_drift_and_drain_barrier_v5_8() {
     slot_e.finish_close(4);
 }
 
-/// r14 #5 / r16 #5: Even AFTER Go `cts_stop` has already finished,
+/// Even AFTER Go `cts_stop` has already finished,
 /// both `DirReceipts::wait_all_bounded()` (`Mesh::drained()`) and next-gen `DirReceipts::admit()`
 /// MUST stay `Poll::Pending` while either (a) a real `Via` carrier pump task or (b) a real `driver`/RX
 /// task inside the attempt's `node_tasks` scope has not exited yet, and complete immediately once released.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn stop_drained_and_next_admit_wait_for_via_pump_and_driver_after_go_stopped_r16_5() {
+async fn stop_drained_and_next_admit_wait_for_via_pump_and_driver_after_go_stopped() {
     use std::io;
     use std::pin::Pin;
     use std::task::{Context, Poll};
@@ -2639,11 +2638,11 @@ async fn stop_drained_and_next_admit_wait_for_via_pump_and_driver_after_go_stopp
     );
 }
 
-/// §13.7 ⑤.9 (c) (三审 1 / r16 #5): REAL `Bridge::event(Event::Failed)` declares `Closing`
+/// REAL `Bridge::event(Event::Failed)` declares `Closing`
 /// before a late `TunnelUpdate::Ready` arrives -> `Ready` MUST be rejected, B MUST NOT confirm,
-/// A's exclusive claims stay refused, `Sealed` preserves Go's first reason, and `StartCurrent` fails.
+/// A's exclusive claims stay refused, `Sealed` preserves Go's first reason, and `start_current` fails.
 #[tokio::test]
-async fn bridge_fail_before_ready_blocks_confirm_and_preserves_handover_sealed_v5_9() {
+async fn bridge_fail_before_ready_blocks_confirm_and_preserves_handover_sealed() {
     use concord_tsnet::{Event, Host};
 
     let tracked = crate::testing::Tracked::new();
@@ -2883,7 +2882,7 @@ async fn concurrent_three_stage_apply_never_publishes_undrained_newer_rev_f254()
 
 #[tokio::test]
 async fn undrained_netmap_does_not_leak_remembered_suffix_before_stage2_drain_f254() {
-    use concord_common::mesh::{MeshClaims, NameClaim, NameClaimOutcome, resolve_name_claim};
+    use concord_common::mesh::{NameClaim, NameClaimOutcome, resolve_name_claim};
     use std::sync::mpsc as std_mpsc;
     use std::time::Duration;
 
@@ -2901,7 +2900,7 @@ async fn undrained_netmap_does_not_leak_remembered_suffix_before_stage2_drain_f2
         DirReceipts::default(),
         tracked.tasks.clone(),
     );
-    let claims = ScopedClaims::new(slot.clone());
+    let claims = slot.clone();
     let (attempt, _) = Attempt::new_for_unit(1, &tracked.tasks);
     attempt
         .node

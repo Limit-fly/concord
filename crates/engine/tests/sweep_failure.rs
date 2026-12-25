@@ -68,7 +68,7 @@ async fn an_apply_starts_its_services_when_the_bodies_it_replaced_cannot_be_swep
     let ticket = engine.life_ticket().unwrap();
     let committed = Box::new(|_: concord_engine::Outcome<'_>| refuse_parse_threads());
     let applied = engine
-        .setup_admitting(
+        .setup(
             ticket,
             Origin::Host,
             request,

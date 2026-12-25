@@ -2,8 +2,6 @@
 
 | Item | Value | Basis | Citation or derivation |
 |---|---|---|---|
-| `platform::file_server::reply::CHUNK` | 32 KiB | B | Go's `http.FileServer` sends a file with `io.CopyN` (metacubex/http v0.1.8 `fs.go:418`, the net/http backport mihomo's `masquerade: file://` and `external-ui` serve with), whose `io.Copy` buffer is 32 KiB (Go 1.27.3 `io/io.go:418`); same value. |
-| `platform::file_server::content_type::SNIFF_LEN` | 512 | B | Go's `serveContent` sniffs the first `sniffLen` = 512 bytes of a file without a known extension (metacubex/http v0.1.8, which mihomo serves its masquerade and `external-ui` with: `sniff.go:13`, read at `fs.go:280`); same value. |
 | `platform::limits::PRESSURE_DENOMINATOR` | 4 | O | Denominator of Concord's 3/4 `RLIMIT_NOFILE` descriptor-pressure gate, a behaviour the host relies on (`.agents/behaviour-checklist.md:96`, item 39). |
 | `platform::limits::PRESSURE_NUMERATOR` | 3 | O | Numerator of Concord's 3/4 `RLIMIT_NOFILE` descriptor-pressure gate, a behaviour the host relies on (`.agents/behaviour-checklist.md:96`, item 39). |
 | `platform::listen::MAX_BACKOFF` | 1 s | B | Accept-error backoff ceiling; Go `net/http/server.go:3585` (Server.Serve tempDelay max 1 s), same doubling loop. |

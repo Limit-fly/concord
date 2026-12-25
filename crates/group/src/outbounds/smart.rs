@@ -184,11 +184,10 @@ impl Outbounds {
     }
 
     pub fn network_changed(&self) {
-        let now = Stamp::now();
         let resets: Vec<_> = self.shared.network.advance(|| {
             self.groups
                 .iter()
-                .filter_map(|group| Some((group, group.smart()?.state().reset_network(now))))
+                .filter_map(|group| Some((group, group.smart()?.state().reset_network())))
                 .collect()
         });
         for (group, actions) in resets {

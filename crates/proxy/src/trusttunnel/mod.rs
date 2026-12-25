@@ -9,8 +9,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use concord_common::dial::POOL_DIALS;
 use concord_common::{
-    Address, BoxStream, CoreError, DialCx, H2WindowLimit, Outbound, OutboundInfo, OutboundKind,
-    PacketSession, Tasks, Underlay,
+    Address, BoxStream, CoreError, DialCx, H2WindowLimit, Outbound, OutboundInfo, PacketSession,
+    Tasks, Underlay,
 };
 use concord_config::proxy::{ProxyDef, TrustTunnelOpts};
 use concord_quic::{ObfsSpec, Transport};
@@ -223,7 +223,7 @@ fn node(def: &ProxyDef, opts: &TrustTunnelOpts, ctx: &BuildCtx) -> Result<TrustT
     Ok(TrustTunnel {
         info: dialer
             .egress()
-            .info(OutboundKind::TrustTunnel, server, port, udp),
+            .info(def.kind.outbound_kind(), server, port, udp),
         dialer: Arc::new(dialer),
         requests,
         limits: limits(opts),

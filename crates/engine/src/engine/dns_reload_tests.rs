@@ -161,7 +161,14 @@ async fn a_question_that_arrives_while_a_config_takes_over_is_answered_by_one_co
         async move {
             let ticket = engine.life_ticket().unwrap();
             engine
-                .setup_with(ticket, Origin::Host, setup_request(), None, Some(hold))
+                .setup(
+                    ticket,
+                    Origin::Host,
+                    setup_request(),
+                    None,
+                    Some(hold),
+                    crate::PeerAdmission::default(),
+                )
                 .await
         }
     });
@@ -203,7 +210,7 @@ async fn a_question_keeps_the_config_it_arrived_under_until_it_is_answered() {
     let next =
         format!("mixed-port: {mixed}\nmode: direct\nhosts: {{peer.test: 192.0.2.2}}\n{config}");
     std::fs::write(home.path().join("config.yaml"), next).unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     assert!(arrived_under.upgrade().is_some());
     for (resolver, last) in [(&env.resolver, 1), (&session, 2)] {
         let found = resolver
@@ -265,7 +272,7 @@ async fn a_question_that_waits_across_a_new_config_is_routed_by_the_one_it_began
 
     let next = format!("mixed-port: {mixed}\n{}", config("direct", after));
     std::fs::write(home.path().join("config.yaml"), next).unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     assert!(
         began_under.upgrade().is_some(),
         "the question keeps what it is routed with"
@@ -329,7 +336,7 @@ async fn generations() -> Generations {
         format!("mixed-port: {mixed}\n{new}"),
     )
     .unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     let new = engine.runtime().unwrap();
     Generations {
         engine,
@@ -508,7 +515,7 @@ async fn a_dns_outbound_stream_follows_reload_and_releases_its_resolver() {
         format!("mixed-port: {mixed}\n{}", config(2)),
     )
     .unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     send_frame(&mut client, "answer.test").await;
     assert_eq!(read_frame(&mut client).await, Some([192, 0, 2, 2]));
     drop(old);

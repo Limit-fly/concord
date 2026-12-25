@@ -4,7 +4,7 @@ use indexmap::IndexMap;
 use serde_json::Value;
 
 use crate::Map;
-use crate::builtin::{self, is_builtin};
+use crate::builtin::{self, Builtin, GLOBAL, is_builtin, is_node};
 use crate::dns::DnsConfig;
 use crate::error::{ConfigError, Result};
 use crate::general::General;
@@ -80,54 +80,14 @@ pub struct Profile {
 
 impl Profile {
     pub fn rejected_empty() -> Profile {
-        let raw = RawConfig::default();
-        let mut profile =
-            load_raw(raw, &LoadOptions::default()).unwrap_or_else(|_| Profile::bare());
+        let loaded = load_raw(RawConfig::default(), &LoadOptions::default());
+        #[expect(
+            clippy::expect_used,
+            reason = "it reads no input, so the tests settle it"
+        )]
+        let mut profile = loaded.expect("a config that sets nothing loads");
         profile.refuse_all = true;
         profile
-    }
-
-    fn bare() -> Profile {
-        Profile {
-            general: General::default(),
-            dns: DnsConfig::default(),
-            tun: TunConfig::default(),
-            sniffer: SnifferConfig::default(),
-            hosts: HostsConfig::default(),
-            geo: GeoConfig::from_map(&Map::new()).unwrap_or(GeoConfig {
-                mmdb_url: String::new(),
-                asn_url: String::new(),
-                geosite_url: String::new(),
-            }),
-            ntp: NtpConfig {
-                enable: false,
-                server: String::new(),
-                port: 0,
-                interval: 0,
-                dialer_proxy: String::new(),
-                write_to_system: false,
-            },
-            mesh: MeshConfig::default(),
-            proxies: Vec::new(),
-            quarantined: Vec::new(),
-            quarantined_names: HashSet::new(),
-            groups: Vec::new(),
-            refused_groups: Vec::new(),
-            proxy_providers: Vec::new(),
-            rule_providers: Vec::new(),
-            rules: RuleLines::default(),
-            sub_rules: IndexMap::new(),
-            store_selected: false,
-            store_fake_ip: false,
-            dialer_ip4p_convert: false,
-            refuse_all: true,
-            mitm: crate::mitm::MitmDef::default(),
-            modules: Vec::new(),
-            tls: TlsConfig::default(),
-            inbounds: crate::listener::InboundDefs::default(),
-            platform: Platform::TARGET,
-            report: LoadReport::default(),
-        }
     }
 
     pub fn warnings(&self) -> Vec<Warning> {
@@ -154,10 +114,7 @@ struct Names {
 /// The outbounds a profile names without defining them: the built-in ones, and TAILSCALE while
 /// the profile joins the tailnet.
 pub(crate) fn undefined_outbounds(tailnet: bool) -> HashSet<String> {
-    let mut known: HashSet<String> = builtin::names()
-        .filter(|name| *name != "GLOBAL")
-        .map(str::to_string)
-        .collect();
+    let mut known: HashSet<String> = builtin::nodes().map(str::to_string).collect();
     if tailnet {
         known.insert(concord_common::mesh::TAILSCALE.to_string());
     }
@@ -418,11 +375,11 @@ fn resolve_groups(
             ConfigError::new(format!("proxy group[{index}]: {message}")).with_line(line)
         };
         if group.empty_fallback.is_empty() {
-            group.empty_fallback = "COMPATIBLE".to_string();
+            group.empty_fallback = Builtin::Compatible.name().to_string();
         }
         let fallback = group.empty_fallback.clone();
-        let fallback_ok = (is_builtin(&fallback) && fallback != "GLOBAL")
-            || (names.resolves(&fallback) && !names.groups.contains(&fallback));
+        let fallback_ok =
+            is_node(&fallback) || (names.resolves(&fallback) && !names.groups.contains(&fallback));
         if !fallback_ok {
             return Err(fail(format!(
                 "{}: empty fallback proxy '{fallback}' not found",
@@ -448,8 +405,7 @@ fn resolve_groups(
         let had_proxies = !group.proxies.is_empty();
         let mut kept = Vec::with_capacity(group.proxies.len());
         for proxy in std::mem::take(&mut group.proxies) {
-            let builtin = is_builtin(&proxy) && proxy != "GLOBAL";
-            if names.known.contains(&proxy) || builtin {
+            if names.known.contains(&proxy) || is_node(&proxy) {
                 kept.push(proxy);
             } else if names.quarantined.contains(&proxy) {
                 quarantined_refs.insert(proxy.clone());
@@ -624,7 +580,7 @@ pub fn load_raw(mut raw: RawConfig, options: &LoadOptions) -> Result<Profile> {
     )?;
     validate_dialers(&proxies, &names)?;
     validate_mesh_dialer(&mesh, &names)?;
-    if !names.groups.contains("GLOBAL") {
+    if !names.groups.contains(GLOBAL) {
         let extra: &[&str] = if mesh.tailscale.is_some() {
             &[concord_common::mesh::TAILSCALE]
         } else {
@@ -1119,7 +1075,7 @@ proxy-groups:
                     dns: {fake-ip-ttl: -1, cache-max-size: 3000000000, listen-routing-mark: -1, ipv6-timeout: 5000000000}\n";
         let profile = load_text(text).unwrap();
         let general = &profile.general;
-        assert_eq!((general.mixed_port, general.port), (0, 0));
+        assert_eq!((general.listen.mixed_port, general.listen.port), (0, 0));
         assert_eq!(
             (general.keep_alive_idle, general.geo_update_interval),
             (0, 24)
@@ -1439,7 +1395,15 @@ proxy-groups:
     fn a_restricted_lan_loads_without_a_warning() {
         let text = "allow-lan: true\nbind-address: 192.168.1.2\nlan-allowed-ips: [192.168.0.0/16]\nlan-disallowed-ips: [192.168.1.1/32]\n";
         assert!(warned_paths(text).is_empty());
-        assert_eq!(load_text(text).unwrap().general.lan_allowed_ips.len(), 1);
+        assert_eq!(
+            load_text(text)
+                .unwrap()
+                .general
+                .listen
+                .lan_allowed_ips
+                .len(),
+            1
+        );
     }
 
     #[test]

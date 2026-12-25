@@ -4,7 +4,7 @@
 mod attempt;
 mod claims;
 mod control;
-pub mod digest;
+mod digest;
 mod inbox;
 #[cfg(test)]
 #[path = "tests/alloc.rs"]
@@ -26,12 +26,8 @@ mod testing;
 mod tunnel;
 mod via;
 
-pub use claims::{Claims, LeftOut};
 pub use concord_tsnet::runtime_bytes as tailscale_runtime_bytes;
-pub use remembered::{SUFFIXES_FILE, StateFile};
-pub use service::{
-    Committed, Mesh, MeshPlan, ReconcileGoal, ReconcileOutcome, Staged, StagedToken, Stale,
-    TailscaleSpec,
-};
-pub use slot::{Inbound, StagedGuard, TailnetSlot};
-pub use tailnet::Snapshot;
+pub use remembered::SUFFIXES_FILE;
+pub use service::{Committed, Mesh, MeshPlan, Staged, StagedToken, Stale, TailscaleSpec};
+pub use slot::Inbound;
+pub use slot_view::CommitTarget;

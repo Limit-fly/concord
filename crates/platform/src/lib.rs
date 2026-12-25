@@ -8,7 +8,6 @@ mod clock;
 mod connected_udp;
 mod cpus;
 mod exhaustion;
-pub mod file_server;
 mod home;
 mod icmp;
 mod identity;
@@ -63,7 +62,9 @@ pub use home::{
 pub use icmp::{IcmpSocket, icmp_echo_socket};
 pub use identity::{SocketIdentity, with_same_socket};
 pub use limits::{FdPressure, fd_pressure_ceiling, raise_fd_limit};
-pub use listen::{LISTEN_BACKLOG, accept_loop, bind_wildcard, listen_wildcard, next_backoff};
+pub use listen::{
+    LISTEN_BACKLOG, accept_loop, bind_wildcard, is_lost_datagram, listen_wildcard, next_backoff,
+};
 pub use mem::{
     ProcessMemory, available_memory, disable_thp, process_memory, process_memory_footprint,
     process_memory_reach, release_free_memory, resident_memory,
@@ -126,7 +127,10 @@ pub trait Platform: Send + Sync + 'static {
 
     async fn find_owner(&self, flow: &FlowKey) -> Option<ProcessInfo>;
 
-    fn default_interface(&self) -> Option<InterfaceInfo>;
+    /// An app on a phone names none: its VPN service picks the network.
+    fn default_interface(&self) -> Option<InterfaceInfo> {
+        None
+    }
 
     /// What auto-detect binds a socket for `dest` to.
     fn interface_for(&self, _dest: IpAddr) -> Option<InterfaceInfo> {
@@ -137,8 +141,11 @@ pub trait Platform: Send + Sync + 'static {
         interface_by_name(name)
     }
 
-    /// `None` when every server the system names is the core's own TUN.
-    fn system_dns(&self) -> Option<Vec<SocketAddr>>;
+    /// `None` when every server the system names is the core's own TUN. An app on a phone names
+    /// none: the system's resolver is the TUN's while it is up, and the host sends the network's.
+    fn system_dns(&self) -> Option<Vec<SocketAddr>> {
+        Some(Vec::new())
+    }
 
     fn fd_pressure(&self) -> bool {
         false

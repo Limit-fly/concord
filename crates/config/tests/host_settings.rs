@@ -61,7 +61,11 @@ fn held(profile: &Profile) -> (Vec<&str>, Vec<u32>, [u16; 3], Vec<&str>) {
     (
         interfaces,
         marks,
-        [general.redir_port, general.tproxy_port, general.mixed_port],
+        [
+            general.listen.redir_port,
+            general.listen.tproxy_port,
+            general.listen.mixed_port,
+        ],
         listeners.iter().map(|l| l.name.as_str()).collect(),
     )
 }

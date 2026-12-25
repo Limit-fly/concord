@@ -51,7 +51,7 @@ fn names_a_template(text: &str) -> bool {
 
 async fn applied(engine: &Arc<Engine>, source: ProfileSource) -> Vec<String> {
     engine
-        .setup(SetupRequest {
+        .host_setup(SetupRequest {
             source,
             selected: Default::default(),
             options: Default::default(),

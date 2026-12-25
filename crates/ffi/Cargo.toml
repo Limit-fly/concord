@@ -18,6 +18,7 @@ listen = ["dep:concord-ipc", "dep:concord-platform", "dep:thiserror", "dep:tokio
 [dependencies]
 concord-api = { workspace = true }
 concord-common = { workspace = true }
+concord-message = { workspace = true }
 concord-rpc = { workspace = true }
 tokio = { workspace = true, features = ["sync", "rt"] }
 tracing = { workspace = true }

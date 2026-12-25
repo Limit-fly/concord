@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use concord_common::{
-    Address, BoxStream, DialCx, Outbound, OutboundInfo, OutboundKind, PacketBuf, PacketSession,
+    Address, BoxStream, DialCx, Outbound, OutboundInfo, PacketBuf, PacketSession,
 };
 use concord_config::proxy::{ProxyDef, VlessOpts};
 
@@ -207,9 +207,12 @@ pub(crate) fn build(
     )?;
     let mode = vless_udp_mode(opts);
     Ok(Arc::new(Vless {
-        info: link
-            .egress
-            .info(OutboundKind::Vless, &opts.server, opts.port, def.common.udp),
+        info: link.egress.info(
+            def.kind.outbound_kind(),
+            &opts.server,
+            opts.port,
+            def.common.udp,
+        ),
         link,
         user: user_id(&opts.uuid),
         vision,

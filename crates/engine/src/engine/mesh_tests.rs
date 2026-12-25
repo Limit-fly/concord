@@ -290,7 +290,7 @@ async fn a_resolvers_upstream_is_dialed_in_the_config_the_resolver_belongs_to() 
         format!("  - {{name: TAILSCALE, type: socks5, server: 127.0.0.1, port: {policy}}}\n");
     let next = format!("mixed-port: {mixed}\n{}", config(after, &policy));
     std::fs::write(home.path().join("config.yaml"), next).unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     let (new, _) = dialers(&engine);
     assert!(!Arc::ptr_eq(&old_runtime, &engine.runtime().unwrap()));
     let target = tail_name("echo", echo.port());
@@ -343,7 +343,7 @@ async fn production_mesh_follows_engine_lifecycle_and_wires_tailscale_builtin() 
         .init_async(dir.path().to_str().unwrap(), 0)
         .await
         .unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
 
     assert!(engine.env.mesh.configured());
     assert!(
@@ -373,12 +373,12 @@ async fn production_mesh_follows_engine_lifecycle_and_wires_tailscale_builtin() 
         format!("{}\nlog-level: debug\n", cfg("")),
     )
     .unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     assert!(engine.env.mesh.configured());
 
     // Removing mesh.tailscale clears it immediately.
     std::fs::write(dir.path().join("config.yaml"), "rules:\n  - MATCH,DIRECT\n").unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     assert!(!engine.env.mesh.configured());
     assert!(!engine.env.mesh.running());
     assert!(
@@ -392,7 +392,7 @@ async fn production_mesh_follows_engine_lifecycle_and_wires_tailscale_builtin() 
 
     // Restoring mesh.tailscale while running configures it again; stop_listeners stops it.
     std::fs::write(dir.path().join("config.yaml"), cfg("    hostname: box\n")).unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     assert!(engine.env.mesh.configured());
     engine.stop_listeners().await;
     assert!(engine.env.mesh.configured());
@@ -423,7 +423,7 @@ async fn mesh_state_dir_enforces_protected_home_confinement() {
             format!("mesh:\n  tailscale:\n    enable: true\n    state-dir: {bad}\nrules:\n  - MATCH,DIRECT\n"),
         )
         .unwrap();
-        let err = engine.setup(setup_request()).await.unwrap_err();
+        let err = engine.host_setup(setup_request()).await.unwrap_err();
         assert!(
             err.to_string().contains("mesh.tailscale.state-dir"),
             "{bad}: {err}"
@@ -439,7 +439,7 @@ async fn mesh_state_dir_enforces_protected_home_confinement() {
             "mesh:\n  tailscale:\n    enable: true\n    state-dir: link-dir\nrules:\n  - MATCH,DIRECT\n",
         )
         .unwrap();
-        let err = engine.setup(setup_request()).await.unwrap_err();
+        let err = engine.host_setup(setup_request()).await.unwrap_err();
         assert!(
             err.to_string().contains("mesh.tailscale.state-dir"),
             "symlink: {err}"
@@ -451,7 +451,7 @@ async fn mesh_state_dir_enforces_protected_home_confinement() {
         "mesh:\n  tailscale:\n    enable: true\n    state-dir: ts-node\nrules:\n  - MATCH,DIRECT\n",
     )
     .unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     assert!(dir.path().join("ts-node").is_dir());
     engine.shutdown().await;
 }
@@ -483,7 +483,7 @@ async fn mesh_state_dir_rejects_both_lexical_and_canonical_symlinked_home_root()
             format!("mesh:\n  tailscale:\n    enable: true\n    state-dir: '{bad}'\nrules:\n  - MATCH,DIRECT\n"),
         )
         .unwrap();
-        let err = engine.setup(setup_request()).await.unwrap_err();
+        let err = engine.host_setup(setup_request()).await.unwrap_err();
         assert!(
             err.to_string().contains("mesh.tailscale.state-dir"),
             "{bad}: {err}"
@@ -495,7 +495,7 @@ async fn mesh_state_dir_rejects_both_lexical_and_canonical_symlinked_home_root()
         "mesh:\n  tailscale:\n    enable: true\n    state-dir: ts-sub\nrules:\n  - MATCH,DIRECT\n",
     )
     .unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     assert!(real_home.join("ts-sub").is_dir());
     engine.shutdown().await;
 }
@@ -530,7 +530,7 @@ async fn live_reload_keeps_old_runtime_claims_intact_and_stages_new_profile_clai
         .init_async(dir.path().to_str().unwrap(), 0)
         .await
         .unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     let rt1 = engine.runtime().unwrap();
 
     // Reload to a different mesh node (ts2): staging profile 2 must NOT disturb rt1's claims.
@@ -540,7 +540,7 @@ async fn live_reload_keeps_old_runtime_claims_intact_and_stages_new_profile_clai
          rules:\n  - MATCH,DIRECT\n"
     );
     std::fs::write(dir.path().join("config.yaml"), cfg2).unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     let rt2 = engine.runtime().unwrap();
 
     use concord_common::{HostResolver, Initiator, IpVersion};
@@ -596,7 +596,7 @@ async fn failed_mesh_same_config_reload_settles_without_hanging() {
         .init_async(dir.path().to_str().unwrap(), 0)
         .await
         .unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     engine.start_listeners().await;
 
     // Wait for initial startup to reach Failed (libconcord_tsnet absent in unit test).
@@ -608,11 +608,8 @@ async fn failed_mesh_same_config_reload_settles_without_hanging() {
     .await
     .expect("initial mesh startup did not enter Failed state");
 
-    // Reload the exact same config: slot 2 adopts slot 1's frozen remembered suffix (`corp.example`),
-    // fails startup, and enters `Sealed` without hanging — refusing `db.corp.example` fail-closed
-    // (`up_asked == 0`) while unrelated names still resolve through the profile upstream (§13.7).
     std::fs::write(dir.path().join("config.yaml"), &cfg).unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
 
     let rt = engine.runtime().unwrap();
     use concord_common::{HostResolver, Initiator, IpVersion};
@@ -824,7 +821,7 @@ rules:
         .init_async(dir.path().to_str().unwrap(), 0)
         .await
         .unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     engine.start_listeners().await;
     let accepted = tokio::time::timeout(Duration::from_secs(5), async {
         v6.accept().await.unwrap();
@@ -879,7 +876,7 @@ async fn exit_node_filtered_split_route_hands_back_to_concord_dns() {
         .init_async(dir.path().to_str().unwrap(), 0)
         .await
         .unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     engine.start_listeners().await;
 
     // Wait for real Go attachDNSConfigHook -> digestLoop -> C FFI CTS_EVENT_NETMAP ->
@@ -995,7 +992,7 @@ async fn pause_setup_after_stage(
     *lock(&engine.pause_after_setup_read_before_prepare) = Some((staged_tx, resume_rx));
     let reload = tokio::spawn({
         let engine = engine.clone();
-        async move { engine.setup(setup_request()).await }
+        async move { engine.host_setup(setup_request()).await }
     });
     staged_rx
         .await
@@ -1057,7 +1054,7 @@ async fn start_mesh_dns_listener<T>(
             .init_async(dir.to_str().unwrap(), 0)
             .await
             .unwrap();
-        candidate.setup(setup_request()).await.unwrap();
+        candidate.host_setup(setup_request()).await.unwrap();
         candidate.start_listeners().await;
         if candidate.env.dns_endpoint.get().is_some() {
             return (candidate, port, fixture);
@@ -1289,7 +1286,7 @@ async fn mesh_self_dns_still_dials_another_server_after_bind_failure() {
         .init_async(dir.path().to_str().unwrap(), 0)
         .await
         .unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     engine.start_listeners().await;
     assert!(engine.status.services.list().iter().any(
         |f| f.service == crate::faults::Service::Dns && f.kind == std::io::ErrorKind::AddrInUse
@@ -1348,7 +1345,7 @@ async fn mesh_self_dns_keeps_fake_answers_on_the_listener() {
     }
     assert_eq!(asked.load(Ordering::SeqCst), 2);
     assert_eq!(matched.load(Ordering::SeqCst), 1);
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     assert_eq!(mesh_control_ips(&engine).await, [IpAddr::V4(real)]);
     assert_eq!(asked.load(Ordering::SeqCst), 3);
     engine.shutdown().await;
@@ -1499,7 +1496,7 @@ async fn live_reload_binds_dns_exchange_dns_listen_and_tailscale_outbound_per_ge
         cfg_for("ts-b", dns_listen_port),
     )
     .unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     wait_node_ready(Ipv4Addr::new(100, 64, 20, 2)).await;
 
     // After reload: dns.listen serves Node B's sentinel IP.
@@ -1679,7 +1676,7 @@ async fn go_async_failed_same_config_reload_keeps_remembered_suffix_waiting_unti
         .init_async(dir.path().to_str().unwrap(), 0)
         .await
         .unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     engine.start_listeners().await;
 
     // Wait for attempt 1 to settle and persist remembered suffix `corp.example`.
@@ -1719,7 +1716,7 @@ async fn go_async_failed_same_config_reload_keeps_remembered_suffix_waiting_unti
 
     // Reload the exact same config: attempt 2 enters starter and blocks on release_attempt2.
     std::fs::write(dir.path().join("config.yaml"), &cfg).unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     tokio::time::timeout(Duration::from_secs(2), entered_attempt2.notified())
         .await
         .expect("same-config reload did not retry after Go Event::Failed");
@@ -1853,7 +1850,7 @@ async fn retired_unsettled_generation_unblocks_dns_wait_with_not_connected_and_z
         .init_async(dir.path().to_str().unwrap(), 0)
         .await
         .unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     engine.start_listeners().await;
 
     tokio::time::timeout(Duration::from_secs(2), async {
@@ -1881,7 +1878,7 @@ async fn retired_unsettled_generation_unblocks_dns_wait_with_not_connected_and_z
     // Replace A with B (retiring A), then fire late Go callbacks (`Failed` + empty `Stopped`
     // `Netmap`) from A BEFORE re-checking A's claims. `Retired` must absorb and discard both.
     std::fs::write(dir.path().join("config.yaml"), cfg_for("ts-b")).unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     tokio::time::timeout(Duration::from_secs(2), async {
         while started_b.load(Ordering::SeqCst) < 1 {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1978,7 +1975,7 @@ async fn go_async_failed_between_stage_and_reconcile_keeps_remembered_suffix_wai
         .init_async(dir.path().to_str().unwrap(), 0)
         .await
         .unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     engine.start_listeners().await;
 
     tokio::time::timeout(Duration::from_secs(3), async {
@@ -2118,7 +2115,7 @@ async fn reconcile_stalled_past_dns_deadline_fails_without_upstream_leak() {
         .init_async(dir.path().to_str().unwrap(), 0)
         .await
         .unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     engine.start_listeners().await;
 
     tokio::time::timeout(Duration::from_secs(3), async {
@@ -2242,7 +2239,7 @@ async fn starter_sync_error_and_early_go_failed_across_stage_never_leak_and_alwa
             .init_async(dir.path().to_str().unwrap(), 0)
             .await
             .unwrap();
-        engine.setup(setup_request()).await.unwrap();
+        engine.host_setup(setup_request()).await.unwrap();
         engine.start_listeners().await;
 
         tokio::time::timeout(Duration::from_secs(2), entered1.notified())
@@ -2385,7 +2382,7 @@ async fn starter_sync_error_and_early_go_failed_across_stage_never_leak_and_alwa
             .init_async(dir.path().to_str().unwrap(), 0)
             .await
             .unwrap();
-        engine.setup(setup_request()).await.unwrap();
+        engine.host_setup(setup_request()).await.unwrap();
         engine.start_listeners().await;
 
         if matches!(mode, Mode::SyncBeforeStage) {
@@ -2536,7 +2533,7 @@ async fn short_name_misses_first_search_domain_hits_second_without_concord_leak(
         .init_async(dir.path().to_str().unwrap(), 0)
         .await
         .unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
 
     let rt = engine.runtime().unwrap();
     use concord_common::{HostResolver, Initiator, IpVersion};
@@ -2681,7 +2678,7 @@ async fn go_failed_between_bridge_publishes_restarts_and_seals_late_starting_dig
             .init_async(dir.path().to_str().unwrap(), 0)
             .await
             .unwrap();
-        engine.setup(setup_request()).await.unwrap();
+        engine.host_setup(setup_request()).await.unwrap();
         engine.start_listeners().await;
 
         tokio::time::timeout(Duration::from_secs(2), bridge1_ready.notified())
@@ -2784,7 +2781,7 @@ async fn go_failed_between_bridge_publishes_restarts_and_seals_late_starting_dig
             .init_async(dir.path().to_str().unwrap(), 0)
             .await
             .unwrap();
-        engine.setup(setup_request()).await.unwrap();
+        engine.host_setup(setup_request()).await.unwrap();
         engine.start_listeners().await;
 
         tokio::time::timeout(Duration::from_secs(2), async {
@@ -2806,12 +2803,13 @@ async fn go_failed_between_bridge_publishes_restarts_and_seals_late_starting_dig
         // Late `Starting` digest from digestLoop must be dropped by the generation seal.
         bridge.emit_netmap(r#"{"state":"Starting","self":{"id":"s"}}"#);
 
+        let claims = engine.runtime().unwrap().mesh.clone().unwrap();
         assert_eq!(
-            engine.env.mesh.name("db.corp.example"),
+            claims.name("db.corp.example"),
             concord_common::mesh::NameClaim::No,
             "late Starting digest after unleased Failed reverted claims back to Unsettled"
         );
-        tokio::time::timeout(Duration::from_millis(200), engine.env.mesh.settled())
+        tokio::time::timeout(Duration::from_millis(200), claims.settled())
             .await
             .expect("sealed failed generation must remain immediately settled");
         assert_eq!(
@@ -2899,7 +2897,7 @@ async fn ephemeral_in_memory_suffixes_survive_same_slot_restart_without_upstream
         .init_async(dir.path().to_str().unwrap(), 0)
         .await
         .unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     engine.start_listeners().await;
 
     tokio::time::timeout(Duration::from_secs(2), async {
@@ -3102,7 +3100,7 @@ async fn register_launch_rejection_blocks_second_starter_until_old_node_drop_com
         .init_async(dir.path().to_str().unwrap(), 0)
         .await
         .unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     engine.start_listeners().await;
 
     tokio::time::timeout(Duration::from_secs(2), bridge1_ready.notified())
@@ -3336,7 +3334,7 @@ async fn retired_in_flight_query_paused_before_recheck_absorbs_late_callbacks() 
         .init_async(dir.path().to_str().unwrap(), 0)
         .await
         .unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     engine.start_listeners().await;
 
     tokio::time::timeout(Duration::from_secs(2), async {
@@ -3348,8 +3346,6 @@ async fn retired_in_flight_query_paused_before_recheck_absorbs_late_callbacks() 
     .expect("node A bridge did not start");
     let bridge_a = lock(&bridge_a_slot).as_ref().unwrap().clone();
 
-    // Acquire a `ScopedClaims` handle to Node A's live slot, then drop the temporary stage lease
-    // so Node A is in its normal running/unsettled state with zero active stage leases.
     let home = Arc::new(concord_platform::HomeDir::new(dir.path()));
     let confined_a = home.confine_profile_subdir("ts-a").unwrap();
     let cfg_a = TailscaleMesh {
@@ -3421,7 +3417,7 @@ async fn retired_in_flight_query_paused_before_recheck_absorbs_late_callbacks() 
     // Replace A with B (retiring A), then wait until the EXACT SAME in-flight query wakes from
     // `settled()` and is paused strictly BEFORE re-checking `mesh.name(host)`.
     std::fs::write(dir.path().join("config.yaml"), cfg_for("ts-b")).unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     tokio::time::timeout(Duration::from_secs(2), woke_on_retire.notified())
         .await
         .expect("in-flight query did not wake on retirement");
@@ -3463,7 +3459,7 @@ async fn retired_in_flight_query_paused_before_recheck_absorbs_late_callbacks() 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ephemeral_explicit_stop_and_start_preserves_in_memory_suffixes_without_upstream_leak() {
-    use concord_common::mesh::{MeshClaims, NameClaim};
+    use concord_common::mesh::NameClaim;
     use concord_mesh::test_support::{StubBridge, StubDnsHandler, TestNodeStarter, spawn_stub};
 
     struct BlockingDrop {
@@ -3597,9 +3593,10 @@ async fn ephemeral_explicit_stop_and_start_preserves_in_memory_suffixes_without_
     // `set_running(false)` and `drained().await`: `db.corp.example` remains claimed (`Yes`)
     // and fails closed without reaching the profile upstream (`up_asked == 0`).
     assert!(!engine.env.mesh.running());
-    assert_eq!(engine.env.mesh.name("db.corp.example"), NameClaim::Yes);
-    assert!(engine.env.dns_endpoint.get().is_some());
     let runtime = engine.runtime().unwrap();
+    let claims = runtime.mesh.clone().unwrap();
+    assert_eq!(claims.name("db.corp.example"), NameClaim::Yes);
+    assert!(engine.env.dns_endpoint.get().is_some());
     let query = encode_dns_a_query(0x4242, "db.corp.example");
     let reply = tokio::time::timeout(
         Duration::from_secs(2),
@@ -3622,7 +3619,7 @@ async fn ephemeral_explicit_stop_and_start_preserves_in_memory_suffixes_without_
         .await
         .expect("stop_listeners did not finish after old node drop completed")
         .unwrap();
-    assert_eq!(engine.env.mesh.name("api.corp.example"), NameClaim::Yes);
+    assert_eq!(claims.name("api.corp.example"), NameClaim::Yes);
     assert_eq!(up_asked.load(Ordering::SeqCst), 0);
 
     // Phase 2: Real `start_listeners()` starts the new mesh generation.
@@ -3739,7 +3736,7 @@ async fn ephemeral_failed_before_stage_then_same_config_reload_waits_without_ups
         .init_async(dir.path().to_str().unwrap(), 0)
         .await
         .unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     engine.start_listeners().await;
 
     tokio::time::timeout(Duration::from_secs(2), async {
@@ -3776,7 +3773,7 @@ async fn ephemeral_failed_before_stage_then_same_config_reload_waits_without_ups
 
     // Same-config reload allocates a NEW slot in `Mesh::stage` because slot 1 is unhealthy.
     // The new slot MUST inherit `corp.example` by config identity and wait before first digest.
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     tokio::time::timeout(Duration::from_secs(2), async {
         while lock(&bridge2_slot).is_none() {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -3884,7 +3881,7 @@ async fn slot_rebuild_with_pending_suffix_write_keeps_profile_upstream_dns_at_ze
         .init_async(dir.path().to_str().unwrap(), 0)
         .await
         .unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     engine.start_listeners().await;
 
     tokio::time::timeout(Duration::from_secs(2), async {
@@ -3940,7 +3937,7 @@ async fn slot_rebuild_with_pending_suffix_write_keeps_profile_upstream_dns_at_ze
     .await
     .expect("slot 1 failure did not publish Failed phase");
     std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     tokio::time::timeout(Duration::from_secs(2), async {
         while lock(&bridge2_slot).is_none() {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -4096,7 +4093,7 @@ async fn same_dir_identity_change_waits_for_old_node_stop_and_keeps_profile_upst
         .init_async(dir.path().to_str().unwrap(), 0)
         .await
         .unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     engine.start_listeners().await;
 
     tokio::time::timeout(Duration::from_secs(2), async {
@@ -4136,10 +4133,6 @@ async fn same_dir_identity_change_waits_for_old_node_stop_and_keeps_profile_upst
         "on-disk suffixes must differ from A's live fresh-a.example before B stages"
     );
 
-    // Reload with DIFFERENT hostname on the SAME canonical state-dir (§13.7 T1):
-    // `stage(B)` is side-effect-free; `setup(B)` succeeds immediately, retires A, installs `rt_B`
-    // with A's frozen claims adopted, and parks B's `run_start` in `DirReceipts::admit` until A's
-    // `BlockingDrop` completes!
     let (wait_tx, wait_rx) = std::sync::mpsc::channel();
     let wait_tx = StdMutex::new(wait_tx);
     engine
@@ -4149,9 +4142,9 @@ async fn same_dir_identity_change_waits_for_old_node_stop_and_keeps_profile_upst
             let _ = lock(&wait_tx).send(());
         })));
     std::fs::write(dir.path().join("config.yaml"), cfg_for("node-b")).unwrap();
-    tokio::time::timeout(Duration::from_secs(2), engine.setup(setup_request()))
+    tokio::time::timeout(Duration::from_secs(2), engine.host_setup(setup_request()))
         .await
-        .expect("T1: setup(B) must return promptly without blocking on A's stop")
+        .expect("setup(B) must return promptly without blocking on A's stop")
         .unwrap();
     drop1_entered_rx
         .recv_timeout(Duration::from_secs(2))
@@ -4220,10 +4213,6 @@ async fn same_dir_identity_change_waits_for_old_node_stop_and_keeps_profile_upst
     up_srv.abort();
 }
 
-/// §13.7 ⑤.2 & ⑤.11:
-/// - `mesh.reconcile` executes before `tunnel.install(rt_B)` inside the synchronous install block:
-///   R1 holding `rt_A` in the window sees `Frozen`/`Refuse` (zero upstream leak), and R2 loading
-///   `rt_B` immediately after `install` sees `Guarded`/`Wait` with `adopt` already applied.
 /// - When unconfirmed B fails and enters `Sealed`, real `mesh_owner` routing (`RESPECT_RULES`)
 ///   sends BOTH bare IP `10.99.0.42` and non-tailnet domain `app.public.test` (resolving into A's
 ///   frozen subnet `10.99.0.0/24`) to `TAILSCALE` -> `AddrNotAvailable` with 0 `MATCH` hits.
@@ -4233,7 +4222,7 @@ async fn same_dir_identity_change_waits_for_old_node_stop_and_keeps_profile_upst
     clippy::await_holding_lock,
     reason = "held on the test's own thread to stop the commit inside its synchronous install"
 )]
-async fn reader_between_mesh_reconcile_and_install_and_frozen_subnet_routing_v5_2_v5_11() {
+async fn reader_between_mesh_reconcile_and_install_and_frozen_subnet_routing() {
     use concord_common::mesh::TAILSCALE;
     use concord_common::{DialCx, HostResolver, Initiator, IpVersion};
     use concord_mesh::test_support::{StubBridge, TestNodeStarter, spawn_stub};
@@ -4311,7 +4300,7 @@ async fn reader_between_mesh_reconcile_and_install_and_frozen_subnet_routing_v5_
         .init_async(dir.path().to_str().unwrap(), 0)
         .await
         .unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     engine.start_listeners().await;
     tokio::time::timeout(Duration::from_secs(2), async {
         while engine.env.mesh.snapshot().digest.state != "Running" {
@@ -4329,12 +4318,12 @@ async fn reader_between_mesh_reconcile_and_install_and_frozen_subnet_routing_v5_
     let env_a = rt_a.outbounds.env();
     let dial_a = DialCx::new(&env_a, Initiator::Direct, None);
 
-    // The install takes `runtime_settings` between `mesh.reconcile(B)` and `tunnel.install(rt_B)`.
+    // The install takes `runtime_settings` between B's mesh plan and `tunnel.install(rt_B)`.
     let held = lock(&engine.runtime_settings);
     std::fs::write(dir.path().join("config.yaml"), cfg_for("node-b", "ts-b")).unwrap();
     let reload_b = tokio::spawn({
         let engine = engine.clone();
-        async move { engine.setup(setup_request()).await }
+        async move { engine.host_setup(setup_request()).await }
     });
     super::commit_tests::until("setup(B) did not reconcile the mesh", || {
         engine.env.mesh.snapshot().digest.state != "Running"
@@ -4395,9 +4384,6 @@ async fn reader_between_mesh_reconcile_and_install_and_frozen_subnet_routing_v5_
     .await
     .expect("node B did not publish Sealed error");
 
-    // §13.7 ⑤.11: through real `mesh_owner` (`RESPECT_RULES`), BOTH bare IP and non-tailnet
-    // domain resolving into A's frozen subnet route to TAILSCALE and fail with AddrNotAvailable
-    // (0 hits to MATCH fallback).
     let (core, _own) = dialers(&engine);
     let ip_err = core
         .connect(
@@ -4434,7 +4420,7 @@ async fn reader_between_mesh_reconcile_and_install_and_frozen_subnet_routing_v5_
 
     // Same-identity healthy reload reuses the running slot without freezing or extra start.
     std::fs::write(dir.path().join("config.yaml"), cfg_for("node-c", "ts-c")).unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     tokio::time::timeout(Duration::from_secs(2), async {
         while engine.env.mesh.snapshot().digest.state != "Running" {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -4444,7 +4430,7 @@ async fn reader_between_mesh_reconcile_and_install_and_frozen_subnet_routing_v5_
     .expect("node C did not reach Running");
     let starts_before_reuse = starts.load(Ordering::SeqCst);
     let rt_c1 = engine.runtime().unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     let rt_c2 = engine.runtime().unwrap();
     assert_eq!(
         starts.load(Ordering::SeqCst),
@@ -4472,18 +4458,15 @@ async fn reader_between_mesh_reconcile_and_install_and_frozen_subnet_routing_v5_
     up_srv.abort();
 }
 
-/// §13.7 ⑤.7 (a)-(f) (T1, T2, T3):
 /// - Node A's `cts_stop` stalls past `STOP_TIMEOUT` (10 s) when same-dir Node B is applied:
 ///   `setup(B)` returns `Ok(())` immediately, without falling back to the default.
 /// - (a) B's admission times out -> B enters `Sealed { StopTimedOut }` with 0 Go starts.
 /// - (b)(c) A's Go exits; `stop_listeners` is a no-op on `Sealed` and `drained()` returns.
-/// - (d) `start_listeners` (`StartCurrent`) is rejected by `Sealed` (0 starts); A's peer IP and
-///   independent host record remain refused with 0 profile upstream queries.
 /// - (e) Re-applying the SAME config B adopts the frozen set, passes admission, starts B, and
 ///   confirms cleanly.
 /// - (f) An unrelated directory D is unaffected while another directory is stuck.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn same_dir_timeout_handover_seals_and_blocks_start_current_until_reapply_v5_7() {
+async fn same_dir_timeout_handover_seals_and_blocks_start_current_until_reapply() {
     use concord_common::mesh::TAILSCALE;
     use concord_common::{DialCx, HostResolver, Initiator, IpVersion};
     use concord_mesh::test_support::{StubBridge, TestNodeStarter, spawn_stub};
@@ -4574,7 +4557,7 @@ async fn same_dir_timeout_handover_seals_and_blocks_start_current_until_reapply_
         .init_async(dir.path().to_str().unwrap(), 0)
         .await
         .unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     engine.start_listeners().await;
     tokio::time::timeout(Duration::from_secs(2), async {
         while engine.env.mesh.snapshot().digest.state != "Running" {
@@ -4587,9 +4570,9 @@ async fn same_dir_timeout_handover_seals_and_blocks_start_current_until_reapply_
 
     // Apply same-dir B while A's `BlockingDrop` stalls > 10 s: `setup(B)` returns Ok(()) promptly.
     std::fs::write(dir.path().join("config.yaml"), cfg_for("node-b", "ts-same")).unwrap();
-    tokio::time::timeout(Duration::from_secs(2), engine.setup(setup_request()))
+    tokio::time::timeout(Duration::from_secs(2), engine.host_setup(setup_request()))
         .await
-        .expect("T3: setup(B) must return promptly without waiting on A's cts_stop")
+        .expect("setup(B) must return promptly without waiting on A's cts_stop")
         .unwrap();
     drop_a_ent_rx
         .recv_timeout(Duration::from_secs(2))
@@ -4644,18 +4627,17 @@ async fn same_dir_timeout_handover_seals_and_blocks_start_current_until_reapply_
         .await
         .expect("stop_listeners hung after A released");
 
-    // (d) `start_listeners` (`StartCurrent`) MUST NOT start Sealed B; A's claims stay refused.
     engine.start_listeners().await;
     assert!(
         engine.env.mesh.active_starting_receipt().is_none(),
-        "Sealed slot must not spawn a Starting attempt on StartCurrent"
+        "Sealed slot must not spawn a Starting attempt on start_current"
     );
     assert!(!engine.env.mesh.running());
     engine.env.mesh.drained().await;
     assert_eq!(
         starts.load(Ordering::SeqCst),
         1,
-        "Sealed slot must reject StartCurrent with zero Go starts"
+        "Sealed slot must reject start_current with zero Go starts"
     );
     let rt_sealed = engine.runtime().unwrap();
     let concord_group::Node::Leaf(leaf_b) = rt_sealed.outbounds.node(TAILSCALE).unwrap() else {
@@ -4668,13 +4650,13 @@ async fn same_dir_timeout_handover_seals_and_blocks_start_current_until_reapply_
         .connect(&dial_b, &Address::Socket("100.64.0.2:80".parse().unwrap()))
         .await
         .err()
-        .expect("A's peer must still be refused after StartCurrent on Sealed B");
+        .expect("A's peer must still be refused after start_current on Sealed B");
     assert_eq!(peer_err.kind(), std::io::ErrorKind::AddrNotAvailable);
     let host_err = rt_sealed
         .dns
         .lookup("only-a.corp", IpVersion::Ipv4, Initiator::Direct)
         .await
-        .expect_err("A's host record must still be refused after StartCurrent on Sealed B");
+        .expect_err("A's host record must still be refused after start_current on Sealed B");
     assert_eq!(host_err.kind(), std::io::ErrorKind::Unsupported);
     assert_eq!(up_asked.load(Ordering::SeqCst), 0);
 
@@ -4700,7 +4682,7 @@ async fn same_dir_timeout_handover_seals_and_blocks_start_current_until_reapply_
 
     // (e) Re-apply the SAME config B -> new slot adopts frozen claims, passes admission, starts
     //     B, and confirms cleanly.
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     tokio::time::timeout(Duration::from_secs(2), async {
         while engine.env.mesh.snapshot().digest.state != "Running" {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -4717,7 +4699,7 @@ async fn same_dir_timeout_handover_seals_and_blocks_start_current_until_reapply_
         cfg_for("node-d", "ts-other"),
     )
     .unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     tokio::time::timeout(Duration::from_secs(2), async {
         while starts.load(Ordering::SeqCst) < 3 {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -4731,11 +4713,8 @@ async fn same_dir_timeout_handover_seals_and_blocks_start_current_until_reapply_
     fb_srv.abort();
 }
 
-/// §13.7 ⑤.2 (r16 #2): a request that waited on an inherited `Guarded` handover claim (`solo.a.test`)
-/// which B does not claim upon confirm MUST fail on BOTH real `Resolver` (zero upstream & fallback)
-/// and real `RESPECT_RULES` (zero MATCH/DIRECT), while subsequent new requests route normally.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn waited_handover_name_withdrawn_on_confirm_fails_without_profile_dns_or_match_v5_2() {
+async fn waited_handover_name_withdrawn_on_confirm_fails_without_profile_dns_or_match() {
     use concord_common::{Address, HostResolver, Initiator, IpVersion};
     use concord_mesh::test_support::{StubBridge, TestNodeStarter, spawn_stub};
 
@@ -4780,7 +4759,7 @@ async fn waited_handover_name_withdrawn_on_confirm_fails_without_profile_dns_or_
         .init_async(dir.path().to_str().unwrap(), 0)
         .await
         .unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     engine.start_listeners().await;
 
     // 1. Start and confirm A claiming `solo.a.test`.
@@ -4806,7 +4785,7 @@ async fn waited_handover_name_withdrawn_on_confirm_fails_without_profile_dns_or_
 
     // 2. Handover to B (same state-dir, different hostname): `rt_B` guards `solo.a.test`.
     std::fs::write(dir.path().join("config.yaml"), cfg_for("node-b")).unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     tokio::time::timeout(Duration::from_secs(2), async {
         while lock(&bridges).len() < 2 {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -4951,7 +4930,7 @@ async fn a_stale_mesh_candidate_is_refused_before_the_commit_has_any_effect() {
         .init_async(dir.path().to_str().unwrap(), 0)
         .await
         .unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     let runtime = engine.runtime().unwrap();
     let seq = engine.config.changes.lock().await.last();
     let index_bytes = std::fs::read(&index).unwrap();
@@ -4964,12 +4943,8 @@ async fn a_stale_mesh_candidate_is_refused_before_the_commit_has_any_effect() {
 
     let (resume, setup) = pause_setup_after_stage(&engine).await;
     assert_eq!(
-        engine
-            .env
-            .mesh
-            .reconcile(concord_mesh::ReconcileGoal::Clear)
-            .await,
-        concord_mesh::ReconcileOutcome::Applied,
+        engine.env.mesh.prepare_clear().await.apply(),
+        concord_mesh::Committed::Applied,
         "a mesh commit behind the setup's back makes its staged candidate stale"
     );
     resume.send(()).unwrap();
@@ -5018,7 +4993,7 @@ async fn the_faults_name_a_mesh_node_that_failed_until_a_config_without_it() {
         .init_async(dir.path().to_str().unwrap(), 0)
         .await
         .unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     engine.start_listeners().await;
     let mesh = |engine: &Engine| {
         engine
@@ -5050,7 +5025,7 @@ async fn the_faults_name_a_mesh_node_that_failed_until_a_config_without_it() {
         "mixed-port: 0\nrules:\n  - MATCH,DIRECT\n",
     )
     .unwrap();
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     assert!(mesh(&engine).is_none(), "the failure outlived its node");
     engine.shutdown().await;
 }
@@ -5250,10 +5225,16 @@ impl ClaimRig {
     /// `stack_up` says whether the node brings its stack up as it starts; without it the
     /// network claims the name while it has no stack to answer it on.
     async fn new(extra: &str, stack_up: bool) -> ClaimRig {
-        Self::answering([100, 64, 0, 9], "MATCH,DIRECT", extra, stack_up).await
+        Self::answering(Ok([100, 64, 0, 9]), "MATCH,DIRECT", extra, stack_up).await
     }
 
-    async fn answering(answer: [u8; 4], rule: &str, extra: &str, stack_up: bool) -> ClaimRig {
+    /// `answer` is the address the network gives for a name, or what its resolver fails with.
+    async fn answering(
+        answer: Result<[u8; 4], &'static str>,
+        rule: &str,
+        extra: &str,
+        stack_up: bool,
+    ) -> ClaimRig {
         use concord_mesh::test_support::{StubDnsHandler, TestNodeStarter, spawn_stub};
 
         let (up_port, up_asked, up_srv) = udp_dns_stub(Ipv4Addr::new(192, 0, 2, 99)).await;
@@ -5266,8 +5247,8 @@ impl ClaimRig {
                 Box::pin(async move {
                     let dns: StubDnsHandler = Arc::new(move |id, query, bridge| {
                         mesh_asked.fetch_add(1, Ordering::SeqCst);
-                        let reply = dns_a_reply(query, Some(answer.into()));
-                        bridge.dns_answer(id, Ok(&reply));
+                        let reply = answer.map(|ip| dns_a_reply(query, Some(ip.into())));
+                        bridge.dns_answer(id, reply.as_deref().map_err(|why| *why));
                         true
                     });
                     let (node, bridge) = spawn_stub(start, &tasks, None, Some(dns), Box::new(()));
@@ -5292,7 +5273,7 @@ impl ClaimRig {
             .init_async(dir.path().to_str().unwrap(), 0)
             .await
             .unwrap();
-        engine.setup(setup_request()).await.unwrap();
+        engine.host_setup(setup_request()).await.unwrap();
         engine.start_listeners().await;
         let rig = ClaimRig {
             engine,
@@ -5493,7 +5474,7 @@ const ONE_LOOKUP: usize = 2;
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[expect(clippy::disallowed_methods, reason = "a receiver outside the core")]
 async fn a_claimed_name_that_leads_out_of_the_network_is_dialed_where_it_leads() {
-    let rig = ClaimRig::answering([127, 0, 0, 1], "MATCH,DIRECT", "", true).await;
+    let rig = ClaimRig::answering(Ok([127, 0, 0, 1]), "MATCH,DIRECT", "", true).await;
     let (general, _) = dialers(&rig.engine);
 
     let service = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
@@ -5526,8 +5507,27 @@ async fn a_claimed_name_that_leads_out_of_the_network_is_dialed_where_it_leads()
 async fn a_claimed_name_with_a_public_address_goes_to_the_users_proxy() {
     let proxy = "proxies: [{name: relay, type: socks5, server: 127.0.0.1, port: 9}]\n";
     let rule = "IP-CIDR,203.0.113.0/24,relay";
-    let rig = ClaimRig::answering([203, 0, 113, 9], rule, proxy, true).await;
+    let rig = ClaimRig::answering(Ok([203, 0, 113, 9]), rule, proxy, true).await;
     rig.plan(CLAIMED_HOST, None, "relay").await;
+    assert_eq!(rig.finish().await, (0, ONE_LOOKUP));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claimed_name_the_network_fails_to_resolve_fails_the_dial_on_one_lookup() {
+    let rig = ClaimRig::answering(Err("resolver down"), "MATCH,DIRECT", "", true).await;
+    let (route, request) = rig
+        .plan(CLAIMED_HOST, None, concord_common::mesh::TAILSCALE)
+        .await;
+    let failure = tokio::time::timeout(Duration::from_secs(5), route.dial(request))
+        .await
+        .expect("the dial settles")
+        .err()
+        .expect("there is no address to dial");
+    assert!(
+        failure.error.to_string().contains("resolver down"),
+        "{}",
+        failure.error
+    );
     assert_eq!(rig.finish().await, (0, ONE_LOOKUP));
 }
 
@@ -5746,7 +5746,7 @@ async fn check_node_question(host: &'static str, via: bool, bound: bool, proxy: 
             .init_async(dir.path().to_str().unwrap(), 0)
             .await
             .unwrap();
-        engine.setup(setup_request()).await.unwrap();
+        engine.host_setup(setup_request()).await.unwrap();
         engine.start_listeners().await;
         assert!(
             engine
@@ -5871,7 +5871,7 @@ async fn mesh_self_dns_reload_keeps_ordinary_and_node_answers_separate() {
     assert_eq!(hits.load(Ordering::SeqCst), 3);
     for (upstream, last) in [(format!("127.0.0.1:{proxy}"), 30), (String::new(), 10)] {
         std::fs::write(dir.path().join("config.yaml"), profile(port, &upstream)).unwrap();
-        engine.setup(setup_request()).await.unwrap();
+        engine.host_setup(setup_request()).await.unwrap();
         let got = node_lookup("first.example").await.unwrap().unwrap();
         assert_eq!(got, [IpAddr::V4(Ipv4Addr::new(192, 0, 2, last))]);
     }

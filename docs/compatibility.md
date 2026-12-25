@@ -504,8 +504,8 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
   The native IP stack implements Cubic, Reno and BBR (BBR v1 with pacing, as in the TUN); `bbr3` selects Cubic,
   noted at `info`. `ip-stack.mode`, which picks one of mihomo's Go stacks, is ignored without a warning, whatever
   its value, as is WireGuard's `workers`, the goroutine count of wireguard-go; WireGuard runs on the same native
-  stack. The IP stack keeps the configured MTU; each H3 packet is checked against the current
-  QUIC datagram capacity and oversized packets are dropped without retiring the tunnel or returning PMTU ICMP.
+  stack. The IP stack keeps the configured MTU; an H3 packet over the current QUIC datagram capacity is
+  dropped, the stack is told the size that fits (ICMP packet too big), and the tunnel stays up.
   H2 drops received capsules larger than the configured MTU. The `masque-l4` benchmark uses a local H3
   CONNECT peer and covers TCP.
 - **OpenVPN:** a client for OpenVPN 2.6 servers over UDP or TCP: key method 2 over TLS 1.2 or 1.3, `tls-auth`,

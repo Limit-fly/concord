@@ -237,6 +237,7 @@ dependencies = [
  "concord-common",
  "concord-engine",
  "concord-ipc",
+ "concord-message",
  "concord-platform",
  "concord-rpc",
  "concord-test-support",
@@ -1053,6 +1054,7 @@ dependencies = [
  "age",
  "base64 0.23.1",
  "concord-common",
+ "concord-proto",
  "fancy-regex",
  "granit-parser",
  "hex",
@@ -1077,6 +1079,7 @@ dependencies = [
  "concord-api",
  "concord-common",
  "concord-engine",
+ "concord-net",
  "concord-platform",
  "concord-proto",
  "concord-test-support",
@@ -1176,18 +1179,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "concord-dylib"
-version = "0.1.1"
-dependencies = [
- "concord-platform",
- "libc",
- "libloading 0.9.0",
- "sha2 0.11.1",
- "tempfile",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "concord-embed"
 version = "0.1.1"
 dependencies = [
@@ -1234,9 +1225,6 @@ dependencies = [
  "flate2",
  "futures-util",
  "http",
- "http-body-util",
- "hyper",
- "hyper-util",
  "md-5",
  "percent-encoding",
  "quinn",
@@ -1270,6 +1258,7 @@ dependencies = [
  "concord-engine",
  "concord-ffi",
  "concord-ipc",
+ "concord-message",
  "concord-platform",
  "concord-rpc",
  "serde_json",
@@ -1461,11 +1450,16 @@ name = "concord-net"
 version = "0.1.1"
 dependencies = [
  "async-trait",
+ "bytes",
  "concord-common",
  "concord-platform",
  "dashmap",
  "futures-util",
+ "http",
+ "percent-encoding",
  "socket2",
+ "tempfile",
+ "time",
  "tokio",
  "tokio-util",
  "tracing",
@@ -1507,14 +1501,11 @@ name = "concord-platform"
 version = "0.1.1"
 dependencies = [
  "async-trait",
- "bytes",
  "concord-common",
  "concord-platform",
  "concord-test-support",
- "http",
  "libc",
  "mio",
- "percent-encoding",
  "rustls-native-certs",
  "rustls-pki-types",
  "serde_json",
@@ -1522,7 +1513,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tikv-jemalloc-sys",
- "time",
  "tokio",
  "tokio-util",
  "tracing",
@@ -1760,7 +1750,6 @@ name = "concord-tsnet"
 version = "0.1.1"
 dependencies = [
  "concord-common",
- "concord-dylib",
  "concord-platform",
  "libc",
  "libloading 0.9.0",
@@ -1770,6 +1759,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

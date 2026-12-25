@@ -599,11 +599,11 @@ fn opened(profile: &Profile) -> Opened {
     let tunnels = profile.inbounds.tunnels.iter();
     (
         vec![
-            general.port,
-            general.socks_port,
-            general.mixed_port,
-            general.redir_port,
-            general.tproxy_port,
+            general.listen.port,
+            general.listen.socks_port,
+            general.listen.mixed_port,
+            general.listen.redir_port,
+            general.listen.tproxy_port,
         ],
         profile.dns.listen.clone(),
         listeners.collect(),

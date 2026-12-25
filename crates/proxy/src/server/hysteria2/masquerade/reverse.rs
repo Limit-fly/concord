@@ -22,7 +22,7 @@ use tokio_util::sync::CancellationToken;
 use super::H3Stream;
 use super::gunzip::Gunzip;
 use crate::server::{ServerError, inner};
-use concord_platform::file_server::Reply;
+use concord_net::file_server::Reply;
 use concord_transport::server::stamp_date;
 
 /// `http.Transport.TLSHandshakeTimeout` as mihomo sets it.

@@ -254,13 +254,13 @@ impl Claims {
         self.completions(host).iter().any(known)
     }
 
-    pub fn addr(&self, ip: IpAddr) -> Option<Arc<str>> {
+    pub fn addr(&self, ip: IpAddr) -> Option<&Arc<str>> {
         let ip = self.foreign(ip)?;
-        self.peers.get(&ip).cloned().or_else(|| self.route_of(ip))
+        self.peers.get(&ip).or_else(|| self.route_of(ip))
     }
 
     /// The accepted subnet route that holds `ip`.
-    pub fn subnet(&self, ip: IpAddr) -> Option<Arc<str>> {
+    pub fn subnet(&self, ip: IpAddr) -> Option<&Arc<str>> {
         self.route_of(self.foreign(ip)?)
     }
 
@@ -269,9 +269,9 @@ impl Claims {
         (!self.own.contains(&ip)).then_some(ip)
     }
 
-    fn route_of(&self, ip: IpAddr) -> Option<Arc<str>> {
+    fn route_of(&self, ip: IpAddr) -> Option<&Arc<str>> {
         let route = self.routes.iter().find(|route| route.holds(ip))?;
-        Some(route.label.clone())
+        Some(&route.label)
     }
 
     pub fn has_subnets(&self) -> bool {
@@ -413,18 +413,19 @@ mod tests {
         assert!(Claims::new(&digest, &[]).completions("phone").is_empty());
     }
 
+    fn owner<'a>(claims: &'a Claims, at: &str) -> Option<&'a str> {
+        claims.addr(ip(at)).map(AsRef::as_ref)
+    }
+
     #[test]
     fn peers_and_accepted_routes_are_the_tailnets_but_not_this_device() {
         let claims = Claims::new(&digest(), &[]);
-        assert_eq!(claims.addr(ip("100.64.0.2")).as_deref(), Some("phone"));
-        assert_eq!(claims.addr(ip("fd7a::2")).as_deref(), Some("phone"));
-        assert_eq!(
-            claims.addr(ip("::ffff:100.64.0.3")).as_deref(),
-            Some("router")
-        );
-        assert_eq!(claims.addr(ip("10.1.9.9")).as_deref(), Some("10.1.0.0/16"));
-        assert_eq!(claims.addr(ip("10.1.2.9")).as_deref(), Some("10.1.2.0/24"));
-        assert_eq!(claims.addr(ip("fd00:1::9")).as_deref(), Some("fd00:1::/64"));
+        assert_eq!(owner(&claims, "100.64.0.2"), Some("phone"));
+        assert_eq!(owner(&claims, "fd7a::2"), Some("phone"));
+        assert_eq!(owner(&claims, "::ffff:100.64.0.3"), Some("router"));
+        assert_eq!(owner(&claims, "10.1.9.9"), Some("10.1.0.0/16"));
+        assert_eq!(owner(&claims, "10.1.2.9"), Some("10.1.2.0/24"));
+        assert_eq!(owner(&claims, "fd00:1::9"), Some("fd00:1::/64"));
         for outside in [
             "100.64.0.1",
             "fd7a::1",
@@ -447,7 +448,7 @@ mod tests {
         ];
         let claims = Claims::new(&digest(), &links);
         assert_eq!(claims.addr(ip("192.168.1.7")), None);
-        assert_eq!(claims.addr(ip("10.1.9.9")).as_deref(), Some("10.1.0.0/16"));
+        assert_eq!(owner(&claims, "10.1.9.9"), Some("10.1.0.0/16"));
         assert_eq!(claims.left_out().len(), 1, "{:?}", claims.left_out());
         assert_eq!(claims.left_out()[0].route, "192.168.1.0/24 of router");
 
@@ -460,10 +461,7 @@ mod tests {
         assert!(!claims.has_subnets());
 
         let apart = Claims::new(&narrower, &[(ip("192.168.2.20"), 24)]);
-        assert_eq!(
-            apart.addr(ip("192.168.1.200")).as_deref(),
-            Some("192.168.1.128/25")
-        );
+        assert_eq!(owner(&apart, "192.168.1.200"), Some("192.168.1.128/25"));
     }
 
     #[test]
@@ -472,7 +470,7 @@ mod tests {
         digest.peers[1].routes.clear();
         digest.peers[1].hosted_addrs = vec![ip("100.100.20.5")];
         let claims = Claims::new(&digest, &[(ip("100.100.0.9"), 10)]);
-        assert_eq!(claims.addr(ip("100.100.20.5")).as_deref(), Some("router"));
+        assert_eq!(owner(&claims, "100.100.20.5"), Some("router"));
         assert_eq!(claims.addr(ip("100.100.20.6")), None);
         assert!(!claims.has_subnets());
     }
@@ -482,10 +480,7 @@ mod tests {
         let mut digest = digest();
         digest.peers[1].routes = vec!["::ffff:10.1.0.0/112".into(), "::ffff:0.0.0.0/64".into()];
         let claims = Claims::new(&digest, &[]);
-        assert_eq!(
-            claims.addr(ip("10.1.9.9")).as_deref(),
-            Some("::ffff:10.1.0.0/112")
-        );
+        assert_eq!(owner(&claims, "10.1.9.9"), Some("::ffff:10.1.0.0/112"));
         for outside in ["10.2.0.1", "8.8.8.8", "fd00::1"] {
             assert_eq!(claims.addr(ip(outside)), None, "{outside}");
         }
@@ -503,10 +498,7 @@ mod tests {
         let claims = Claims::new(&digest, &[(ip("100.64.0.1"), 32)]);
         assert_eq!(claims.addr(ip("100.64.0.1")), None);
         assert_eq!(claims.addr(ip("::ffff:100.64.0.1")), None);
-        assert_eq!(
-            claims.addr(ip("100.64.0.9")).as_deref(),
-            Some("100.64.0.0/24")
-        );
+        assert_eq!(owner(&claims, "100.64.0.9"), Some("100.64.0.0/24"));
     }
 
     #[test]

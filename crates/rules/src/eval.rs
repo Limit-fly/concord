@@ -5,7 +5,6 @@ use std::borrow::Cow;
 use std::net::IpAddr;
 use std::sync::Arc;
 
-use concord_common::addr::is_lan;
 use concord_common::domain::lowercase;
 use concord_common::{FlowMeta, InboundKind, Network, RouteState};
 use concord_config::domain::wildcard_match;
@@ -13,7 +12,7 @@ use concord_config::filter::Matcher;
 use concord_config::net::{IpCidr, PortRange};
 use concord_config::rule::UidRange;
 
-use crate::geo::{GeoStore, SiteSlot};
+use crate::geo::{Country, GeoStore, SiteSlot};
 use crate::observed::Observed;
 use crate::ruleset::RuleSetHandle;
 use crate::runs::{UrlCache, UrlNode, UrlSet};
@@ -39,11 +38,6 @@ pub(crate) enum PortKind {
     In,
 }
 
-pub(crate) enum GeoIpSource {
-    Lan,
-    Mmdb,
-}
-
 pub(crate) enum ProcessMode {
     Equal(Box<str>),
     Regex(Box<Matcher>),
@@ -59,9 +53,8 @@ pub(crate) enum Node {
     Regex(Box<Matcher>),
     GeoSite(Arc<SiteSlot>),
     GeoIp {
-        country: Box<str>,
+        country: Country,
         negate: bool,
-        source: GeoIpSource,
         src: bool,
         resolves: bool,
     },
@@ -328,7 +321,6 @@ impl<'a> Ev<'a> {
             Node::GeoIp {
                 country,
                 negate,
-                source,
                 src,
                 resolves,
             } => {
@@ -337,14 +329,7 @@ impl<'a> Ev<'a> {
                 };
                 let geo = self.geo;
                 let seen = self.observed.geoip_mut(*src != self.swapped);
-                let matched = match source {
-                    GeoIpSource::Lan => is_lan(ip),
-                    GeoIpSource::Mmdb => seen
-                        .get_or_insert_with(|| geo.country_codes(ip))
-                        .iter()
-                        .any(|code| code == &**country),
-                };
-                matched != *negate
+                country.matches(ip, geo, seen) != *negate
             }
             Node::Asn { .. } if !self.geo.has_asn() => {
                 self.unknown = true;

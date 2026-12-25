@@ -1820,12 +1820,11 @@ pub(super) mod tests {
         assert!(receipt.is_empty(), "receipt did not complete after drop");
     }
 
-    /// §13.7 ⑧.1 / ⑤.6a (r16 #4): when `Node` has no RX ring and never receives `Addrs` (stays
+    /// When `Node` has no RX ring and never receives `Addrs` (stays
     /// `Idle` or `NeedsLogin`), `supervise` must fail immediately on initial `take_rx`, drop the
     /// node handle exactly once through the single `CloseTicket`, and unblock same-dir `admit`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn ringless_node_without_addrs_fails_immediately_drops_once_and_allows_same_dir_admit_r16_4()
-     {
+    async fn ringless_node_without_addrs_fails_immediately_drops_once_and_allows_same_dir_admit() {
         let tracked = crate::testing::Tracked::new();
         let receipts = DirReceipts::default();
         let dir = PathBuf::from("/tmp/r16-4-ringless");
@@ -1904,11 +1903,11 @@ pub(super) mod tests {
         assert_eq!(admit, crate::receipts::AdmitResult::Ready);
     }
 
-    /// §13.7 ③.3 (r16 #4): once `supervise` chooses a failure reason, it declares `SlotEvent::Fail`
+    /// Once `supervise` chooses a failure reason, it declares `SlotEvent::Fail`
     /// BEFORE awaiting async `old.teardown(swap_grace)` so a concurrent `Halt` during stack
     /// teardown cannot steal first-declarer ownership or overwrite the failure into `Stopped`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn supervisor_declares_failure_before_stack_teardown_so_halt_cannot_steal_reason_r16_4() {
+    async fn supervisor_declares_failure_before_stack_teardown_so_halt_cannot_steal_reason() {
         let tracked = crate::testing::Tracked::new();
         let state = Arc::new(MockState::default());
         let h = mock_harness(&tracked.tasks, Duration::from_secs(5), state.clone());
@@ -2063,11 +2062,11 @@ pub(super) mod tests {
         wait_until(|| h.state.dropped.load(Ordering::SeqCst)).await;
     }
 
-    /// r17 Item 3: Real `Event::Failed` and `Halt` parent cancellation must detach `Bridge`'s
+    /// Real `Event::Failed` and `Halt` parent cancellation must detach `Bridge`'s
     /// inline borrow BEFORE stopping the driver or closing/returning `DirectRx`, and must still
     /// drain cleanly even while a caller retains an extra `Arc<Tunnel>`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fail_and_halt_parent_cancel_detach_before_closing_rx_even_with_held_tunnel_r17_3() {
+    async fn fail_and_halt_parent_cancel_detach_before_closing_rx_even_with_held_tunnel() {
         if !concord_proxy::stack::INLINE_RX_SUPPORTED {
             return;
         }

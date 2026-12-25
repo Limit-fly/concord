@@ -5,6 +5,7 @@ use indexmap::IndexMap;
 use serde_json::Value;
 
 use crate::Map;
+use crate::builtin::{Builtin, GLOBAL};
 use crate::error::{ConfigError, Result};
 use crate::filter::{self, CompiledFilter};
 use crate::lenient::{Fields, Ignored};
@@ -118,7 +119,7 @@ impl GroupDef {
     pub fn fallback(&self, is_node: impl Fn(&str) -> bool) -> (&str, bool) {
         match is_node(&self.empty_fallback) {
             true => (&self.empty_fallback, self.explicit_empty_fallback),
-            false => ("COMPATIBLE", false),
+            false => (Builtin::Compatible.name(), false),
         }
     }
 }
@@ -336,12 +337,13 @@ impl GroupDef {
         members.extend(proxies.iter().map(|p| p.name.clone()));
         members.extend(groups.iter().map(|g| g.name.clone()));
         GroupDef {
-            name: "GLOBAL".to_string(),
+            name: GLOBAL.to_string(),
             proxies: members,
             interval_is_zero: true,
-            empty_fallback: "COMPATIBLE".to_string(),
+            empty_fallback: Builtin::Compatible.name().to_string(),
             lazy: true,
             expected_status: "*".to_string(),
+            hidden: true,
             builtin_global: true,
             ..GroupDef::default()
         }

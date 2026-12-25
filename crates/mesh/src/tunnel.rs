@@ -656,14 +656,21 @@ impl Tunnel {
         if matches!(v4, Err(ExchangeErr::StaleRev)) || matches!(v6, Err(ExchangeErr::StaleRev)) {
             return Err(ExchangeErr::StaleRev);
         }
+        let mut failed = None;
+        let mut family = |asked: Result<Vec<IpAddr>, ExchangeErr>| {
+            asked.unwrap_or_else(|err| {
+                failed.get_or_insert(err);
+                Vec::new()
+            })
+        };
         let found = LookupIps {
-            v4: v4.unwrap_or_default(),
-            v6: v6.unwrap_or_default(),
+            v4: family(v4),
+            v6: family(v6),
         };
         if found.is_empty() {
-            return Err(ExchangeErr::Io(
-                concord_common::CoreError::IpNotFound(host.to_string()).into(),
-            ));
+            return Err(failed.unwrap_or_else(|| {
+                ExchangeErr::Io(concord_common::CoreError::IpNotFound(host.to_string()).into())
+            }));
         }
         Ok(found)
     }

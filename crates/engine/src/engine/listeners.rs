@@ -36,6 +36,10 @@ impl ListenerSet {
         self.credential = concord_inbound::parse_credential(line);
     }
 
+    pub(super) fn system_proxy(&self) -> Option<SocketAddr> {
+        self.system_proxy
+    }
+
     pub(super) fn set_system_proxy(&mut self, addr: Option<SocketAddr>) {
         self.system_proxy = addr;
     }

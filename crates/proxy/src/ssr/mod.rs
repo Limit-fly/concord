@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use concord_common::{
-    Address, BoxStream, DialCx, Outbound, OutboundInfo, OutboundKind, PacketBuf, PacketSession,
+    Address, BoxStream, DialCx, Outbound, OutboundInfo, PacketBuf, PacketSession,
 };
 use concord_config::proxy::{ProxyDef, SsrOpts};
 use tokio::io::AsyncWriteExt;
@@ -147,7 +147,7 @@ pub(crate) fn build(
     let link = Link::plain(def, &opts.server, opts.port, &ctx.tasks);
     Ok(Arc::new(ShadowsocksR {
         info: link.egress.info(
-            OutboundKind::ShadowsocksR,
+            def.kind.outbound_kind(),
             &opts.server,
             opts.port,
             def.common.udp,

@@ -24,12 +24,12 @@ impl Outbounds {
         let listing = group.listing(&members);
         let view = GroupView {
             name: group.name().clone(),
-            kind: group.type_name(),
+            kind: group.kind(),
             now: Some(group.now(&flow)),
             all: Some(listing),
             test_url: group.url().to_string(),
             expected_status: Some(group.expected_text().to_string()),
-            fixed: Some(group.fixed()),
+            fixed: Some(group.fixed(&members)),
             hidden: group.hidden(),
             icon: group.icon().to_string(),
             empty_fallback: group.empty_fallback().name().clone(),

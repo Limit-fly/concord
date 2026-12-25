@@ -8,9 +8,7 @@ use std::io;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use concord_common::{
-    Address, BoxStream, DialCx, Outbound, OutboundInfo, OutboundKind, PacketSession,
-};
+use concord_common::{Address, BoxStream, DialCx, Outbound, OutboundInfo, PacketSession};
 use concord_config::proxy::{ProxyDef, SsOpts, SsPlugin, TlsOpts};
 use concord_transport::{
     Layer, ObfsMode, ObfsOptions, TransportStack, V2rayPluginOptions, WsOptions,
@@ -208,7 +206,7 @@ pub(crate) fn build(
     }
     let link = plugin_link(def, opts, ctx)?;
     let info = link.egress.info(
-        OutboundKind::Shadowsocks,
+        def.kind.outbound_kind(),
         &opts.server,
         opts.port,
         def.common.udp,

@@ -16,6 +16,47 @@ use tokio_util::task::TaskTracker;
 
 use super::*;
 
+impl MitmService {
+    pub(crate) fn pressure(&self) -> i32 {
+        i32::from(
+            self.active
+                .load()
+                .as_ref()
+                .map_or(0, |active| active.mitm.pressure_level()),
+        )
+    }
+
+    pub(crate) fn interceptor(
+        &self,
+    ) -> Option<Arc<dyn concord_common::intercept::ConnInterceptor>> {
+        self.active
+            .load_full()
+            .map(|active| active.mitm.interceptor())
+    }
+
+    pub(crate) fn resource_store(&self) -> Option<Arc<ResourceStore>> {
+        self.active.load_full().map(|active| active.store.clone())
+    }
+
+    pub(crate) fn gate(&self) -> Arc<tokio::sync::Mutex<()>> {
+        self.gate.clone()
+    }
+
+    pub(crate) fn current_mitm(&self) -> Option<Arc<Mitm>> {
+        self.active.load_full().map(|active| active.mitm.clone())
+    }
+
+    pub(crate) fn capture_option(&self) -> bool {
+        concord_common::sync::lock(&self.settings).capture
+    }
+
+    pub(crate) fn trusted_ca_option(&self) -> Option<String> {
+        concord_common::sync::lock(&self.settings)
+            .trusted_ca
+            .clone()
+    }
+}
+
 #[tokio::test]
 async fn aggregated_module_fetch_over_64_mib_emits_failed_keeps_old_file_and_cleans_temps() {
     const URL: &str = "https://example.test/mod.js";

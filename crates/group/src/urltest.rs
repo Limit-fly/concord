@@ -188,6 +188,7 @@ impl Outbounds {
         let settings = TlsSettings {
             trust: self.shared.trust.clone(),
             skip_cert_verify: false,
+            alpn: Vec::new(),
         };
         let mut connection = http::connect(io, &target, &settings, &self.shared.tasks)
             .await

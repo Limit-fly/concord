@@ -109,7 +109,7 @@ impl Saved {
             None
         };
         let mut changes = engine.config.changes.lock().await;
-        Engine::apply_mesh(steps.mesh);
+        Engine::note_mesh(steps.mesh.apply());
         // Goes first, so it neither samples nor sheds a runtime it was not configured for.
         engine.memory.retire(&steps.watchdog);
         let trusted_ca = setup.options.mitm_trusted_ca.clone();
@@ -182,7 +182,7 @@ impl Live {
         // snapshot would hand out an address no file holds.
         let (address, mark) = (&applied.dns_listen, applied.dns_listen_mark);
         state.dns.sync(address, mark, &self.runtime).await;
-        if engine.is_running() && env.host.tun == crate::TunOwner::Core {
+        if engine.is_running() {
             engine.reconcile_tun(&mut state.tun, applied).await;
         }
         engine.mitm.finish_post_commit(self.mitm).await;
@@ -235,7 +235,7 @@ async fn write_save(home: &Arc<HomeDir>, save: Save) -> Result<Option<(Durable, 
         }
         Save::Header(header) => {
             let home = home.clone();
-            let saved = crate::ops::on_parse_stack(move || {
+            let saved = crate::ops::blocking(move || {
                 crate::accepted::save_header(&home, &header).map(|durable| (durable, *header))
             })
             .await??;
@@ -247,7 +247,7 @@ async fn write_save(home: &Arc<HomeDir>, save: Save) -> Result<Option<(Durable, 
 /// The caller holds the config guard: a body the next apply has just written has no header yet.
 async fn sweep_replaced(home: &Arc<HomeDir>, header: Header) {
     let home = home.clone();
-    let swept = crate::ops::on_parse_stack(move || {
+    let swept = crate::ops::blocking(move || {
         crate::accepted::sweep(&home, header.body.as_ref());
     });
     if let Err(err) = swept.await {

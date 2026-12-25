@@ -58,7 +58,7 @@ async fn paused_replay(
     let (reached, resume) = engine.pause_next_setup();
     let replaying = tokio::spawn({
         let engine = engine.clone();
-        async move { engine.setup(replay_request()).await }
+        async move { engine.host_setup(replay_request()).await }
     });
     tokio::time::timeout(PATIENCE, reached)
         .await
@@ -114,7 +114,7 @@ async fn a_pick_whose_caller_goes_once_it_is_handed_over_is_still_made_whole() {
 async fn a_pick_made_before_a_replay_is_what_it_installs() {
     let (engine, _, home) = running_as(super::tests::bare_engine(), GROUPS).await;
     engine.select("G", "REJECT").await.unwrap();
-    engine.setup(replay_request()).await.unwrap();
+    engine.host_setup(replay_request()).await.unwrap();
     let reject = Some("REJECT".to_string());
     assert_eq!(
         picks(&engine, home.path()).await,
@@ -190,7 +190,14 @@ async fn after_a_replay_that_gives(new: &str) {
     let ticket = engine.life_ticket().unwrap();
     let old = Some("host:old".to_string());
     engine
-        .setup_with(ticket, Origin::Host, setup_request(), old, None)
+        .setup(
+            ticket,
+            Origin::Host,
+            setup_request(),
+            old,
+            None,
+            crate::PeerAdmission::default(),
+        )
         .await
         .unwrap();
     assert!(admits(port, "host", "old").await);
@@ -205,7 +212,14 @@ async fn after_a_replay_that_gives(new: &str) {
             let ticket = engine.life_ticket().unwrap();
             let request = replay_request();
             engine
-                .setup_with(ticket, Origin::Host, request, new, Some(hold))
+                .setup(
+                    ticket,
+                    Origin::Host,
+                    request,
+                    new,
+                    Some(hold),
+                    crate::PeerAdmission::default(),
+                )
                 .await
         }
     });
@@ -246,7 +260,7 @@ async fn announced(
     (home, port): (&std::path::Path, u16),
     new: &str,
 ) -> (
-    tokio::task::JoinHandle<Result<Vec<crate::views::WarningView>, Failure>>,
+    tokio::task::JoinHandle<Result<crate::Installed, Failure>>,
     std::sync::mpsc::Sender<()>,
 ) {
     let config = format!("mixed-port: {port}\n{new}");
@@ -257,7 +271,14 @@ async fn announced(
         async move {
             let ticket = engine.life_ticket().unwrap();
             engine
-                .setup_with(ticket, Origin::Host, setup_request(), None, Some(hold))
+                .setup(
+                    ticket,
+                    Origin::Host,
+                    setup_request(),
+                    None,
+                    Some(hold),
+                    crate::PeerAdmission::default(),
+                )
                 .await
         }
     });
@@ -391,16 +412,14 @@ async fn core_on(home: &std::path::Path) -> Arc<Engine> {
     engine
 }
 
-/// Patches the country database's URL to `served` under three spellings of its key, the last
-/// left empty.
+/// Patches the country database's URL to `served`, then with a patch that leaves it alone.
 async fn patch_mmdb(engine: &Arc<Engine>, served: &str) {
-    for (kind, link) in [
-        ("mmdb", "http://127.0.0.1:1/old.mmdb"),
-        ("MMDB", served),
-        ("Mmdb", ""),
-    ] {
+    for mmdb in [Some("http://127.0.0.1:1/old.mmdb"), Some(served), None] {
         let request = GeneralPatch {
-            geox_url: BTreeMap::from([(kind.to_owned(), link.to_owned())]),
+            geox_url: crate::GeoPatch {
+                mmdb: mmdb.map(str::to_owned),
+                ..Default::default()
+            },
             ..GeneralPatch::default()
         }
         .into();
@@ -428,18 +447,21 @@ async fn the_next_core_builds_with_the_geo_urls_the_patches_left_in_force() {
     .unwrap();
     std::fs::write(home.path().join("Country.mmdb"), &mmdb).unwrap();
     let engine = core_on(home.path()).await;
-    engine.setup(super::tests::setup_request()).await.unwrap();
+    engine
+        .host_setup(super::tests::setup_request())
+        .await
+        .unwrap();
     patch_mmdb(&engine, &served).await;
-    assert_eq!(engine.resources.geo().urls.load().mmdb, served);
+    assert_eq!(engine.resources.geo().urls.load().mmdb_url, served);
     engine.shutdown().await;
     assert_eq!(saved_geox(home.path()), serde_json::json!({"mmdb": served}));
 
     std::fs::remove_file(home.path().join("Country.mmdb")).unwrap();
     let next = core_on(home.path()).await;
-    next.setup(replay_request()).await.unwrap();
+    next.host_setup(replay_request()).await.unwrap();
     assert!(!next.general().await.unwrap().fell_back);
     assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
-    assert_eq!(next.resources.geo().urls.load().mmdb, served);
+    assert_eq!(next.resources.geo().urls.load().mmdb_url, served);
     next.shutdown().await;
 }
 
@@ -448,7 +470,7 @@ async fn the_built_in_default_is_replayed_with_the_geo_urls_the_patches_left_in_
     let home = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join("config.yaml"), "rules:\n  - NOT-A-RULE\n").unwrap();
     let engine = core_on(home.path()).await;
-    let rejected = engine.setup(super::tests::setup_request()).await;
+    let rejected = engine.host_setup(super::tests::setup_request()).await;
     assert!(matches!(
         rejected,
         Err(Failure::ConfigRejected {
@@ -461,8 +483,8 @@ async fn the_built_in_default_is_replayed_with_the_geo_urls_the_patches_left_in_
     engine.shutdown().await;
 
     let next = core_on(home.path()).await;
-    next.setup(replay_request()).await.unwrap();
+    next.host_setup(replay_request()).await.unwrap();
     assert!(next.general().await.unwrap().fell_back);
-    assert_eq!(next.resources.geo().urls.load().mmdb, served);
+    assert_eq!(next.resources.geo().urls.load().mmdb_url, served);
     next.shutdown().await;
 }

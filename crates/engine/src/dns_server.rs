@@ -137,11 +137,18 @@ async fn serve_udp_with_quota(
     quota: Arc<Quota>,
 ) {
     let mut buf = vec![0u8; MAX_DATAGRAM];
+    let mut delay = Duration::ZERO;
     loop {
-        let received = socket.recv_from(&mut buf).await;
-        let Ok((len, peer)) = received else {
-            continue;
+        let (len, peer) = match socket.recv_from(&mut buf).await {
+            Ok(received) => received,
+            Err(err) if concord_platform::is_lost_datagram(&err) => continue,
+            Err(_) => {
+                delay = concord_platform::next_backoff(delay);
+                tokio::time::sleep(delay).await;
+                continue;
+            }
         };
+        delay = Duration::ZERO;
         let Some(permit) = quota.try_acquire_owned(1) else {
             continue;
         };
@@ -344,7 +351,7 @@ mod tests {
             .await
             .unwrap();
         engine
-            .setup(crate::SetupRequest {
+            .host_setup(crate::SetupRequest {
                 source: crate::ProfileSource::Working,
                 selected: std::collections::BTreeMap::new(),
                 options: concord_common::CoreOptions::default(),

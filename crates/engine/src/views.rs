@@ -1,10 +1,13 @@
 use std::sync::{Arc, Weak};
+use std::time::SystemTime;
 
 pub use concord_common::{GeneralView, TunView};
 pub use concord_config::Warning as WarningView;
 use concord_config::tun::TunConfig;
 use concord_config::{Level, Platform, Profile};
 use concord_group::Outbounds;
+pub use concord_group::{SubscriptionInfo, VehicleType};
+use concord_rules::{Behavior, Format};
 use concord_tun::{Congestion, TunDevice};
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -87,26 +90,26 @@ pub struct RuleSetInfo {
 #[derive(Clone, Debug)]
 pub struct ProviderView {
     pub name: String,
-    pub kind: &'static str,
-    pub vehicle_type: &'static str,
+    pub vehicle: VehicleType,
     pub count: usize,
     pub path: String,
-    pub update_at: String,
-    pub subscription_info: Option<SubscriptionInfo>,
-    /// Proxy providers: the health check's URL and expected statuses.
-    pub test_url: String,
-    pub expected_status: String,
-    /// Rule providers: `domain`, `ipcidr` or `classical`, and `yaml`, `text` or `mrs`.
-    pub behavior: &'static str,
-    pub format: &'static str,
+    pub updated_at: Option<SystemTime>,
+    pub holds: ProviderHolds,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct SubscriptionInfo {
-    pub upload: i64,
-    pub download: i64,
-    pub total: i64,
-    pub expire: i64,
+#[derive(Clone, Debug)]
+pub enum ProviderHolds {
+    Proxies {
+        subscription: Option<SubscriptionInfo>,
+        /// The health check's, empty for none.
+        test_url: String,
+        expected_status: String,
+    },
+    /// Unknown until the set has loaded, unless its definition says.
+    Rules {
+        behavior: Option<Behavior>,
+        format: Option<Format>,
+    },
 }
 
 /// A config's warnings: those its load settled, then those of the nodes its proxy providers hold

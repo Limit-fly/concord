@@ -31,7 +31,8 @@ mod tun;
 mod usage;
 mod views;
 
-pub use concord_config::general::{ControllerCors, General};
+pub use concord_config::general::{ControllerCors, Credential, General};
+pub use concord_config::group::GroupKind;
 pub use concord_config::mesh::inbound_table;
 pub use concord_config::net::IpCidr;
 pub use concord_dns::{QueryError, QueryView, QuestionView, RecordView};
@@ -39,12 +40,11 @@ pub use concord_group::{
     DelayRecord, DelayTarget, GroupView, HealthSnapshot, NodeStateView, NodeView, ProxyView,
     ProxyViews, SelectError, StatusRanges, UrlHealth,
 };
-pub use concord_platform::file_server::ServedDir;
+pub use concord_net::file_server::ServedDir;
 pub use concord_platform::{CallerScope, HomeDir};
 pub use engine::ListedProxyProvider;
-pub use engine::is_geox_key;
 pub use engine::{
-    ControllerPatch, Engine, EngineConfig, GeneralPatch, Installed, Legacy, LifeTicket,
+    ControllerPatch, Engine, EngineConfig, GeneralPatch, GeoPatch, Installed, Legacy, LifeTicket,
     MitmService, OnCommitted, Outcome, PeerAdmission, ProfileFile, ProfileSource, Providers,
     SavedController, SelectFailure, SetupRequest, Standing, TunPatch, UpdateRequest,
 };
@@ -52,7 +52,7 @@ pub use error::Failure;
 pub use faults::{Service, ServiceFault};
 pub use host::{
     EventCapacities, H2WindowLimit, HostProfile, MemoryBudget, Platform, QuicWindowLimit,
-    ResourceProfile, TcpBufferCeilings, TunOwner,
+    ResourceProfile, TcpBufferCeilings,
 };
 pub use oom::WatchdogConfig;
 pub use probe::{OutboundIpResult, ServiceItem};

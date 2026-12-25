@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use concord_common::{
-    Address, BoxStream, CoreError, DialCx, Outbound, OutboundInfo, OutboundKind, PacketSession,
+    Address, BoxStream, CoreError, DialCx, Outbound, OutboundInfo, PacketSession,
 };
 use concord_config::proxy::{NaiveOpts, ProxyDef};
 
@@ -251,7 +251,7 @@ fn naive(def: &ProxyDef, opts: &NaiveOpts, ctx: &BuildCtx) -> Result<Naive, Buil
         Dialer::H3(link) => &link.egress,
     };
     Ok(Naive {
-        info: egress.info(OutboundKind::Naive, &opts.server, opts.port, udp),
+        info: egress.info(def.kind.outbound_kind(), &opts.server, opts.port, udp),
         dialer,
         template,
         negotiated: Arc::new(Negotiated::default()),

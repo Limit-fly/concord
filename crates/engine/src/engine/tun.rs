@@ -174,6 +174,9 @@ impl Engine {
     /// `listener.ReCreateTun`: a running device with the same settings is left alone,
     /// and a start that failed is tried again by the next call.
     pub(super) async fn reconcile_tun(&self, tun: &mut TunDevice, applied: &Applied) {
+        if self.env.host.platform.host_owns_tun() {
+            return;
+        }
         let ipv6 = applied.general.ipv6 && host_has_ipv6(&concord_platform::interface_addrs());
         let redirect = redirect::resolved(&applied.tun, applied.general.routing_mark);
         let desired = DesiredTun::of(&applied.tun, applied.tun_inet4, ipv6, redirect);

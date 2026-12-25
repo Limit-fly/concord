@@ -13,9 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use concord_common::{
-    Address, BoxStream, DialCx, Outbound, OutboundInfo, OutboundKind, PacketSession, UdpIp,
-};
+use concord_common::{Address, BoxStream, DialCx, Outbound, OutboundInfo, PacketSession, UdpIp};
 use concord_config::proxy::{MasqueOpts, ProxyDef};
 
 use self::config::Config;
@@ -109,13 +107,11 @@ impl Outbound for Masque {
 
     async fn resolve_udp(&self, cx: &DialCx<'_>, host: &str) -> Option<io::Result<UdpIp>> {
         let shared = &self.shared;
-        if shared.config.dns.is_empty() {
-            return None;
-        }
-        if !shared.info.udp {
+        let servers = &shared.config.dns;
+        if !shared.info.udp && !servers.is_empty() {
             return Some(Err(udp_disabled()));
         }
-        Some(net::resolve_udp(shared.tunnel(cx), cx, host).await)
+        net::resolve_udp(servers, shared.tunnel(cx), cx, host).await
     }
 
     fn reset_sessions(&self) {
@@ -146,7 +142,7 @@ pub(crate) fn build(
         shared: Arc::new(Shared {
             info: info(
                 egress.name().clone(),
-                OutboundKind::Masque,
+                def.kind.outbound_kind(),
                 &opts.server,
                 opts.port,
                 udp,

@@ -19,7 +19,7 @@ const NAME_LIMIT: usize = 253;
 
 pub use concord_common::mesh::StateFile;
 
-/// Suffix persistence mode fixed once at `Mesh::stage` entry (`§13.7 ③.5`, Lead #4473).
+/// Suffix persistence mode fixed once at `Mesh::stage` entry.
 pub(crate) enum SuffixBacking {
     Ephemeral,
     Persistent(Arc<dyn StateFile>),
@@ -141,7 +141,7 @@ fn decode(content: &[u8]) -> io::Result<Vec<String>> {
     }
 }
 
-/// Reads a persistent suffix file off-lock (`§13.7 ③.5` step 2).
+/// Reads a persistent suffix file off-lock.
 pub(crate) fn read_state_file(file: &dyn StateFile) -> LoadedSuffixes {
     let (initial_view, committed) = match file.read() {
         Ok(Some(content)) => match decode(&content) {
@@ -300,7 +300,7 @@ struct DirEntry {
 }
 
 /// Versioned per-`canonical_dir` suffix-store table embedded directly inside `Mesh`'s
-/// `CurrentState` (no mutex of its own; `§13.7 ③.5`). `next_ver` is globally monotonic and
+/// `CurrentState` (no mutex of its own). `next_ver` is globally monotonic and
 /// never resets, so lazy pruning + re-insertion always invalidates older read tickets.
 #[derive(Default)]
 pub(crate) struct DirTable {

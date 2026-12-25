@@ -12,9 +12,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use concord_common::{
-    Address, BoxStream, DialCx, Outbound, OutboundInfo, OutboundKind, PacketSession,
-};
+use concord_common::{Address, BoxStream, DialCx, Outbound, OutboundInfo, PacketSession};
 use concord_config::proxy::{HysteriaOpts, ProxyDef};
 use concord_quic::{
     Brutal, CONN_WINDOW, Hop, MAX_IDLE, ObfsSpec, QuicConn, QuicStream, STREAM_WINDOW, SharedConn,
@@ -331,7 +329,7 @@ pub(crate) fn build(
     Ok(Arc::new(Hysteria {
         info: link
             .egress
-            .info(OutboundKind::Hysteria, &opts.server, opts.port, true),
+            .info(def.kind.outbound_kind(), &opts.server, opts.port, true),
         link,
         auth,
         up,

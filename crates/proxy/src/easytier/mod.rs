@@ -17,9 +17,10 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use concord_common::error::context;
 use concord_common::{
     Address, BoxStream, DialCx, HostResolver, Initiator, IpVersion, Outbound, OutboundInfo,
-    OutboundKind, PacketSession, UdpIp,
+    PacketSession, UdpIp,
 };
 use concord_config::proxy::{EasyTierOpts, ProxyDef};
 use tokio::time::timeout;
@@ -150,7 +151,7 @@ impl Outbound for EasyTier {
             session
                 .seed(host)
                 .await
-                .map_err(|err| io::Error::other(format!("can't resolve ip: {err}")))?;
+                .map_err(|err| context(err, "can't resolve ip"))?;
         }
         Ok(Arc::new(session))
     }
@@ -176,7 +177,7 @@ impl Outbound for EasyTier {
             resolved
                 .await
                 .map(|ip| IpAddr::V4(ip).into())
-                .map_err(|err| io::Error::other(format!("can't resolve ip: {err}"))),
+                .map_err(|err| context(err, "can't resolve ip")),
         )
     }
 }
@@ -230,7 +231,7 @@ pub(crate) fn build(
         opts.network_name.as_str()
     };
     let egress = Egress::new(&def.name, &def.common);
-    let info = egress.info(OutboundKind::EasyTier, server, 0, def.common.udp);
+    let info = egress.info(def.kind.outbound_kind(), server, 0, def.common.udp);
     Ok(Arc::new(EasyTier {
         info: OutboundInfo {
             addr: Arc::from(server),

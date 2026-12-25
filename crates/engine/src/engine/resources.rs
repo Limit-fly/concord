@@ -1,21 +1,24 @@
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use arc_swap::ArcSwapOption;
 use concord_common::sync::lock;
 use concord_config::general::General;
+use concord_config::geox::GeoConfig;
 use concord_download::Fetcher;
 use concord_platform::HomeDir;
 use concord_rules::geo::GeoFile;
 use tokio_util::sync::{CancellationToken, DropGuard};
 use tokio_util::task::TaskTracker;
 
-use crate::resources::{GeoUpdater, GeoUrls, Identity, RuleProviders, TunnelFetcher};
+use super::{GeoPatch, same_home};
+use crate::resources::{GeoUpdater, Identity, RuleProviders, TunnelFetcher};
 
 /// What the core downloads for the config in force: the geo files and rule sets, and as whom.
 pub(crate) struct Resources {
     geo: Arc<GeoUpdater>,
     fetcher: Arc<TunnelFetcher>,
+    /// The home of the config in force.
+    home: ArcSwapOption<HomeDir>,
     /// The next config starts its rule sets from them.
     rule_providers: Arc<ArcSwapOption<RuleProviders>>,
     /// Cancelled once the apply in progress has answered, or when none holds it; until then
@@ -30,6 +33,7 @@ impl Resources {
         Self {
             geo,
             fetcher,
+            home: ArcSwapOption::empty(),
             rule_providers: Arc::default(),
             answered: Mutex::new(answered),
         }
@@ -43,6 +47,7 @@ impl Resources {
 
     pub(super) fn close(&self) {
         self.geo.close();
+        self.home.store(None);
         self.rule_providers.store(None);
     }
 
@@ -69,14 +74,28 @@ impl Resources {
         self.rule_providers.store(Some(providers));
     }
 
-    pub(crate) fn put_in_force(&self, urls: Arc<GeoUrls>, identity: Arc<Identity>) {
+    pub(crate) fn runs_in(&self, home: &HomeDir) -> bool {
+        self.home
+            .load()
+            .as_ref()
+            .is_some_and(|running| same_home(running, home))
+    }
+
+    pub(crate) fn put_in_force(
+        &self,
+        home: Arc<HomeDir>,
+        urls: Arc<GeoConfig>,
+        identity: Arc<Identity>,
+    ) {
+        self.home.store(Some(home));
         self.geo.urls.store(urls);
         self.fetcher.identity.store(identity);
     }
 
-    pub(super) fn patch(&self, general: &General, links: &BTreeMap<String, String>) {
-        let urls = (**self.geo.urls.load()).clone();
-        self.geo.urls.store(Arc::new(urls.with(links)));
+    pub(super) fn patch(&self, general: &General, links: &GeoPatch) {
+        let mut urls = (**self.geo.urls.load()).clone();
+        links.set_over(&mut urls);
+        self.geo.urls.store(Arc::new(urls));
         self.sync_auto(general);
     }
 

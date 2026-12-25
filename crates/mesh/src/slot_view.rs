@@ -24,7 +24,7 @@ use crate::tailnet::Snapshot;
 use crate::tunnel::Tunnel;
 
 /// Immutable set of prior-generation snapshots and remembered suffixes held across handover,
-/// restart, sealing, or retirement (`§13.7 ① / ③.2`). Never touches disk.
+/// restart, sealing, or retirement. Never touches disk.
 #[derive(Debug, Default)]
 pub(crate) struct FrozenClaims {
     pub(crate) layers: Vec<Arc<Snapshot>>,
@@ -36,7 +36,7 @@ impl FrozenClaims {
         self.layers.iter().any(|snap| snap.claims.name(host)) || under_any(host, &self.names)
     }
 
-    fn holds_by(&self, ip: IpAddr, held: Held) -> Option<Arc<str>> {
+    fn holds_by(&self, ip: IpAddr, held: Held) -> Option<&Arc<str>> {
         self.layers.iter().find_map(|snap| held(&snap.claims, ip))
     }
 
@@ -51,7 +51,6 @@ pub(crate) enum GuardOrigin {
     Restart,
 }
 
-/// Sole claim authority of a slot (`§13.7 ③.2`).
 /// The published authority for a sealed or retired slot is frozen.
 #[derive(Clone, Debug)]
 pub(crate) enum Authority {
@@ -511,7 +510,7 @@ pub(crate) enum ViewStatus {
     Login(MeshLogin),
 }
 
-/// Lock-free atomic snapshot read by `ScopedClaims`, `TailscaleOutbound`, and `Mesh::status`.
+/// Lock-free atomic snapshot read by `MeshClaims`, `TailscaleOutbound`, and `Mesh::status`.
 pub(crate) struct PublishedView {
     pub(crate) generation: u64,
     pub(crate) rev: u64,
@@ -602,9 +601,10 @@ impl PublishedView {
         }
     }
 
-    fn addr_owner(&self, ip: IpAddr, held: Held) -> Option<(AddrOwner, Arc<str>)> {
+    fn addr_owner<'a>(&'a self, ip: IpAddr, held: Held) -> Option<(AddrOwner, &'a Arc<str>)> {
         let live = || Some((AddrOwner::Live, held(&self.snapshot.claims, ip)?));
-        let frozen = |claims: &FrozenClaims| Some((AddrOwner::Frozen, claims.holds_by(ip, held)?));
+        let frozen =
+            |claims: &'a FrozenClaims| Some((AddrOwner::Frozen, claims.holds_by(ip, held)?));
         match &self.authority {
             Authority::Frozen(claims) => frozen(claims),
             Authority::Guarded { frozen: claims, .. } => live().or_else(|| frozen(claims)),
@@ -631,11 +631,13 @@ impl PublishedView {
     }
 
     pub(crate) fn addr(&self, ip: IpAddr) -> Option<Arc<str>> {
-        self.addr_owner(ip, Claims::addr).map(|(_, name)| name)
+        self.addr_owner(ip, Claims::addr)
+            .map(|(_, name)| name.clone())
     }
 
     pub(crate) fn subnet(&self, ip: IpAddr) -> Option<Arc<str>> {
-        self.addr_owner(ip, Claims::subnet).map(|(_, name)| name)
+        self.addr_owner(ip, Claims::subnet)
+            .map(|(_, name)| name.clone())
     }
 
     pub(crate) fn has_subnets(&self) -> bool {
@@ -654,7 +656,6 @@ impl PublishedView {
     }
 }
 
-/// Typed teardown trigger replacing dual-`Option` arguments (`§13.7 ③.3`).
 pub(crate) enum TeardownEvent {
     /// Administrative teardown (`Halt`, `Clear`, `Retire`, `ConfigureStopped`).
     Admin {
@@ -674,20 +675,22 @@ enum AddrOwner {
     Frozen,
 }
 
-type Held = fn(&Claims, IpAddr) -> Option<Arc<str>>;
+type Held = fn(&Claims, IpAddr) -> Option<&Arc<str>>;
 
-/// Desired target phase for a candidate commit (`ConfigureStopped` vs `EnsureRunning`).
+/// What a committed candidate's node is left doing.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CommitTarget {
+pub enum CommitTarget {
+    /// A running node is stopped.
     Stopped,
+    /// A node that already runs the same configuration is kept.
     Running,
 }
 
-/// Atomic single-slot-lock decision for `StartCurrent` and same-slot candidate commits.
+/// Atomic single-slot-lock decision for `start_current` and same-slot candidate commits.
 pub(crate) enum SameSlotDecision {
     /// Slot was kept alive (or already quiescently stopped for `ConfigureStopped`).
     Kept,
-    /// Slot is `Retired` (or `Sealed` for `StartCurrent`) and cannot proceed.
+    /// Slot is `Retired` (or `Sealed` for `start_current`) and cannot proceed.
     Terminal,
     /// Slot has an active (just declared `Closing`) or already-`Closing` attempt whose teardown
     /// must finish via Step 2 (`revoke`) + Step 3 (`finish_close`) before any new start/reopen.
@@ -696,7 +699,7 @@ pub(crate) enum SameSlotDecision {
     Ready,
 }
 
-/// RAII lease held from `Mesh::stage` until `Mesh::reconcile` completes (or the staged build
+/// RAII lease held from `Mesh::stage` until its commit completes (or the staged build
 /// drops on error), keeping failures in `PendingRestart` (`Unsettled`) during handoff.
 pub struct StagedGuard {
     slot: TailnetSlot,

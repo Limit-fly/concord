@@ -12,9 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::launch::{Attempt, Launch, ManagedNode};
 use crate::service::{Mesh, NodeStarter};
-use crate::slot::{
-    DirReceipts, GenerationEnv, ScopedClaims, SlotEvent, StartLease, StartRequest, TailnetSlot,
-};
+use crate::slot::{DirReceipts, GenerationEnv, SlotEvent, StartLease, StartRequest, TailnetSlot};
 use crate::tailnet::Tailnet;
 use crate::tunnel::{Bridge, Start};
 
@@ -127,7 +125,6 @@ pub fn mesh_with_starter(
 pub struct TestSlotClaims {
     slot: TailnetSlot,
     generation: u64,
-    claims: Arc<dyn concord_common::mesh::MeshClaims>,
 }
 
 impl TestSlotClaims {
@@ -149,13 +146,7 @@ impl TestSlotClaims {
             crate::slot::ApplyResult::Started { generation, .. } => generation,
             other => panic!("unexpected Start result in TestSlotClaims: {other:?}"),
         };
-        let claims: Arc<dyn concord_common::mesh::MeshClaims> =
-            Arc::new(ScopedClaims::new(slot.clone()));
-        Self {
-            slot,
-            generation,
-            claims,
-        }
+        Self { slot, generation }
     }
 
     pub fn apply_netmap(&self, json: &str, links: &[(std::net::IpAddr, u8)]) {
@@ -171,7 +162,7 @@ impl TestSlotClaims {
     }
 
     pub fn claims(&self) -> Arc<dyn concord_common::mesh::MeshClaims> {
-        self.claims.clone()
+        Arc::new(self.slot.clone())
     }
 }
 

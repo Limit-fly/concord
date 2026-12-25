@@ -8,9 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use concord_common::{
-    Address, BoxStream, DialCx, Outbound, OutboundInfo, OutboundKind, PacketSession,
-};
+use concord_common::{Address, BoxStream, DialCx, Outbound, OutboundInfo, PacketSession};
 use concord_config::congestion::Congestion;
 use concord_config::proxy::{ProxyDef, TuicOpts};
 use concord_quic::{
@@ -289,7 +287,7 @@ pub(crate) fn build(
         info: shared
             .link
             .egress
-            .info(OutboundKind::Tuic, &opts.server, opts.port, true),
+            .info(def.kind.outbound_kind(), &opts.server, opts.port, true),
         shared,
         tcp: Pool::default(),
         udp: Pool::default(),

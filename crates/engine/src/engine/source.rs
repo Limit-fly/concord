@@ -30,9 +30,7 @@ impl Engine {
                 self.started().await?
             }
             ProfileSource::Text(bytes) => {
-                let home = self
-                    .home()
-                    .ok_or_else(|| Failure::core("the engine is not initialized"))?;
+                let home = self.home().ok_or_else(|| Failure::core(NOT_INITIALIZED))?;
                 (replacement(bytes).await?, Some(home))
             }
             ProfileSource::File(ProfileFile { bytes, home }) => {

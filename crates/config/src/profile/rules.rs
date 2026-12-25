@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use indexmap::IndexMap;
 
 use super::Names;
-use crate::builtin::is_builtin;
+use crate::builtin::{GLOBAL, is_builtin};
 use crate::error::{ConfigError, Result};
 use crate::mitm::modules::Modules;
 use crate::proxy::Capabilities;
@@ -103,7 +103,7 @@ fn takes_all(rule: &RuleDef, network: NetworkKind, scope: &Scope<'_>, names: &Na
         _ => false,
     };
     let target = rule.target.as_str();
-    let is_group = target == "GLOBAL" || names.groups.contains(target);
+    let is_group = target == GLOBAL || names.groups.contains(target);
     catches
         && !is_group
         && match scope {

@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use concord_common::{
-    Address, BoxStream, DialCx, Outbound, OutboundInfo, OutboundKind, PacketSession, Tasks, UdpIp,
+    Address, BoxStream, DialCx, Outbound, OutboundInfo, PacketSession, Tasks, UdpIp,
 };
 use concord_config::proxy::{ProxyDef, WireGuardOpts};
 
@@ -105,10 +105,8 @@ impl Outbound for WireGuard {
     }
 
     async fn resolve_udp(&self, cx: &DialCx<'_>, host: &str) -> Option<io::Result<UdpIp>> {
-        if self.shared.config.remote_dns.is_empty() {
-            return None;
-        }
-        Some(net::resolve_udp(self.shared.tunnel(cx), cx, host).await)
+        let servers = &self.shared.config.remote_dns;
+        net::resolve_udp(servers, self.shared.tunnel(cx), cx, host).await
     }
 
     fn reset_sessions(&self) {
@@ -137,7 +135,7 @@ fn construct(
     let egress = Egress::new(&def.name, &def.common);
     let info = info(
         egress.name().clone(),
-        OutboundKind::WireGuard,
+        def.kind.outbound_kind(),
         &first.server,
         first.port,
         def.common.udp,

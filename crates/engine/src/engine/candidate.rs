@@ -31,6 +31,7 @@ pub(super) struct Fallback {
 /// What a candidate is built with besides its profile.
 #[derive(Clone, Copy)]
 pub(super) struct Base<'a> {
+    pub(super) standalone: bool,
     pub(super) patch: &'a GeneralPatch,
     pub(super) selections: &'a Arc<SelectionStore>,
     pub(super) options: &'a CoreOptions,
@@ -45,8 +46,9 @@ pub(super) enum Input {
 }
 
 impl Engine {
-    /// Reads and builds the request's profile in `home`, with `patch` set over it. A core that owns its profile keeps the config it runs over a rejected one, as
-    /// mihomo does; a host, or a core running nothing, gets the built-in default.
+    /// Reads and builds the request's profile in `home`, with `patch` set over it. A core that
+    /// owns its profile keeps the config it runs over a rejected one, as mihomo does; a host, or
+    /// a core running nothing, gets the built-in default.
     pub(super) async fn candidate(
         &self,
         home: &Arc<HomeDir>,
@@ -54,8 +56,7 @@ impl Engine {
         ports: &peer_ports::Source<'_>,
         base: Base<'_>,
     ) -> Result<Candidate, Failure> {
-        let standalone = matches!(ports, peer_ports::Source::Profile);
-        let keep_running = standalone && base.previous.is_some();
+        let keep_running = base.standalone && base.previous.is_some();
         let source = match input {
             Input::Profile(source) => *source,
             Input::Default(reason) => {
@@ -63,7 +64,7 @@ impl Engine {
                 return self.fallback(home, base, reason, None).await;
             }
         };
-        let loaded = match apply::read_profile(&self.env, home, source, !standalone).await? {
+        let loaded = match apply::read_profile(&self.env, home, source, !base.standalone).await? {
             Ok(apply::Read {
                 mut profile,
                 limits,
@@ -77,9 +78,9 @@ impl Engine {
         };
         self.ensure_bootstrap(home).await?;
         let loaded = loaded.and_then(|(limits, profile, read)| {
-            let external_ui = match ports {
-                peer_ports::Source::Profile => apply::external_ui::check(home, &profile.general)?,
-                _ => None,
+            let external_ui = match base.standalone {
+                true => apply::external_ui::check(home, &profile.general)?,
+                false => None,
             };
             let peers = (ports.ports(&profile)?, ports.ignored(&profile));
             Ok((limits, profile, read, external_ui, peers))
@@ -160,6 +161,6 @@ impl Engine {
 
 /// Sets what `patch` saves over `profile`, before anything is built from it.
 fn set_over(patch: &GeneralPatch, profile: &mut Profile) {
-    super::update::assign(&mut profile.general, &mut profile.tun, patch);
-    crate::resources::GeoUrls::set_over(&mut profile.geo, &patch.geox_url);
+    patch.assign(&mut profile.general, &mut profile.tun);
+    patch.geox_url.set_over(&mut profile.geo);
 }

@@ -24,12 +24,7 @@ impl Control {
                 privileged: self.options.privileged,
                 capabilities: self.options.capabilities.clone(),
             },
-            features: Features {
-                mitm: capabilities.features.mitm,
-                ech: capabilities.features.ech,
-                system_stack: capabilities.features.system_stack,
-                checks_profile_sha256: capabilities.features.checks_profile_sha256,
-            },
+            features: convert::features(capabilities.features),
             engine: self.state(),
             debug: cfg!(feature = "debug"),
         }
@@ -46,7 +41,6 @@ impl Control {
             .await
             .map_err(core_error);
         self.publish_init(lifetime, outcome.as_ref().err());
-        self.engine.publish_standing();
         outcome.map(|()| Empty {})
     }
 
@@ -128,21 +122,25 @@ impl Control {
         &self,
         _params: EngineStateParams,
     ) -> Result<Subscription<EngineStatus, EngineStatus>, ApiError> {
-        let mut standing = self.engine.standing();
-        let snapshot = self.status_at(&standing.borrow_and_update());
+        let changes = (self.engine.standing(), self.failed.subscribe());
+        let snapshot = self.state();
         let last = snapshot.clone();
         let events = stream::unfold(
-            (self.this.clone(), standing, last),
-            |(control, mut standing, last)| async move {
+            (self.this.clone(), changes, last),
+            |(control, mut changes, last)| async move {
                 loop {
-                    standing.changed().await.ok()?;
-                    let data = control.upgrade()?.status_at(&standing.borrow_and_update());
+                    let (standing, failed) = &mut changes;
+                    tokio::select! {
+                        changed = standing.changed() => changed.ok()?,
+                        changed = failed.changed() => changed.ok()?,
+                    }
+                    let data = control.upgrade()?.state();
                     if data != last {
                         let event = Delivery::Event {
                             data: data.clone(),
                             dropped: 0,
                         };
-                        return Some((event, (control, standing, data)));
+                        return Some((event, (control, changes, data)));
                     }
                 }
             },

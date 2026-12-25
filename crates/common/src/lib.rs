@@ -10,7 +10,6 @@ pub mod cidr;
 pub mod clock;
 pub mod console;
 pub mod domain;
-pub mod exchange_query;
 pub mod meta;
 pub mod options;
 pub mod pressure;
@@ -104,7 +103,7 @@ pub use error::{CoreError, Joined, io_error, is_refused, no_retry, shared};
 pub use event::{
     Change, CoreEvent, DelayResult, DnsRecord, EventSink, Fetch, GeneralView, Initiator, LogRecord,
     NullSink, Origin, Refresh, ResourceKind, ResourcePhase, ResourceUpdate, RouteStamp, RouteView,
-    SUPERSEDED, ScriptNotification, StateChange, TrafficDelta, TunView,
+    SUPERSEDED, ScriptNotification, StateChange, TrafficDelta, TunView, first_load,
 };
 #[cfg(feature = "io")]
 pub use flow::{
@@ -113,8 +112,8 @@ pub use flow::{
 };
 #[cfg(feature = "io")]
 pub use outbound::{
-    DialCx, DialEnv, Found, HostResolver, LookupIps, MeshName, NodeDialer, Outbound, OutboundInfo,
-    SockOpts, SocketFactory, Underlay, arrange, candidates,
+    DialCx, DialEnv, Found, HostResolver, LookupIps, MeshName, NameAnswer, NodeDialer, Outbound,
+    OutboundInfo, SockOpts, SocketFactory, Underlay, arrange, candidates,
 };
 pub use outbound_kind::OutboundKind;
 #[cfg(feature = "io")]

@@ -12,7 +12,7 @@ use concord_common::query_trail::traced;
 use concord_common::scripts::RuleScriptRequest;
 use concord_common::{
     Address, ConnStep, CoreError, FindProcessMode, Initiator, IpVersion, LookupIps, MeshName,
-    Network, Outbound, OutboundKind, RouteState, TunnelMode, Underlay,
+    NameAnswer, Network, Outbound, OutboundKind, RouteState, TunnelMode, Underlay,
 };
 use concord_group::{Outbounds, Resolved, Route, Touch};
 use concord_rules::{MatchCtx, RouteProgram, RuleRef, Run, Step};
@@ -77,7 +77,7 @@ pub(crate) enum MeshClaim {
     /// The address routing fixed for the dial, which the connection is reported with.
     Addr(IpAddr),
     /// The name, which only the network may answer.
-    Name(Arc<str>, Option<LookupIps>),
+    Name(Arc<str>, Option<NameAnswer>),
 }
 
 pub(crate) struct Decision {
@@ -357,9 +357,13 @@ async fn place_name(
     flow.timing.mark(ConnStep::DnsStart);
     let placed = mesh.place(&host, deadline).await;
     flow.timing.mark(ConnStep::DnsEnd);
-    let placed = placed.ok_or_else(|| name(None))?;
+    let placed = match placed {
+        Some(Ok(placed)) => placed,
+        Some(Err(err)) => return Err(name(Some(Err(Arc::new(err))))),
+        None => return Err(name(None)),
+    };
     let Some(ip) = pick_ip(&placed.ips).filter(|_| placed.outside) else {
-        return Err(name(Some(placed.ips)));
+        return Err(name(Some(Ok(placed.ips))));
     };
     flow.dst_ip = Some(ip);
     flow.ip_resolved = true;
@@ -369,8 +373,8 @@ async fn place_name(
 
 async fn route_mesh_name(host: &str, mesh: &dyn MeshClaims) -> io::Result<Option<Arc<str>>> {
     match resolve_name_claim(mesh, host, DNS_TIMEOUT).await {
-        // T4 (§13.7 ⑨): a tailnet name that stays Unsettled/Guarded past DNS_TIMEOUT routes to
-        // TAILSCALE (fail-closed) rather than leaking to DIRECT/MATCH.
+        // A name still unsettled or guarded at the timeout goes to TAILSCALE, which refuses it,
+        // rather than leaking to the rules.
         NameClaimOutcome::Claimed | NameClaimOutcome::TimedOut => Ok(Some(Arc::from(host))),
         NameClaimOutcome::Withdrawn => Err(Refused::error(
             io::ErrorKind::NotConnected,
@@ -755,12 +759,12 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn unsettled_name_past_dns_timeout_remains_claimed_t4() {
+    async fn unsettled_name_past_dns_timeout_remains_claimed() {
         let mesh = StuckUnsettledMesh;
         assert_eq!(
             route_mesh_name("db.corp.example", &mesh).await.unwrap(),
             Some(Arc::from("db.corp.example")),
-            "T4: name still Unsettled after DNS_TIMEOUT must remain claimed for TAILSCALE"
+            "a name still Unsettled after DNS_TIMEOUT must remain claimed for TAILSCALE"
         );
         assert_eq!(
             route_mesh_name("public.example", &mesh).await.unwrap(),

@@ -46,7 +46,11 @@ pub(crate) enum Source {
         /// The identities of `nodes`, in order of value.
         own: Box<[usize]>,
     },
-    Provider(Weak<ProxyProvider>),
+    Provider {
+        provider: Weak<ProxyProvider>,
+        /// Cancelled once the provider has nodes.
+        loaded: CancellationToken,
+    },
 }
 
 /// Distinct for every live node.
@@ -64,6 +68,13 @@ impl Source {
         Source::Static {
             nodes: nodes.into(),
             own,
+        }
+    }
+
+    pub(crate) fn provider(provider: Weak<ProxyProvider>) -> Self {
+        Source::Provider {
+            provider,
+            loaded: CancellationToken::new(),
         }
     }
 }
@@ -86,7 +97,6 @@ pub struct Check {
     base: Instant,
     last_touch: AtomicU64,
     kick: Notify,
-    loaded: CancellationToken,
     round: tokio::sync::Mutex<Memo>,
 }
 
@@ -123,7 +133,6 @@ impl Check {
             base: Instant::now(),
             last_touch: AtomicU64::new(0),
             kick: Notify::new(),
-            loaded: CancellationToken::new(),
             round: tokio::sync::Mutex::new(Memo::default()),
         })
     }
@@ -147,7 +156,9 @@ impl Check {
     }
 
     pub(crate) fn nodes_loaded(&self) {
-        self.loaded.cancel();
+        if let Source::Provider { loaded, .. } = &self.source {
+            loaded.cancel();
+        }
         if self.period().is_some() {
             self.kick.notify_one();
         }
@@ -168,8 +179,8 @@ impl Check {
             for check in group.checks() {
                 match &check.source {
                     Source::Static { nodes, .. } => pending.extend(nodes.iter().cloned()),
-                    Source::Provider(_) if check.loaded.is_cancelled() => {}
-                    Source::Provider(_) => loads.push(check.loaded.clone()),
+                    Source::Provider { loaded, .. } if loaded.is_cancelled() => {}
+                    Source::Provider { loaded, .. } => loads.push(loaded.clone()),
                 }
             }
         }
@@ -253,14 +264,14 @@ impl Check {
     pub fn version(&self) -> u32 {
         match &self.source {
             Source::Static { .. } => 0,
-            Source::Provider(provider) => provider.upgrade().map_or(0, |p| p.version()),
+            Source::Provider { provider, .. } => provider.upgrade().map_or(0, |p| p.version()),
         }
     }
 
     pub fn nodes(&self) -> (u32, Vec<Node>) {
         match &self.source {
             Source::Static { nodes, .. } => (0, nodes.to_vec()),
-            Source::Provider(provider) => match provider.upgrade() {
+            Source::Provider { provider, .. } => match provider.upgrade() {
                 Some(provider) => {
                     let snapshot = provider.nodes();
                     let nodes = snapshot
@@ -281,7 +292,7 @@ impl Check {
     pub(crate) fn static_list(&self) -> Option<&Arc<[Node]>> {
         match &self.source {
             Source::Static { nodes, .. } => Some(nodes),
-            Source::Provider(_) => None,
+            Source::Provider { .. } => None,
         }
     }
 
@@ -289,13 +300,15 @@ impl Check {
     pub(crate) fn covers(&self, node: &Node) -> bool {
         match (&self.source, node) {
             (Source::Static { own, .. }, node) => own.binary_search(&identity(node)).is_ok(),
-            (Source::Provider(provider), Node::Leaf(leaf)) => provider.upgrade().is_some_and(|p| {
-                let nodes = p.nodes();
-                nodes
-                    .get(leaf.name())
-                    .is_some_and(|own| Arc::ptr_eq(own, leaf))
-            }),
-            (Source::Provider(_), Node::Group(_)) => false,
+            (Source::Provider { provider, .. }, Node::Leaf(leaf)) => {
+                provider.upgrade().is_some_and(|p| {
+                    let nodes = p.nodes();
+                    nodes
+                        .get(leaf.name())
+                        .is_some_and(|own| Arc::ptr_eq(own, leaf))
+                })
+            }
+            (Source::Provider { .. }, Node::Group(_)) => false,
         }
     }
 

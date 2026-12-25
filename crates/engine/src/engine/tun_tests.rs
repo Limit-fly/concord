@@ -145,7 +145,7 @@ async fn an_inherited_start_is_admitted_only_between_init_and_shutdown() {
 async fn an_inherited_start_with_a_usable_device_holds_it_until_the_vpn_stops() {
     loopback_up();
     let (engine, _home) = android_initialized("rules:\n  - MATCH,DIRECT\n").await;
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     let (theirs, still_held) = adoptable().unwrap();
     engine
         .start_inherited_tun(theirs, inherited())
@@ -167,7 +167,7 @@ async fn an_inherited_start_with_a_usable_device_holds_it_until_the_vpn_stops() 
 async fn a_vpn_started_anew_does_not_listen_for_the_system_proxy_of_the_last() {
     loopback_up();
     let (engine, _home) = android_initialized("rules:\n  - MATCH,DIRECT\n").await;
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     let port = port_to_bind_later();
     let ticket = engine.life_ticket().unwrap();
     let entry = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
@@ -234,7 +234,7 @@ async fn set_up_with_held_close() -> (Arc<super::Engine>, u16, TempDir, Finished
     let port = port_to_bind_later();
     let (engine, home) =
         android_initialized(&format!("mixed-port: {port}\nrules:\n  - MATCH,DIRECT\n")).await;
-    engine.setup(setup_request()).await.unwrap();
+    engine.host_setup(setup_request()).await.unwrap();
     let (starting, gate) = gated(Op::Delete, 1);
     let finished = starting.finished();
     engine
@@ -338,7 +338,7 @@ async fn an_inherited_start_publishes_after_its_caller_leaves_even_on_replacemen
             published.has_changed().unwrap(),
             "running before start: {running}"
         );
-        assert!(published.borrow().running);
+        assert!(engine.read_standing().running);
         drop(state);
         engine.shutdown().await;
         assert!(!still_held(), "the device outlived the engine");

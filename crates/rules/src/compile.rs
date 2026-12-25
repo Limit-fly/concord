@@ -13,7 +13,7 @@ use concord_config::rule::{
 use indexmap::IndexMap;
 
 use crate::Behavior;
-use crate::eval::{GeoIpSource, Node, PortKind, ProcessMode, inbound_bit};
+use crate::eval::{Node, PortKind, ProcessMode, inbound_bit};
 use crate::geo::{GeoError, GeoFile};
 use crate::payload::cond_payload;
 use crate::program::{CompileEnv, CompileError, Demands, RouteProgram};
@@ -426,24 +426,13 @@ fn node_for_cond(
         Cond::GeoIp(country) | Cond::SrcGeoIp(country) => {
             let src = src || matches!(cond, Cond::SrcGeoIp(_));
             ip_view(cx, src, resolves && !src);
-            let country = country.to_lowercase();
             let (negate, country) = match country.strip_prefix('!') {
                 Some(rest) => (true, rest),
-                None => (false, country.as_str()),
-            };
-            let source = if country == "lan" {
-                GeoIpSource::Lan
-            } else {
-                cx.env
-                    .geo
-                    .ensure(GeoFile::Mmdb)
-                    .map_err(|err| loc.geo(err))?;
-                GeoIpSource::Mmdb
+                None => (false, &**country),
             };
             Node::GeoIp {
-                country: country.into(),
+                country: cx.env.geo.country(country).map_err(|err| loc.geo(err))?,
                 negate,
-                source,
                 src,
                 resolves: resolves && !src,
             }

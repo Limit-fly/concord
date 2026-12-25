@@ -33,11 +33,9 @@ use std::sync::Arc;
 pub use dialer::{RESPECT_RULES, UpstreamDialer, UpstreamLookup, UpstreamTunnel};
 pub use engine::{DnsMemory, Resolver, ResolverDeps};
 pub use fakeip::FakeIpPool;
-pub use hosts::{HostValue, Hosts};
-pub use matchers::{CidrSet, domain_matchers, ip_matchers};
+pub use matchers::{domain_matchers, ip_matchers};
 pub use msg::{Admission, admit};
 pub use query::{QueryError, QueryView, QuestionView, RecordView};
-pub use trie::{DomainSet, DomainTrie};
 
 #[derive(Debug, thiserror::Error)]
 pub enum DnsError {
@@ -69,10 +67,6 @@ pub trait IpMatch: Send + Sync {
     fn matches(&self, ip: IpAddr) -> bool;
 }
 
-pub trait GeoIpLookup: Send + Sync {
-    fn country_codes(&self, ip: IpAddr) -> Vec<String>;
-}
-
 /// The parts of the rule engine that DNS keys refer to by name: `geosite:`,
 /// `rule-set:` and `fallback-filter.geoip`. The engine implements it over the
 /// geo store and the provider handles, which are swapped on update.
@@ -81,7 +75,8 @@ pub trait RuleEnv: Send + Sync {
 
     fn domain_rule_set(&self, name: &str) -> Result<Arc<dyn DomainMatch>, RuleError>;
 
-    fn geoip(&self) -> Result<Arc<dyn GeoIpLookup>, RuleError>;
+    /// Matches the addresses in the country `code`; `lan` is the private ranges.
+    fn geoip(&self, code: &str) -> Result<Arc<dyn IpMatch>, RuleError>;
 
     fn ip_rule_set(&self, name: &str) -> Result<Arc<dyn IpMatch>, RuleError>;
 }
@@ -97,7 +92,7 @@ impl RuleEnv for NoRules {
         Err(format!("not found rule-set: {name}").into())
     }
 
-    fn geoip(&self) -> Result<Arc<dyn GeoIpLookup>, RuleError> {
+    fn geoip(&self, _: &str) -> Result<Arc<dyn IpMatch>, RuleError> {
         Err("GeoIP is not available".into())
     }
 

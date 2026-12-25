@@ -3,15 +3,14 @@ use std::sync::Arc;
 
 use arc_swap::ArcSwapOption;
 use concord_common::Tasks;
-use concord_common::exchange_query::ExchangeQuery;
 use concord_config::MitmDef;
 use concord_config::mitm::module::{Environment, ModuleInput};
 use concord_config::mitm::modules::AppliedModule;
 use concord_download::Fetcher;
 use concord_mitm::{
-    Body, CaError, CertificateInfo, EVENT_NETWORK_CHANGED, Exchange, ExchangeList, Limits,
-    LocalClock, Mitm, MitmEnv, ModuleView, QueryAnswer, RawConfig as MitmConfig, ScriptOutput,
-    Validation,
+    Body, CaError, CertificateInfo, EVENT_NETWORK_CHANGED, Exchange, ExchangeList, ExchangeQuery,
+    Limits, LocalClock, Mitm, MitmEnv, ModuleView, QueryAnswer, RawConfig as MitmConfig,
+    ScriptOutput, Validation,
 };
 use concord_platform::HomeDir;
 use concord_tls::TrustStore;
@@ -46,7 +45,7 @@ struct ActiveMitm {
     store: Arc<ResourceStore>,
 }
 
-/// Captured active MITM term bound to its own `HomeDir` snapshot at `setup_as` entry.
+/// Captured active MITM term bound to its own `HomeDir` snapshot as an apply is admitted.
 pub(crate) struct ActiveTerm(Arc<ActiveMitm>);
 
 impl ActiveTerm {
@@ -349,16 +348,6 @@ impl MitmService {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn pressure(&self) -> i32 {
-        i32::from(
-            self.active
-                .load()
-                .as_ref()
-                .map_or(0, |active| active.mitm.pressure_level()),
-        )
-    }
-
     pub(crate) fn set_capture(&self, on: bool) {
         let mut settings = concord_common::sync::lock(&self.settings);
         settings.capture = on;
@@ -373,42 +362,6 @@ impl MitmService {
         if let Some(active) = self.active.load_full() {
             active.mitm.set_trusted_ca(fingerprint);
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn interceptor(
-        &self,
-    ) -> Option<Arc<dyn concord_common::intercept::ConnInterceptor>> {
-        self.active
-            .load_full()
-            .map(|active| active.mitm.interceptor())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn resource_store(&self) -> Option<Arc<ResourceStore>> {
-        self.active.load_full().map(|active| active.store.clone())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn gate(&self) -> Arc<tokio::sync::Mutex<()>> {
-        self.gate.clone()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn current_mitm(&self) -> Option<Arc<Mitm>> {
-        self.active.load_full().map(|active| active.mitm.clone())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn capture_option(&self) -> bool {
-        concord_common::sync::lock(&self.settings).capture
-    }
-
-    #[cfg(test)]
-    pub(crate) fn trusted_ca_option(&self) -> Option<String> {
-        concord_common::sync::lock(&self.settings)
-            .trusted_ca
-            .clone()
     }
 
     pub(crate) fn network_changed(&self) {

@@ -1,4 +1,4 @@
-use concord_common::exchange_query::{ExchangeQuery, StatusClass};
+use concord_engine::mitm_types::{ExchangeQuery, StatusClass};
 
 use super::*;
 

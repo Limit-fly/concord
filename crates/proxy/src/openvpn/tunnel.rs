@@ -98,7 +98,7 @@ impl Tunnel {
         let (link, reader) = link::open(cx, egress, &config.server, config.tcp).await?;
         let link = Arc::new(link);
         let mut control = Control::new(config.clone(), link.clone(), reader);
-        let established = control.handshake(None).await?;
+        let established = control.handshake().await?;
         let push = &established.push;
         let shown = |nets: &[ipnetwork::IpNetwork]| {
             nets.iter()

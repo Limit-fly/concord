@@ -1,10 +1,8 @@
 use std::io;
-use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use async_trait::async_trait;
-use concord_common::mesh::{MeshClaims, MeshLogin, MeshStatus, NameClaim, Placed};
+use concord_common::mesh::{MeshLogin, MeshStatus};
 use concord_common::sync::lock;
 use concord_platform::Platform;
 use tokio::sync::watch;
@@ -197,7 +195,7 @@ impl TailnetSlot {
     /// Direct publication safe under `Mesh.current`: caller already revoked any previous gate in
     /// Step 2 (so `drain()` is unnecessary) and executes the returned `SlotDeferred` off-lock.
     /// A commit that holds to its candidate passes `refused`, recorded under the same lock when
-    /// the slot refuses, so a close that finishes right after it cannot drop it (rule M2).
+    /// the slot refuses, so a close that finishes right after it cannot drop it.
     pub(crate) fn apply_deferred(
         &self,
         event: SlotEvent<'_>,
@@ -221,7 +219,7 @@ impl TailnetSlot {
         self.split_outcome(outcome)
     }
 
-    /// Three-stage view publication (called off `Mesh.current` lock; `§13.7 ③.2`, 三审 3):
+    /// Three-stage view publication (called off `Mesh.current` lock):
     /// 1. Under `SlotInner.state`: apply transition, bump `rev`, store `node.rev` (`SeqCst`),
     ///    and capture the `PublishedView` snapshot bound to that exact `target_rev`.
     /// 2. Off `SlotInner.state`: call `node.drain()` so any synchronous FFI call that won an
@@ -285,12 +283,12 @@ impl TailnetSlot {
         attempt
     }
 
-    /// Atomic single-slot-lock decision for `StartCurrent` (`§13.7 ③.2/③.3`).
+    /// Atomic single-slot-lock decision for `Mesh::start_current`.
     pub(crate) fn prepare_start_current(&self, env: &DialEnv, opts: &SockOpts) -> SameSlotDecision {
         self.lock_state().prepare_start_current(env, opts)
     }
 
-    /// Atomic single-slot-lock decision for same-slot candidate commits (`§13.7 ③.1/③.2/③.3`).
+    /// Atomic single-slot-lock decision for same-slot candidate commits.
     pub(crate) fn prepare_same_slot_commit(
         &self,
         target: CommitTarget,
@@ -498,26 +496,6 @@ impl TailnetSlot {
         self.0.store.clone()
     }
 
-    pub(crate) fn name(&self, host: &str) -> NameClaim {
-        self.0.view.load().name(host)
-    }
-
-    pub(crate) fn addr(&self, ip: IpAddr) -> Option<Arc<str>> {
-        self.0.view.load().addr(ip)
-    }
-
-    pub(crate) fn subnet(&self, ip: IpAddr) -> Option<Arc<str>> {
-        self.0.view.load().subnet(ip)
-    }
-
-    pub(crate) fn has_subnets(&self) -> bool {
-        self.0.view.load().has_subnets()
-    }
-
-    pub(crate) fn completions(&self, host: &str) -> Vec<String> {
-        self.0.view.load().snapshot.claims.completions(host)
-    }
-
     #[cfg(test)]
     pub(crate) fn watch(&self) -> watch::Receiver<u64> {
         self.0.events.subscribe()
@@ -593,23 +571,6 @@ impl TailnetSlot {
         }
         let links = platform.local_prefixes();
         let _ = self.apply(SlotEvent::RefreshLinks { links: &links });
-    }
-
-    pub(crate) async fn settled(&self) {
-        let mut rx = self.0.events.subscribe();
-        #[cfg(any(test, feature = "test-support"))]
-        let mut counted = false;
-        while self.0.view.load().is_waiting() {
-            #[cfg(any(test, feature = "test-support"))]
-            if !counted {
-                counted = true;
-                self.0.settled_waiters.fetch_add(1, Ordering::SeqCst);
-                self.0.settled_waiter_notify.notify_waiters();
-            }
-            if rx.changed().await.is_err() {
-                return;
-            }
-        }
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -711,53 +672,4 @@ fn not_running(complaint: Option<String>) -> io::Error {
         None => "tailscale node is not running yet".into(),
     };
     io::Error::new(io::ErrorKind::TimedOut, msg)
-}
-
-pub(crate) struct ScopedClaims {
-    slot: TailnetSlot,
-}
-
-impl ScopedClaims {
-    pub(crate) fn new(slot: TailnetSlot) -> Self {
-        Self { slot }
-    }
-}
-
-#[async_trait]
-impl MeshClaims for ScopedClaims {
-    fn name(&self, host: &str) -> NameClaim {
-        self.slot.name(host)
-    }
-
-    fn addr(&self, ip: IpAddr) -> Option<Arc<str>> {
-        self.slot.addr(ip)
-    }
-
-    fn subnet(&self, ip: IpAddr) -> Option<Arc<str>> {
-        self.slot.subnet(ip)
-    }
-
-    fn has_subnets(&self) -> bool {
-        self.slot.has_subnets()
-    }
-
-    fn outside(&self, ip: IpAddr) -> bool {
-        self.slot.outside(ip)
-    }
-
-    async fn place(&self, host: &str, deadline: tokio::time::Instant) -> Option<Placed> {
-        self.slot.place(host, deadline).await
-    }
-
-    fn completions(&self, host: &str) -> Vec<String> {
-        self.slot.completions(host)
-    }
-
-    async fn answer(&self, host: &str, query: &[u8]) -> io::Result<Vec<u8>> {
-        self.slot.answer(host, query).await
-    }
-
-    async fn settled(&self) {
-        self.slot.settled().await;
-    }
 }

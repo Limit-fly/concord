@@ -64,7 +64,7 @@ impl Rig {
     }
 
     async fn apply(&self, spec: TailscaleSpec, udp: &[u16]) {
-        let plan = self.mesh.prepare(ReconcileGoal::EnsureRunning(spec)).await;
+        let plan = self.mesh.prepare(spec, CommitTarget::Running).await;
         let committed = plan.unwrap().with_inbound(self.probe.inbound(udp)).apply();
         assert_eq!(committed, Committed::Applied);
     }
@@ -199,7 +199,7 @@ async fn a_logout_revokes_before_the_node_is_asked_and_holds_plans_until_it_answ
 
     let spec = rig.spec("first").await;
     let mesh = rig.mesh.clone();
-    let waiting = mesh.prepare(ReconcileGoal::EnsureRunning(spec));
+    let waiting = mesh.prepare(spec, CommitTarget::Running);
     let mut waiting = std::pin::pin!(waiting);
     let early = tokio::time::timeout(Duration::from_millis(200), waiting.as_mut()).await;
     assert!(early.is_err(), "a plan was admitted during the logout");
@@ -252,7 +252,7 @@ async fn a_logout_the_node_has_not_answered_holds_plans_past_the_callers_deadlin
 
     let spec = rig.spec("first").await;
     let mesh = rig.mesh.clone();
-    let waiting = mesh.prepare(ReconcileGoal::EnsureRunning(spec));
+    let waiting = mesh.prepare(spec, CommitTarget::Running);
     let mut waiting = std::pin::pin!(waiting);
     let early = tokio::time::timeout(Duration::from_millis(200), waiting.as_mut()).await;
     assert!(

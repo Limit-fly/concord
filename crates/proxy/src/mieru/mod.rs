@@ -20,9 +20,7 @@ use std::io;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use concord_common::{
-    Address, BoxStream, DialCx, Outbound, OutboundInfo, OutboundKind, PacketSession, Tasks,
-};
+use concord_common::{Address, BoxStream, DialCx, Outbound, OutboundInfo, PacketSession, Tasks};
 use concord_config::protocol::mieru_credentials;
 use concord_config::proxy::{MieruOpts, ProxyDef};
 use rand::RngExt;
@@ -339,7 +337,12 @@ fn construct(def: &ProxyDef, opts: &MieruOpts, ctx: &BuildCtx) -> Result<Mieru, 
     let addr_port = ports.0;
     let egress = Egress::new(&def.name, &def.common);
     Ok(Mieru {
-        info: egress.info(OutboundKind::Mieru, &opts.server, addr_port, def.common.udp),
+        info: egress.info(
+            def.kind.outbound_kind(),
+            &opts.server,
+            addr_port,
+            def.common.udp,
+        ),
         egress,
         server: opts.server.clone(),
         ports,

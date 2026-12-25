@@ -1,17 +1,9 @@
-#![allow(
-    unsafe_code,
-    reason = "loads shared libraries, and stages them through libc and the Windows API"
-)]
-
-//! Loads one of the libraries Concord ships beside itself. A packaged Concord pins each to the
+//! Loads the library Concord ships beside itself. A packaged Concord pins it to the
 //! SHA-256 it was built with, as FlClash's Helper pins the Core it starts with privileges: a
 //! library swapped in beside the Core must not run in it. The bytes are checked, then loaded from
 //! where nobody else can change them: an anonymous memfd on Linux, elsewhere a directory made new
 //! for this process that only it may write.
-//!
-//! Which paths are tried is the caller's policy.
 
-use std::ffi::CStr;
 use std::fs;
 use std::io::{self, Write as _};
 use std::ops::Deref;
@@ -19,32 +11,20 @@ use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
-pub struct Spec {
-    pub file_name: &'static str,
-    /// Names this library's staging directories, and nothing else's: a load removes the ones
-    /// processes now gone left under it.
-    pub stage_prefix: &'static str,
-    pub memfd_name: &'static CStr,
-}
+use crate::LoadError;
 
-#[derive(Debug)]
-pub enum Error {
-    Mismatch {
-        path: String,
-        found: Option<String>,
-        pinned: &'static str,
-    },
-    Stage(String),
-}
+/// Nothing else may use it: a load removes the directories that processes now gone left under it.
+#[cfg(any(not(target_os = "linux"), test))]
+const STAGE_PREFIX: &str = "concord-tsnet-";
 
-pub struct Library {
+pub(crate) struct Dylib {
     lib: libloading::Library,
     /// glibc returns a loaded object for a name it has seen, and `/proc/self/fd/N` names whatever
     /// holds N now: a memfd closed here would hand the next one staged this library.
     _staged: Option<fs::File>,
 }
 
-impl Deref for Library {
+impl Deref for Dylib {
     type Target = libloading::Library;
 
     fn deref(&self) -> &libloading::Library {
@@ -52,22 +32,21 @@ impl Deref for Library {
     }
 }
 
-impl From<libloading::Library> for Library {
+impl From<libloading::Library> for Dylib {
     fn from(lib: libloading::Library) -> Self {
-        Library { lib, _staged: None }
+        Dylib { lib, _staged: None }
     }
 }
 
 /// An empty pin is what a build script leaves where it pins nothing.
-#[must_use]
-pub const fn pin(variable: Option<&str>) -> Option<&str> {
+pub(crate) const fn pin(variable: Option<&str>) -> Option<&str> {
     match variable {
         Some(pin) if !pin.is_empty() => Some(pin),
         _ => None,
     }
 }
-pub enum Opened {
-    Loaded(Library),
+pub(crate) enum Opened {
+    Loaded(Dylib),
     /// Nothing loadable at this path; the next candidate may have it.
     Missing(String),
 }
@@ -84,12 +63,11 @@ pub enum Opened {
 /// Loading runs the library's initialisers in this process, and unloading it its finalisers.
 /// `path` must be somewhere the caller trusts a library from, and `pinned` the hash of a library
 /// it trusts: a matching hash says only that the bytes are those.
-pub unsafe fn open(
-    spec: &Spec,
+pub(crate) unsafe fn open(
     path: &Path,
     pinned: Option<&'static str>,
     elevated: bool,
-) -> Result<Opened, Error> {
+) -> Result<Opened, LoadError> {
     let Some(pinned) = pinned else {
         // SAFETY: the caller vouches for `path`.
         return Ok(match unsafe { libloading::Library::new(path) } {
@@ -102,9 +80,9 @@ pub unsafe fn open(
         Err(err) => return Ok(Opened::Missing(format!("{}: {err}", path.display()))),
     };
     check(path, &bytes, pinned, elevated)?;
-    load(spec, &bytes)
+    load(&bytes)
         .map(Opened::Loaded)
-        .map_err(|err| Error::Stage(err.to_string()))
+        .map_err(|err| LoadError::Stage(err.to_string()))
 }
 
 fn read_file(path: &Path) -> io::Result<Vec<u8>> {
@@ -127,7 +105,7 @@ fn read_file(path: &Path) -> io::Result<Vec<u8>> {
 }
 
 /// Elevated, it keeps the hash it found to itself: the file may be one only root may read.
-fn check(path: &Path, bytes: &[u8], pinned: &'static str, elevated: bool) -> Result<(), Error> {
+fn check(path: &Path, bytes: &[u8], pinned: &'static str, elevated: bool) -> Result<(), LoadError> {
     let found: String = Sha256::digest(bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -135,7 +113,7 @@ fn check(path: &Path, bytes: &[u8], pinned: &'static str, elevated: bool) -> Res
     if found.eq_ignore_ascii_case(pinned) {
         return Ok(());
     }
-    Err(Error::Mismatch {
+    Err(LoadError::Mismatch {
         path: path.display().to_string(),
         found: (!elevated).then_some(found),
         pinned,
@@ -143,10 +121,10 @@ fn check(path: &Path, bytes: &[u8], pinned: &'static str, elevated: bool) -> Res
 }
 
 #[cfg(target_os = "linux")]
-fn load(spec: &Spec, bytes: &[u8]) -> io::Result<Library> {
+fn load(bytes: &[u8]) -> io::Result<Dylib> {
     use std::os::fd::{AsRawFd, FromRawFd};
     // SAFETY: a valid NUL-terminated name and flags; the result is checked below.
-    let fd = unsafe { libc::memfd_create(spec.memfd_name.as_ptr(), libc::MFD_CLOEXEC) };
+    let fd = unsafe { libc::memfd_create(c"concord-tsnet".as_ptr(), libc::MFD_CLOEXEC) };
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -156,20 +134,20 @@ fn load(spec: &Spec, bytes: &[u8]) -> io::Result<Library> {
     let path = format!("/proc/self/fd/{}", file.as_raw_fd());
     // SAFETY: as in `open`; the bytes are the checked library, which nobody else can reach.
     let lib = unsafe { libloading::Library::new(path) }.map_err(io::Error::other)?;
-    Ok(Library {
+    Ok(Dylib {
         lib,
         _staged: Some(file),
     })
 }
 
 #[cfg(not(target_os = "linux"))]
-fn load(spec: &Spec, bytes: &[u8]) -> io::Result<Library> {
+fn load(bytes: &[u8]) -> io::Result<Dylib> {
     let root = stage_root(concord_platform::is_setuid_elevated())?;
-    let copy = stage(spec, bytes, &root)?;
+    let copy = stage(bytes, &root)?;
     // SAFETY: as in `open`; the copy is the checked library in a directory only this process's
     // user may write.
     let lib = unsafe { libloading::Library::new(&copy) }.map_err(io::Error::other)?;
-    remove_stale(spec, &root, copy.parent());
+    remove_stale(&root, copy.parent());
     Ok(lib.into())
 }
 
@@ -241,17 +219,13 @@ fn trusted_root(dir: &Path) -> io::Result<std::path::PathBuf> {
 
 /// Writes the checked bytes into a directory made new for this process under `temp`.
 #[cfg(any(not(target_os = "linux"), test))]
-fn stage(spec: &Spec, bytes: &[u8], temp: &Path) -> io::Result<std::path::PathBuf> {
+fn stage(bytes: &[u8], temp: &Path) -> io::Result<std::path::PathBuf> {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_nanos());
-    let dir = temp.join(format!(
-        "{}{}-{stamp}",
-        spec.stage_prefix,
-        std::process::id()
-    ));
+    let dir = temp.join(format!("{STAGE_PREFIX}{}-{stamp}", std::process::id()));
     private_dir(&dir)?;
-    let copy = dir.join(spec.file_name);
+    let copy = dir.join(crate::LIBRARY_NAME);
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -266,7 +240,7 @@ fn stage(spec: &Spec, bytes: &[u8], temp: &Path) -> io::Result<std::path::PathBu
 /// Copies earlier starts left, once this one loaded its own (`keep`). A running process's copy
 /// stays: it may have staged it and not loaded it yet.
 #[cfg(any(not(target_os = "linux"), test))]
-fn remove_stale(spec: &Spec, temp: &Path, keep: Option<&Path>) {
+fn remove_stale(temp: &Path, keep: Option<&Path>) {
     let Ok(entries) = fs::read_dir(temp) else {
         return;
     };
@@ -274,7 +248,7 @@ fn remove_stale(spec: &Spec, temp: &Path, keep: Option<&Path>) {
         let abandoned = entry
             .file_name()
             .to_str()
-            .and_then(|name| name.strip_prefix(spec.stage_prefix))
+            .and_then(|name| name.strip_prefix(STAGE_PREFIX))
             .is_some_and(|rest| !staged_by_another_running_process(rest));
         if abandoned && Some(entry.path().as_path()) != keep && owned(&entry.path()) {
             let _ = fs::remove_dir_all(entry.path());
@@ -384,12 +358,7 @@ fn private_dir(dir: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const SPEC: Spec = Spec {
-        file_name: "libsample.so",
-        stage_prefix: "concord-sample-",
-        memfd_name: c"concord-sample",
-    };
+    use crate::LIBRARY_NAME;
 
     #[test]
     fn what_the_build_script_leaves_empty_is_no_pin() {
@@ -421,7 +390,7 @@ mod tests {
         };
         let which = |path: &Path, pin: &'static str| {
             // SAFETY: the library was compiled above from a source with no initialisers.
-            let opened = unsafe { open(&SPEC, path, Some(pin), false) };
+            let opened = unsafe { open(path, Some(pin), false) };
             let Ok(Opened::Loaded(lib)) = opened else {
                 panic!("{} did not load", path.display());
             };
@@ -446,8 +415,8 @@ mod tests {
         let pin = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
         for elevated in [false, true] {
             // SAFETY: the file is no library, so nothing in it can run.
-            let opened = unsafe { open(&SPEC, &path, Some(pin), elevated) };
-            let Err(Error::Mismatch { found, .. }) = opened else {
+            let opened = unsafe { open(&path, Some(pin), elevated) };
+            let Err(LoadError::Mismatch { found, .. }) = opened else {
                 panic!("the pin was not held against the file");
             };
             assert_eq!(found.is_some(), !elevated);
@@ -523,18 +492,16 @@ mod tests {
     #[test]
     fn a_copy_lands_in_a_fresh_private_directory_and_old_ones_go_once_it_is_loaded() {
         let temp = tempfile::tempdir().unwrap();
-        let stale = temp
-            .path()
-            .join(format!("{}{}-1", SPEC.stage_prefix, i32::MAX));
+        let stale = temp.path().join(format!("{STAGE_PREFIX}{}-1", i32::MAX));
         fs::create_dir(&stale).unwrap();
-        fs::write(stale.join(SPEC.file_name), b"old").unwrap();
+        fs::write(stale.join(LIBRARY_NAME), b"old").unwrap();
         let unrelated = temp.path().join("concord-other-1");
         fs::create_dir(&unrelated).unwrap();
 
-        let copy = stage(&SPEC, b"library", temp.path()).unwrap();
+        let copy = stage(b"library", temp.path()).unwrap();
         assert_eq!(fs::read(&copy).unwrap(), b"library");
         assert!(stale.exists(), "a copy goes only once this one is loaded");
-        remove_stale(&SPEC, temp.path(), copy.parent());
+        remove_stale(temp.path(), copy.parent());
         assert!(!stale.exists() && unrelated.exists() && copy.exists());
         #[cfg(unix)]
         {
@@ -547,9 +514,9 @@ mod tests {
             let file_mode = fs::metadata(&copy).unwrap().permissions().mode();
             assert_eq!(file_mode & 0o777, 0o500);
         }
-        let again = stage(&SPEC, b"again", temp.path()).unwrap();
+        let again = stage(b"again", temp.path()).unwrap();
         assert!(copy.exists(), "staging leaves another start's copy alone");
-        remove_stale(&SPEC, temp.path(), again.parent());
+        remove_stale(temp.path(), again.parent());
         assert!(!copy.exists() && again.exists());
     }
 
@@ -558,10 +525,10 @@ mod tests {
         use std::io::{BufRead as _, BufReader, Read as _};
         use std::process::{Command, Stdio};
 
-        const ROOT: &str = "CONCORD_DYLIB_TEST_STAGE_ROOT";
+        const ROOT: &str = "CONCORD_TSNET_TEST_STAGE_ROOT";
         const STAGED: &str = "staged";
         if let Some(root) = std::env::var_os(ROOT) {
-            let copy = stage(&SPEC, b"theirs", Path::new(&root)).unwrap();
+            let copy = stage(b"theirs", Path::new(&root)).unwrap();
             println!("\n{STAGED}");
             io::stdin().read_exact(&mut [0]).unwrap();
             assert_eq!(fs::read(&copy).unwrap(), b"theirs");
@@ -590,14 +557,14 @@ mod tests {
             );
         }
 
-        let own = stage(&SPEC, b"ours", temp.path()).unwrap();
-        remove_stale(&SPEC, temp.path(), own.parent());
+        let own = stage(b"ours", temp.path()).unwrap();
+        remove_stale(temp.path(), own.parent());
         other.stdin.take().unwrap().write_all(&[0]).unwrap();
         out.read_to_string(&mut line).unwrap();
         assert!(other.wait().unwrap().success(), "{line}");
 
         assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 2);
-        remove_stale(&SPEC, temp.path(), own.parent());
+        remove_stale(temp.path(), own.parent());
         let left: Vec<_> = fs::read_dir(temp.path())
             .unwrap()
             .map(|entry| entry.unwrap().path())

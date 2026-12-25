@@ -1312,7 +1312,7 @@ async fn config_apply_rejection_preserves_budget_exceeded_source() {
         .set_len(DEFAULT_GEO_LIMIT + 1)
         .unwrap();
     let geo_err = engine
-        .setup(crate::SetupRequest {
+        .host_setup(crate::SetupRequest {
             source: crate::ProfileSource::Working,
             selected: Default::default(),
             options: Default::default(),

@@ -34,7 +34,6 @@ use crate::route::RouteCounters;
 use crate::trust::TrustCache;
 
 mod candidate;
-mod commit;
 #[cfg(test)]
 pub(crate) mod commit_tests;
 mod config;
@@ -45,6 +44,7 @@ mod events;
 #[cfg(test)]
 mod fetch_tests;
 mod install;
+mod life;
 mod lifecycle;
 #[cfg(test)]
 mod lifecycle_tests;
@@ -79,13 +79,13 @@ use tun::TunDevice;
 mod update;
 mod views;
 
-pub use crate::accepted::{ControllerPatch, GeneralPatch, SavedController, TunPatch};
+pub use crate::accepted::{ControllerPatch, GeneralPatch, GeoPatch, SavedController, TunPatch};
 pub use peer_ports::PeerAdmission;
 pub use providers::ListedProxyProvider;
-pub use update::is_geox_key;
 
-pub use commit::LifeTicket;
-pub(crate) use commit::{Claim, Lifecycle};
+pub use life::LifeTicket;
+pub(crate) use life::{Claim, Lifecycle};
+pub(crate) use lifecycle::same_home;
 pub use mitm::{
     ConnectionExchanges, FailureReason, FetchFailure, MitmService, ModuleStatus, ResourceState,
     ResourceStatus,
@@ -94,7 +94,6 @@ pub use providers::Providers;
 pub use proxies::SelectFailure;
 pub use status::Standing;
 pub use update::UpdateRequest;
-pub(crate) use update::same_home;
 
 pub struct EngineConfig {
     pub sink: Arc<dyn EventSink>,
@@ -147,6 +146,7 @@ pub struct ProfileFile {
     home: Arc<HomeDir>,
 }
 
+#[derive(Debug)]
 pub struct Installed {
     pub warnings: Vec<crate::views::WarningView>,
     pub digest: Option<String>,
@@ -158,29 +158,11 @@ pub struct SetupRequest {
     pub options: CoreOptions,
 }
 
-fn keep_listener_settings(
-    next: &mut concord_config::general::General,
-    current: &concord_config::general::General,
-) {
-    next.port = current.port;
-    next.socks_port = current.socks_port;
-    next.mixed_port = current.mixed_port;
-    next.redir_port = current.redir_port;
-    next.tproxy_port = current.tproxy_port;
-    next.allow_lan = current.allow_lan;
-    next.bind_address.clone_from(&current.bind_address);
-    next.lan_allowed_ips.clone_from(&current.lan_allowed_ips);
-    next.lan_disallowed_ips
-        .clone_from(&current.lan_disallowed_ips);
-    next.skip_auth_prefixes
-        .clone_from(&current.skip_auth_prefixes);
-}
-
 /// How a commit a request handed over ended.
 pub enum Outcome<'a> {
     Installed {
         general: &'a concord_config::general::General,
-        external_ui: Option<&'a concord_platform::file_server::ServedDir>,
+        external_ui: Option<&'a concord_net::file_server::ServedDir>,
     },
     /// The commit stopped before it installed anything.
     Failed(&'a Failure),
@@ -248,24 +230,13 @@ pub(crate) const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 impl Engine {
     /// Call inside the runtime that should carry the flows.
     pub fn new(config: EngineConfig) -> Arc<Self> {
-        Self::build(config, None)
-    }
-
-    /// For integration tests only: like [`Engine::new`], joined to a network whose claims the
-    /// test writes.
-    #[doc(hidden)]
-    pub fn with_mesh(config: EngineConfig, mesh: Arc<dyn MeshClaims>) -> Arc<Self> {
-        Self::build(config, Some(mesh))
+        Self::build_with(config, None, concord_mesh::Mesh::new)
     }
 
     /// The device's mesh controller for `mesh.*` status, watch, and runtime controls.
     /// Always available: reports `Stopped` when `mesh.tailscale` is not enabled.
     pub fn mesh_control(&self) -> Arc<dyn MeshControl> {
         self.env.mesh.clone()
-    }
-
-    fn build(config: EngineConfig, mesh: Option<Arc<dyn MeshClaims>>) -> Arc<Self> {
-        Self::build_with(config, mesh, concord_mesh::Mesh::new)
     }
 
     pub(crate) fn build_with(
@@ -397,9 +368,7 @@ impl Engine {
         &self,
         read: impl FnOnce(&HomeDir) -> T + Send + 'static,
     ) -> Result<(Arc<HomeDir>, T), Failure> {
-        let home = self
-            .home()
-            .ok_or_else(|| Failure::core("the engine is not initialized"))?;
+        let home = self.home().ok_or_else(|| Failure::core(NOT_INITIALIZED))?;
         let reader = home.clone();
         let read = self
             .env
@@ -435,10 +404,6 @@ impl Engine {
 
     pub fn mitm(&self) -> &MitmService {
         &self.mitm
-    }
-    #[cfg(test)]
-    pub(crate) fn task_count(&self) -> usize {
-        self.tasks.len()
     }
     pub fn is_initialized(&self) -> bool {
         self.life.is_initialized()

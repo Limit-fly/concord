@@ -8,7 +8,7 @@ use futures_util::FutureExt;
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 
-use super::commit::{Claim, Stage};
+use super::life::{Claim, Stage};
 use super::lifecycle_tests::wait_for_clone;
 use super::tests::{MOVED_TUN, STORED_FAKE_IP, running, setup_request};
 use super::*;
@@ -133,7 +133,14 @@ async fn a_setup_ticketed_before_a_restart_is_refused_after_it() {
         .unwrap();
 
     let applied = engine
-        .setup_with(ticket, Origin::Host, setup_request(), None, None)
+        .setup(
+            ticket,
+            Origin::Host,
+            setup_request(),
+            None,
+            None,
+            crate::PeerAdmission::default(),
+        )
         .await;
     assert!(
         matches!(applied, Err(Failure::EngineBusy("shutting_down"))),
@@ -154,7 +161,14 @@ async fn a_ticket_from_another_engine_at_the_same_epoch_is_refused() {
     assert_eq!(foreign, other.life_ticket().unwrap());
 
     let applied = engine
-        .setup_with(foreign, Origin::Host, setup_request(), None, None)
+        .setup(
+            foreign,
+            Origin::Host,
+            setup_request(),
+            None,
+            None,
+            crate::PeerAdmission::default(),
+        )
         .await;
     assert!(
         format!("{applied:?}").contains("another engine"),
@@ -170,7 +184,7 @@ async fn a_shutdown_dropped_while_an_init_waits_still_ends_that_lifetime() {
     let held = engine.config.changes.lock().await;
     let setup = tokio::spawn({
         let engine = engine.clone();
-        async move { engine.setup(setup_request()).await }
+        async move { engine.host_setup(setup_request()).await }
     });
     until("the setup did not take the config", || {
         engine.config.turn.try_lock().is_err()
@@ -234,7 +248,6 @@ async fn a_shutdown_whose_caller_goes_away_still_tears_down() {
     timeout(PATIENCE, engine.shutdown()).await.unwrap();
     assert_eq!(engine.life.stage(), Stage::Closed);
     assert!(standing.has_changed().unwrap());
-    assert!(!standing.borrow().initialized);
     assert!(!engine.is_initialized());
     drop(std::net::TcpListener::bind(("127.0.0.1", port)).expect("the listener was closed"));
 }
@@ -255,7 +268,7 @@ async fn a_setup_whose_caller_goes_away_still_hands_its_callback_the_installed_l
             });
             let ticket = engine.life_ticket()?;
             engine
-                .setup_with(
+                .setup(
                     ticket,
                     Origin::Host,
                     SetupRequest {
@@ -264,6 +277,7 @@ async fn a_setup_whose_caller_goes_away_still_hands_its_callback_the_installed_l
                     },
                     None,
                     Some(on_committed),
+                    crate::PeerAdmission::default(),
                 )
                 .await
         }
@@ -335,12 +349,13 @@ async fn a_commit_settles_before_the_old_saver_has_written() {
             });
             let ticket = engine.life_ticket()?;
             engine
-                .setup_with(
+                .setup(
                     ticket,
                     Origin::Host,
                     setup_request(),
                     None,
                     Some(on_committed),
+                    crate::PeerAdmission::default(),
                 )
                 .await
         }
@@ -415,7 +430,7 @@ async fn an_init_waits_for_the_commit_holding_the_config_and_then_switches_home(
     std::fs::write(&profile, format!("{MOVED_TUN}{config}")).unwrap();
     let setup = tokio::spawn({
         let engine = engine.clone();
-        async move { engine.setup(setup_request()).await }
+        async move { engine.host_setup(setup_request()).await }
     });
     until("the setup did not install its runtime", || {
         !Arc::ptr_eq(&engine.runtime().unwrap(), &old_runtime)
@@ -631,7 +646,7 @@ async fn delay_tests_keep_the_unified_delay_in_force_until_a_change_to_it_is_acc
     std::fs::remove_file(&header).unwrap();
     std::fs::create_dir(&header).unwrap();
     let refused = engine
-        .setup(SetupRequest {
+        .host_setup(SetupRequest {
             source: ProfileSource::Text("rules:\n  - MATCH,DIRECT\n".into()),
             ..setup_request()
         })
@@ -652,9 +667,8 @@ async fn delay_tests_keep_the_unified_delay_in_force_until_a_change_to_it_is_acc
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_shutdown_takes_back_the_fault_of_a_tun_that_did_not_come_up() {
     let (engine, _, _home) = running("rules:\n  - MATCH,DIRECT\n").await;
-    let standing = engine.standing();
     let faulted = || {
-        let faults = &standing.borrow().faults;
+        let faults = engine.read_standing().faults;
         faults.iter().any(|f| f.service == crate::Service::Tun)
     };
     let started = engine.start_named_tun(Some(NO_DEVICE.into())).await;
@@ -680,7 +694,7 @@ async fn a_system_dns_update_during_an_install_reaches_the_runtime_it_installs()
             source: ProfileSource::Text(text.to_vec()),
             ..setup_request()
         };
-        async move { engine.setup(request).await }
+        async move { engine.host_setup(request).await }
     });
     // Saved once the runtime is built, with the install still to come.
     until("the commit did not save the profile", || {

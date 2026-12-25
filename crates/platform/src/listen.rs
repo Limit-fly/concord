@@ -35,7 +35,6 @@ pub fn bind_wildcard<T>(
     }
 }
 
-/// Listens on every interface, for both families.
 pub fn listen_wildcard(port: u16) -> io::Result<TcpListener> {
     bind_wildcard(port, |addr| {
         let socket = Socket::new(Domain::for_address(addr), Type::STREAM, None)?;
@@ -47,7 +46,6 @@ pub fn listen_wildcard(port: u16) -> io::Result<TcpListener> {
     })
 }
 
-/// Accepts until it is dropped; `name` says in the log whose listener fails.
 pub async fn accept_loop<T, Fut>(
     name: &str,
     mut accept: impl FnMut() -> Fut,
@@ -89,6 +87,16 @@ pub(crate) fn is_lost_connection(err: &io::Error) -> bool {
         io::ErrorKind::NetworkDown => true,
         _ => is_pending_errno(err),
     }
+}
+
+/// Errors of a UDP receive that belong to one datagram, not to the socket. Windows fails the
+/// receive of one longer than the buffer, which others cut short.
+pub fn is_lost_datagram(err: &io::Error) -> bool {
+    #[cfg(windows)]
+    if err.raw_os_error() == Some(windows_sys::Win32::Networking::WinSock::WSAEMSGSIZE) {
+        return true;
+    }
+    is_lost_connection(err)
 }
 
 /// By errno, as `EOPNOTSUPP` shares the `Unsupported` kind with `ENOSYS`, which keeps backing off.

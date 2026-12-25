@@ -8,13 +8,14 @@ use arc_swap::ArcSwap;
 use async_trait::async_trait;
 use concord_common::{Address, BoxStream, CoreError, DialCx, NodeDialer, PacketSession};
 use concord_config::ConfigError;
+use concord_config::builtin::Builtin;
 use concord_config::group::{GroupDef, GroupKind, LbStrategy};
 use concord_config::members::Selection;
 use concord_config::profile::Profile;
 
 use super::{Entry, Outbounds, PickCache};
 use crate::check::{Check, CheckParams, Source};
-use crate::deps::{Builtin, DEFAULT_TEST_TIMEOUT, GroupDeps};
+use crate::deps::{DEFAULT_TEST_TIMEOUT, GroupDeps};
 use crate::error::GroupError;
 use crate::group::{Group, GroupParts, Policy};
 use crate::health::StatusRanges;
@@ -214,7 +215,7 @@ impl Builder<'_> {
             expected_text: def.expected_status.clone(),
             expected,
             disable_udp: def.disable_udp,
-            hidden: def.hidden || def.builtin_global,
+            hidden: def.hidden,
             icon: def.icon.clone(),
             empty_fallback: empty_fallback.leaf,
             explicit_fallback: empty_fallback.explicit,
@@ -247,27 +248,13 @@ impl Outbounds {
         let factory = deps.factory.clone();
         let mut table: HashMap<Arc<str>, Entry> = HashMap::new();
         let mut node_order: Vec<Arc<str>> = Vec::new();
-        for (name, which) in [
-            ("DIRECT", Builtin::Direct),
-            ("REJECT", Builtin::Reject),
-            ("REJECT-DROP", Builtin::RejectDrop),
-            ("COMPATIBLE", Builtin::Compatible),
-            ("PASS", Builtin::Pass),
-            ("PASS-RULE", Builtin::PassRule),
-        ] {
-            let name: Arc<str> = Arc::from(name);
+        for which in Builtin::LISTED.into_iter().chain(Builtin::replies()) {
             table.insert(
-                name.clone(),
+                Arc::from(which.name()),
                 Entry::Leaf(Leaf::new(factory.builtin(which), None)),
             );
-            node_order.push(name);
         }
-        for name in concord_config::builtin::REJECT_REPLIES {
-            table.insert(
-                Arc::from(name),
-                Entry::Leaf(Leaf::new(factory.builtin(Builtin::RejectReply(name)), None)),
-            );
-        }
+        node_order.extend(Builtin::LISTED.map(|which| Arc::from(which.name())));
         for outbound in deps.extra_builtins {
             let name = outbound.info().name.clone();
             table.insert(name.clone(), Entry::Leaf(Leaf::new(outbound, None)));

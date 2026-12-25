@@ -12,7 +12,8 @@ use std::time::Duration;
 use concord_common::sync::lock;
 use concord_common::{CoreEvent, CoreOptions, EventSink, ResourcePhase, ResourceUpdate};
 use concord_engine::{
-    Engine, EngineConfig, Failure, GeneralPatch, ProxyView, SetupRequest, UpdateRequest,
+    Engine, EngineConfig, Failure, GeneralPatch, ProviderHolds, ProxyView, SetupRequest,
+    UpdateRequest, VehicleType,
 };
 use concord_platform::{NativePlatform, Platform};
 use concord_test_support::{eventually, notified_until, port_to_bind_later, tcp_echo, udp_echo};
@@ -364,7 +365,7 @@ impl Rig {
 
     fn kind(&self, name: &str) -> &'static str {
         match self.proxy(name) {
-            ProxyView::Group(group) => group.kind,
+            ProxyView::Group(group) => group.kind.display_name(),
             ProxyView::Node(node) => node.kind,
         }
     }
@@ -432,7 +433,7 @@ impl Rig {
         let text = format!("mixed-port: {}\n{config}", self.mixed);
         std::fs::write(self.home.path().join("config.yaml"), text).unwrap();
         self.engine
-            .setup(SetupRequest {
+            .host_setup(SetupRequest {
                 source: concord_engine::ProfileSource::Working,
                 selected,
                 options,
@@ -736,8 +737,8 @@ async fn providers_load_over_the_tunnel_and_update_on_request() {
         .collect();
     assert_eq!(names, ["local", "sub"]);
     let rule = rig.engine.providers().get("local").unwrap();
-    assert_eq!(rule.kind, "Rule");
-    assert_eq!(rule.vehicle_type, "HTTP");
+    assert!(matches!(rule.holds, ProviderHolds::Rules { .. }));
+    assert_eq!(rule.vehicle, VehicleType::Http);
     assert_eq!(rule.count, 1);
     assert!(rig.home.path().join("rules/r.txt").is_file());
     assert_eq!(rig.selected("G").as_deref(), Some("fetched"));

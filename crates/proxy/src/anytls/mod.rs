@@ -19,9 +19,7 @@ use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use async_trait::async_trait;
-use concord_common::{
-    Address, BoxStream, DialCx, Outbound, OutboundInfo, OutboundKind, PacketSession,
-};
+use concord_common::{Address, BoxStream, DialCx, Outbound, OutboundInfo, PacketSession};
 use concord_config::proxy::{AnyTlsOpts, ProxyDef};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
@@ -179,7 +177,7 @@ fn build_node(
     password.copy_from_slice(&Sha256::digest(opts.password.as_bytes()));
     Ok(Arc::new(AnyTls {
         info: link.egress.info(
-            OutboundKind::AnyTls,
+            def.kind.outbound_kind(),
             &opts.server,
             opts.port,
             def.common.udp,
