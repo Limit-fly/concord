@@ -1004,7 +1004,10 @@ async fn exercise_oversized_rule_cache_warning() {
     let home = Arc::new(HomeDir::new(dir.path()));
     let events = Arc::new(Events(Mutex::new(Vec::new())));
     let sink: Arc<dyn EventSink> = events.clone();
-    let route = Arc::new(crate::route::RouteCounters::new(sink.clone()));
+    let route = Arc::new(crate::route::RouteCounters::new(
+        sink.clone(),
+        Default::default(),
+    ));
     let geo_store = Arc::new(GeoStore::new(dir.path()));
     let geo = crate::resources::GeoUpdater::new(
         geo_store,

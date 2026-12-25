@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use concord_common::sync::lock;
-use concord_common::{HostResolver, Initiator, IpVersion};
+use concord_common::{CoreEvent, EventSink, HostResolver, Initiator, IpVersion, RouteView};
 use concord_test_support::port_to_bind_later;
 use concord_tun::route::Op;
 use concord_tun::route::fake::{Gate, Recorder};
@@ -206,9 +206,28 @@ async fn set_up_with_held_close() -> (Arc<super::Engine>, u16, TempDir, Finished
     (engine, port, home, finished, gate)
 }
 
+struct PanicsOnRoute;
+
+impl EventSink for PanicsOnRoute {
+    fn enabled(&self) -> bool {
+        true
+    }
+
+    fn publish(&self, _: CoreEvent) {}
+
+    fn enqueue_route(&self, _: RouteView) -> Option<Box<dyn FnOnce() + Send>> {
+        panic!("the route sink panicked")
+    }
+}
+
 async fn android_initialized(profile: &str) -> (Arc<super::Engine>, TempDir) {
+    android_with(quiet_config().sink, profile).await
+}
+
+async fn android_with(sink: Arc<dyn EventSink>, profile: &str) -> (Arc<super::Engine>, TempDir) {
     let engine = super::Engine::new(super::EngineConfig {
         host: crate::HostProfile::android(),
+        sink,
         ..quiet_config()
     });
     let home = tempfile::tempdir().unwrap();
@@ -220,7 +239,7 @@ async fn android_initialized(profile: &str) -> (Arc<super::Engine>, TempDir) {
     (engine, home)
 }
 
-async fn settled(engine: &super::Engine) -> tokio::sync::MutexGuard<'_, Option<Applied>> {
+async fn settled(engine: &super::Engine) -> tokio::sync::MutexGuard<'_, super::Exclusive> {
     tokio::time::timeout(Duration::from_secs(30), engine.state.lock())
         .await
         .expect("the handed-over work never released the config")
@@ -257,8 +276,7 @@ async fn an_inherited_start_publishes_after_its_caller_leaves_even_on_replacemen
             engine.start_listeners().await;
         }
         assert_eq!(accepts(port).await, running);
-        let (events, mut published) = tokio::sync::mpsc::unbounded_channel();
-        engine.observe_lifecycle(move || events.send(()).unwrap());
+        let published = engine.standing();
         let (theirs, still_held) = adoptable().unwrap();
         tokio::select! {
             biased;
@@ -273,12 +291,11 @@ async fn an_inherited_start_publishes_after_its_caller_leaves_even_on_replacemen
         assert!(accepts(port).await, "the listeners did not start");
         assert!(old.wait().now_or_never().is_some());
         assert!(engine.is_running());
-        assert_eq!(
-            published.try_recv(),
-            Ok(()),
+        assert!(
+            published.has_changed().unwrap(),
             "running before start: {running}"
         );
-        assert!(published.is_empty());
+        assert!(published.borrow().running);
         drop(state);
         engine.shutdown().await;
         assert!(!still_held(), "the device outlived the engine");
@@ -315,30 +332,28 @@ async fn a_vpn_stop_whose_caller_leaves_still_stops_the_engine() {
 )]
 async fn a_panic_in_a_handed_over_inherited_start_reaches_its_caller() {
     loopback_up();
-    let (engine, _home) = android_initialized("").await;
-    engine.observe_lifecycle(|| panic!("the observer panicked"));
+    let (engine, _home) = android_with(Arc::new(PanicsOnRoute), "").await;
+    engine.watch_route(true);
     let (theirs, _held) = adoptable().unwrap();
     let caller = tokio::spawn({
         let engine = Arc::clone(&engine);
         async move { engine.start_inherited_tun(theirs, inherited()).await }
     });
     assert!(caller.await.is_err_and(|err| err.is_panic()));
-    engine.observe_lifecycle(|| {});
     engine.shutdown().await;
 }
 
 #[tokio::test]
 async fn a_panic_in_a_handed_over_vpn_stop_reaches_its_caller() {
-    let (engine, _home) = android_initialized("").await;
+    let (engine, _home) = android_with(Arc::new(PanicsOnRoute), "").await;
     let ticket = engine.life_ticket().unwrap();
     engine.start_listeners_with(ticket).await.unwrap();
-    engine.observe_lifecycle(|| panic!("the observer panicked"));
+    engine.watch_route(true);
     let caller = tokio::spawn({
         let engine = Arc::clone(&engine);
         async move { engine.stop_vpn_tun().await }
     });
     assert!(caller.await.is_err_and(|err| err.is_panic()));
-    engine.observe_lifecycle(|| {});
     engine.shutdown().await;
 }
 
@@ -536,7 +551,7 @@ async fn the_system_servers_are_read_again_once_a_tun_has_stopped() {
     reads_the_system_servers_again(true, async |engine, platform| {
         {
             let mut state = engine.state.lock().await;
-            let applied: &mut Applied = state.as_mut().unwrap();
+            let applied: &mut Applied = state.applied.as_mut().unwrap();
             applied.tun.enable = false;
             applied.tun.device = "stopped".into();
             engine.reconcile_tun(applied).await;

@@ -1,14 +1,12 @@
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use concord_common::BoxStream;
-use concord_common::sync::lock;
 use concord_group::Outbounds;
 use concord_inbound::{ListenSpec, TlsDialer, TlsFuture};
 use concord_tls::{TlsConnector, TlsOptions, TrustStore};
 
-use super::Engine;
+use super::{Engine, Exclusive, HostCredential};
 use crate::LifeTicket;
 use crate::TunOwner;
 use crate::apply::{Applied, listen_spec};
@@ -48,10 +46,10 @@ impl Engine {
     /// check or provider load, which may resolve through it.
     pub(super) async fn sync_dns_server(
         &self,
+        server: &mut Option<DnsServer>,
         applied: &Applied,
         runtime: &Arc<concord_tunnel::Runtime>,
     ) {
-        let mut server = self.dns_server.lock().await;
         let (address, mark) = (applied.dns_listen.as_str(), applied.dns_listen_mark);
         if let Some(running) = server.as_ref() {
             if running.address() == address && running.mark() == mark {
@@ -90,29 +88,24 @@ impl Engine {
         }
     }
 
-    /// What the listeners take of `applied`, with the host's loopback credential.
-    fn listen_spec_of(&self, applied: &Applied) -> ListenSpec {
-        ListenSpec {
-            host_credential: lock(&self.host_credential).clone(),
-            ..listen_spec(&applied.general)
-        }
-    }
-
     /// `updateListeners`: nothing happens until the host has asked the core to run.
-    pub(super) async fn reconcile_listeners(&self, applied: &Applied) {
-        self.hand_over_listeners(applied).await;
-        if self.running.load(Ordering::SeqCst) && self.shared.host.tun == TunOwner::Core {
+    pub(super) async fn reconcile_listeners(&self, applied: &Applied, credential: &HostCredential) {
+        self.hand_over_listeners(applied, credential).await;
+        if self.is_running() && self.shared.host.tun == TunOwner::Core {
             self.reconcile_tun(applied).await;
         }
     }
 
     /// Moves the proxy listeners to what `applied` asks for, once the host has asked the core to
     /// run: the ports it drops stop admitting before what it admits is in force on the rest.
-    pub(super) async fn hand_over_listeners(&self, applied: &Applied) {
-        if !self.running.load(Ordering::SeqCst) {
+    pub(super) async fn hand_over_listeners(&self, applied: &Applied, credential: &HostCredential) {
+        if !self.is_running() {
             return;
         }
-        let spec = self.listen_spec_of(applied);
+        let spec = ListenSpec {
+            host_credential: credential.clone(),
+            ..listen_spec(&applied.general)
+        };
         let handler = Arc::new(self.shared.tunnel.clone());
         let errors = self
             .listeners
@@ -185,9 +178,9 @@ impl Engine {
         .await
     }
 
-    pub(super) async fn start_admitted(&self, state: &Option<Applied>) {
+    pub(super) async fn start_admitted(&self, state: &Exclusive) {
         self.set_running(true);
-        if let Some(applied) = state.as_ref() {
+        if let Some(applied) = &state.applied {
             if applied.mesh.is_some() {
                 let _ = self
                     .shared
@@ -201,12 +194,13 @@ impl Engine {
                     .reconcile(concord_mesh::ReconcileGoal::Clear)
                     .await;
             }
-            self.reconcile_listeners(applied).await;
+            self.reconcile_listeners(applied, &state.host_credential)
+                .await;
             self.sync_watchdog(applied);
         }
         self.reset_resolver_connections();
-        self.route.reset(self.is_running());
-        self.lifecycle_changed();
+        self.route.reset();
+        self.publish_standing();
     }
 
     pub async fn stop_listeners_with(self: &Arc<Self>, ticket: LifeTicket) -> Result<(), Failure> {
@@ -232,9 +226,9 @@ impl Engine {
             self.faults.set_tun(None);
         }
         self.reset_resolver_connections();
-        self.route.reset(self.is_running());
+        self.route.reset();
         self.shared.mesh.drained().await;
-        self.lifecycle_changed();
+        self.publish_standing();
     }
 
     pub(super) fn start_ntp(&self, applied: &Applied, outbounds: &Outbounds) {

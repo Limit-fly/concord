@@ -1,13 +1,24 @@
 use std::sync::Arc;
+#[cfg(windows)]
 use std::sync::atomic::Ordering;
 
-use concord_common::sync::lock;
 use concord_platform::HomeDir;
 use concord_tunnel::TunnelStatus;
+use tokio::sync::watch;
 
 use super::commit::{Claim, Teardown};
-use super::{Engine, SHUTDOWN_GRACE};
+use super::{Engine, LifeTicket, SHUTDOWN_GRACE};
 use crate::error::Failure;
+use crate::faults::ServiceFault;
+
+#[derive(Clone, Default)]
+pub struct Standing {
+    pub lifetime: Option<LifeTicket>,
+    pub initialized: bool,
+    pub configured: bool,
+    pub running: bool,
+    pub faults: Vec<ServiceFault>,
+}
 
 impl Engine {
     fn home_for(&self, home_dir: &str) -> HomeDir {
@@ -39,32 +50,44 @@ impl Engine {
         home: HomeDir,
         sdk_version: i32,
     ) -> Result<(), Failure> {
-        self.lifetime.reopen_once_ended().await?;
+        self.life.reopen_once_ended().await?;
         let state = self.state.clone().lock_owned().await;
-        self.lifetime.reopen_queued()?;
+        self.life.reopen_queued()?;
         let engine = Arc::clone(self);
         self.own
-            .spawn_independent(engine.run_init_switch(state, home, sdk_version))
+            .spawn_independent(async move {
+                let switched = engine.run_init_switch(home, sdk_version).await;
+                engine.publish_standing();
+                drop(state);
+                switched
+            })
             .await
             .map_err(|_| Failure::core("init switch task aborted"))?
     }
 
     pub(super) fn set_running(&self, running: bool) {
-        self.running.store(running, Ordering::SeqCst);
+        self.life.set_running(running);
         self.mitm.set_running(running);
     }
 
-    /// Called by the work that applies a config, starts, stops or tears the engine down, once it
-    /// has, so a host hears of it even when the request that asked for it has gone.
-    pub fn observe_lifecycle(&self, observer: impl Fn() + Send + Sync + 'static) {
-        *lock(&self.lifecycle_observer) = Some(Arc::new(observer));
+    pub fn standing(&self) -> watch::Receiver<Standing> {
+        self.standing.subscribe()
     }
 
-    pub(super) fn lifecycle_changed(&self) {
-        let observer = lock(&self.lifecycle_observer).clone();
-        if let Some(observer) = observer {
-            observer();
+    pub fn read_standing(&self) -> Standing {
+        Standing {
+            lifetime: self.life_ticket().ok(),
+            initialized: self.is_initialized(),
+            configured: self.is_configured(),
+            running: self.is_running(),
+            faults: self.faults(),
         }
+    }
+
+    /// Reads under the channel's lock, so a reading never lands after a later one.
+    pub fn publish_standing(&self) {
+        self.standing
+            .send_modify(|standing| *standing = self.read_standing());
     }
 
     /// Ends the lifetime from the first poll: its tickets are refused and its pressure is
@@ -83,12 +106,13 @@ impl Engine {
                 }
             }
             Some(Claim::Theirs) => {
-                let owed = self.lifetime.left_owed().await;
+                let owed = self.life.left_owed().await;
                 if owed {
                     tracing::error!("[Engine] the teardown this shutdown joined is still owed");
                 }
             }
         }
+        self.publish_standing();
     }
 
     pub(super) async fn teardown(&self, teardown: Teardown) {
@@ -103,16 +127,16 @@ impl Engine {
         self.route.watch(false);
         self.listeners.stop_all(&self.own).await;
         self.tun.lock().await.close().await;
-        if let Some(stopped) = self.dns_server.lock().await.take() {
+        if let Some(stopped) = state.dns_server.take() {
             stopped.stop().await;
         }
         self.shared.mesh.drained().await;
         self.shared.geo.close();
         self.shared.rule_providers.store(None);
-        if let Some(applied) = state.as_ref() {
+        if let Some(applied) = &state.applied {
             applied.stop.cancel();
         }
-        self.set_applied(&mut state, None);
+        self.set_applied(&mut state.applied, None);
         *self.accepted.lock().await = None;
         self.warnings.store(Arc::default());
         self.shared.proxy_tasks.stop();
@@ -134,8 +158,7 @@ impl Engine {
             );
         }
         self.tasks.reopen();
-        self.initialized.store(false, Ordering::SeqCst);
-        self.lifecycle_changed();
         teardown.finish();
+        self.publish_standing();
     }
 }

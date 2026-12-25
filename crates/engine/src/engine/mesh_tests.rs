@@ -1059,7 +1059,7 @@ async fn start_mesh_dns_listener<T>(
             .unwrap();
         candidate.setup(setup_request()).await.unwrap();
         candidate.start_listeners().await;
-        if candidate.dns_server.lock().await.is_some() {
+        if candidate.shared.dns_endpoint.load().is_some() {
             return (candidate, port, fixture);
         }
         let faults = candidate.faults.list();
@@ -3598,7 +3598,7 @@ async fn ephemeral_explicit_stop_and_start_preserves_in_memory_suffixes_without_
     // and fails closed without reaching the profile upstream (`up_asked == 0`).
     assert!(!engine.shared.mesh.running());
     assert_eq!(engine.shared.mesh.name("db.corp.example"), NameClaim::Yes);
-    assert!(engine.dns_server.lock().await.is_some());
+    assert!(engine.shared.dns_endpoint.load().is_some());
     let runtime = engine.runtime().unwrap();
     let query = encode_dns_a_query(0x4242, "db.corp.example");
     let reply = tokio::time::timeout(

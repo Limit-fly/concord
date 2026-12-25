@@ -1,13 +1,12 @@
 use concord_engine::LifeTicket;
 use concord_proto::ApiError;
 use concord_proto::types::*;
-use futures_util::StreamExt;
+use futures_util::{StreamExt, stream};
 
 use super::{Control, core_error};
 use crate::convert;
 use crate::service::ServiceInfo;
-use crate::stream::Subscription;
-use crate::watch as streams;
+use crate::stream::{Delivery, Subscription};
 
 impl Control {
     pub(super) fn info(&self) -> ServiceInfo {
@@ -44,7 +43,7 @@ impl Control {
             .await
             .map_err(core_error);
         self.publish_init(lifetime, outcome.as_ref().err());
-        self.refresh();
+        self.engine.publish_standing();
         outcome.map(|()| Empty {})
     }
 
@@ -126,7 +125,26 @@ impl Control {
         &self,
         _params: EngineStateParams,
     ) -> Result<Subscription<EngineStatus, EngineStatus>, ApiError> {
-        Ok(streams::engine_state(self.status.subscribe()))
+        let mut standing = self.engine.standing();
+        let snapshot = self.status_at(&standing.borrow_and_update());
+        let last = snapshot.clone();
+        let events = stream::unfold(
+            (self.this.clone(), standing, last),
+            |(control, mut standing, last)| async move {
+                loop {
+                    standing.changed().await.ok()?;
+                    let data = control.upgrade()?.status_at(&standing.borrow_and_update());
+                    if data != last {
+                        let event = Delivery::Event {
+                            data: data.clone(),
+                            dropped: 0,
+                        };
+                        return Some((event, (control, standing, data)));
+                    }
+                }
+            },
+        );
+        Ok(Subscription::new(Some(snapshot), events.boxed()))
     }
 
     pub(super) async fn engine_start(&self, _params: Empty) -> Result<Empty, ApiError> {

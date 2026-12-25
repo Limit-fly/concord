@@ -628,7 +628,7 @@ mod tests {
         let geo = GeoUpdater::new(
             Arc::new(GeoStore::new(dir.path())),
             sink.clone(),
-            Arc::new(RouteCounters::new(sink)),
+            Arc::new(RouteCounters::new(sink, Default::default())),
             tasks.clone(),
         );
         geo.set_home(Arc::new(HomeDir::new(dir.path())));
@@ -662,7 +662,7 @@ mod tests {
         let geo = GeoUpdater::new(
             Arc::new(GeoStore::new(dir.path())),
             sink.clone(),
-            Arc::new(RouteCounters::new(sink)),
+            Arc::new(RouteCounters::new(sink, Default::default())),
             TaskTracker::new(),
         );
         geo.set_home(Arc::new(HomeDir::new(dir.path())));
@@ -691,7 +691,7 @@ mod tests {
         let geo = GeoUpdater::new(
             Arc::new(GeoStore::new(dir.path())),
             sink.clone(),
-            Arc::new(RouteCounters::new(sink)),
+            Arc::new(RouteCounters::new(sink, Default::default())),
             tasks.clone(),
         );
         geo.sync_auto(true, 1, Arc::new(Unanswered));
@@ -823,7 +823,7 @@ mod tests {
         let geo = GeoUpdater::new(
             store.clone(),
             events.clone(),
-            Arc::new(RouteCounters::new(events.clone())),
+            Arc::new(RouteCounters::new(events.clone(), Default::default())),
             tasks.clone(),
         );
         geo.set_home(Arc::new(HomeDir::new(dir.path())));
@@ -860,7 +860,7 @@ mod tests {
         let geo = GeoUpdater::new(
             store.clone(),
             events.clone(),
-            Arc::new(RouteCounters::new(events.clone())),
+            Arc::new(RouteCounters::new(events.clone(), Default::default())),
             tasks.clone(),
         );
         geo.set_home(Arc::new(HomeDir::new(dir.path())));
@@ -909,7 +909,7 @@ mod tests {
         });
         let tasks = TaskTracker::new();
         let store = Arc::new(GeoStore::new(dir.path()));
-        let route = Arc::new(RouteCounters::new(events.clone()));
+        let route = Arc::new(RouteCounters::new(events.clone(), Default::default()));
         route.watch(true);
         let geo = GeoUpdater::new(store, events.clone(), route, tasks.clone());
         geo.set_home(Arc::new(HomeDir::new(dir.path())));
@@ -940,7 +940,7 @@ mod tests {
         let geo = GeoUpdater::new(
             store.clone(),
             events.clone(),
-            Arc::new(RouteCounters::new(events.clone())),
+            Arc::new(RouteCounters::new(events.clone(), Default::default())),
             TaskTracker::new(),
         );
         geo.set_home(Arc::new(HomeDir::new(dir.path())));
@@ -988,7 +988,7 @@ mod tests {
         let geo = GeoUpdater::new(
             store.clone(),
             sink.clone(),
-            Arc::new(RouteCounters::new(sink)),
+            Arc::new(RouteCounters::new(sink, Default::default())),
             tokio_util::task::TaskTracker::new(),
         );
         geo.set_home(Arc::new(HomeDir::new(dir.path())));
@@ -1013,7 +1013,7 @@ mod tests {
         let geo = GeoUpdater::new(
             store.clone(),
             sink.clone(),
-            Arc::new(RouteCounters::new(sink)),
+            Arc::new(RouteCounters::new(sink, Default::default())),
             tokio_util::task::TaskTracker::new(),
         );
         geo.set_home(Arc::new(HomeDir::new(dir.path())));
@@ -1035,7 +1035,7 @@ mod tests {
         let geo = GeoUpdater::new(
             store.clone(),
             events.clone(),
-            Arc::new(RouteCounters::new(events.clone())),
+            Arc::new(RouteCounters::new(events.clone(), Default::default())),
             tasks.clone(),
         );
         geo.set_home(Arc::new(HomeDir::new(dir.path())));
@@ -1072,7 +1072,7 @@ mod tests {
         let geo = GeoUpdater::new(
             store.clone(),
             sink.clone(),
-            Arc::new(RouteCounters::new(sink)),
+            Arc::new(RouteCounters::new(sink, Default::default())),
             tokio_util::task::TaskTracker::new(),
         );
         geo.set_home(Arc::new(HomeDir::new(dir.path())));
@@ -1117,7 +1117,7 @@ mod tests {
         let geo = GeoUpdater::new(
             Arc::new(GeoStore::new(dir.path())),
             sink.clone(),
-            Arc::new(RouteCounters::new(sink)),
+            Arc::new(RouteCounters::new(sink, Default::default())),
             tokio_util::task::TaskTracker::new(),
         );
         concord_test_support::poison(&geo.home);
@@ -1181,7 +1181,7 @@ mod tests {
         let geo = GeoUpdater::new(
             Arc::new(GeoStore::new(dir.path())),
             sink.clone(),
-            Arc::new(RouteCounters::new(sink)),
+            Arc::new(RouteCounters::new(sink, Default::default())),
             tokio_util::task::TaskTracker::new(),
         );
         let home = Arc::new(HomeDir::new(dir.path()));

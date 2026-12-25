@@ -7,12 +7,11 @@ use concord_engine::{
     DelayTarget, Engine, GroupView, NodeStateView, NodeView, ProxyView, ProxyViews, StatusRanges,
 };
 use concord_proto::types::{
-    ConnectionSnapshot, DelayRunEvent, EngineStatus, GroupInfo, MeshStatus, NodeInfo, ProxyDelta,
-    ProxyGroups, Traffic,
+    ConnectionSnapshot, DelayRunEvent, GroupInfo, MeshStatus, NodeInfo, ProxyDelta, ProxyGroups,
+    Traffic,
 };
 use futures_util::stream;
 use futures_util::{FutureExt, StreamExt};
-use tokio::sync::watch;
 use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep};
 use tokio_util::task::AbortOnDropHandle;
 
@@ -92,16 +91,6 @@ pub fn connections(
             _ => true,
         };
         std::future::ready(keep.then_some(delivery))
-    });
-    Subscription::new(Some(snapshot), events.boxed())
-}
-
-pub fn engine_state(rx: watch::Receiver<EngineStatus>) -> Subscription<EngineStatus, EngineStatus> {
-    let snapshot = rx.borrow().clone();
-    let events = stream::unfold(rx, |mut rx| async move {
-        rx.changed().await.ok()?;
-        let data = rx.borrow_and_update().clone();
-        Some((Delivery::Event { data, dropped: 0 }, rx))
     });
     Subscription::new(Some(snapshot), events.boxed())
 }

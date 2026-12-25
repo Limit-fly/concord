@@ -3,7 +3,7 @@
 //!
 //! `gate` serializes a setup's apply, a refresh's publish and the close of a store, so `managed/`
 //! and the index are written only under it.
-//! Async lock order: `Engine.state -> gate -> Engine.intent`.
+//! `Engine.state` gives the order of the async locks.
 //! Sync lock order (never held across `.await`): `ResourceStore.state -> Mitm.state`.
 //! Resource events are enqueued only under `state`, so none of a profile's events follows the
 //! change that replaced or closed it.

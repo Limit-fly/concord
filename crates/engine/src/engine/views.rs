@@ -32,12 +32,12 @@ impl Engine {
         let stats = self
             .own
             .spawn_blocking(move || {
-                engine.lifetime.still(ticket).ok()?;
+                engine.life.still(ticket).ok()?;
                 Some(engine.sample_memory(detail))
             })
             .await
             .ok()??;
-        self.lifetime.still(ticket).ok()?;
+        self.life.still(ticket).ok()?;
         Some(stats)
     }
 
@@ -98,7 +98,7 @@ impl Engine {
 
     pub async fn general(&self) -> Option<GeneralView> {
         let state = self.state.lock().await;
-        let applied = state.as_ref()?;
+        let applied = state.applied.as_ref()?;
         let seq = *self.intent.lock().await;
         Some(self.general_view(applied, seq))
     }

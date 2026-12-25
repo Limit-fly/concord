@@ -77,7 +77,6 @@ impl ActiveTerm {
 struct HostSettings {
     capture: bool,
     trusted_ca: Option<String>,
-    running: bool,
 }
 
 /// The MITM engine and the host settings that outlive it.
@@ -136,6 +135,7 @@ impl MitmService {
         tasks: Tasks,
         pressure: &crate::oom::PressureArbiter,
         resources: &crate::ResourceProfile,
+        running: bool,
     ) -> Result<(), Failure> {
         let handles = StoreHandles {
             home: home.clone(),
@@ -164,12 +164,12 @@ impl MitmService {
             prev.store.close_async(&prev.mitm).await;
         }
 
-        // Read capture/trusted_ca/running inside the same mutex boundary as publishing `active`,
+        // Read capture/trusted_ca inside the same mutex boundary as publishing `active`,
         // so concurrent host setting updates either precede this snapshot or observe the new `mitm`.
         let settings = concord_common::sync::lock(&self.settings);
         mitm.set_capture(settings.capture);
         mitm.set_trusted_ca(settings.trusted_ca.clone());
-        mitm.set_running(settings.running);
+        mitm.set_running(running);
         tunnel.set_interceptor(mitm.interceptor());
         pressure.install_mitm(|effective| {
             mitm.set_pressure(effective);
@@ -338,8 +338,6 @@ impl MitmService {
     }
 
     pub(crate) fn set_running(&self, running: bool) {
-        let mut settings = concord_common::sync::lock(&self.settings);
-        settings.running = running;
         if let Some(active) = self.active.load_full() {
             active.mitm.set_running(running);
         }

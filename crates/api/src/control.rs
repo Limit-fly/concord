@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use concord_common::mesh::MeshControl;
 use concord_common::sync::lock;
-use concord_engine::{ControllerCors, Engine, Failure, LifeTicket};
+use concord_engine::{ControllerCors, Engine, Failure, LifeTicket, Standing};
 use concord_proto::ApiError;
 use concord_proto::types::*;
 use tokio::sync::watch;
@@ -60,7 +60,6 @@ pub struct Control {
     mesh: Arc<dyn MeshControl>,
     bus: Arc<EventBus>,
     options: ControlOptions,
-    status: watch::Sender<EngineStatus>,
     /// The last failure and the lifetime it happened in; it shows only while that lifetime lasts.
     failed: Mutex<Option<(Option<LifeTicket>, String)>>,
     controller: watch::Sender<ControllerSettings>,
@@ -91,31 +90,16 @@ impl Control {
     ) -> Arc<Self> {
         bus.attach(&engine);
         engine.set_profile_controller(options.profile_controller);
-        let (status, _) = watch::channel(EngineStatus {
-            state: EngineState::Created,
-            kind: None,
-            faults: Vec::new(),
-        });
-        Arc::new_cyclic(|control: &std::sync::Weak<Control>| {
-            let this = control.clone();
-            let control = control.clone();
-            engine.observe_lifecycle(move || {
-                if let Some(control) = control.upgrade() {
-                    control.refresh();
-                }
-            });
-            Control {
-                this,
-                engine,
-                mesh,
-                bus,
-                options,
-                status,
-                failed: Mutex::new(None),
-                controller: watch::Sender::new(ControllerSettings::default()),
-                #[cfg(unix)]
-                fds: AdoptedFds::default(),
-            }
+        Arc::new_cyclic(|control| Control {
+            this: control.clone(),
+            engine,
+            mesh,
+            bus,
+            options,
+            failed: Mutex::new(None),
+            controller: watch::Sender::new(ControllerSettings::default()),
+            #[cfg(unix)]
+            fds: AdoptedFds::default(),
         })
     }
 
@@ -164,18 +148,23 @@ impl Control {
     pub async fn shutdown(&self) {
         self.engine.shutdown().await;
     }
+
     fn state(&self) -> EngineStatus {
+        self.status_at(&self.engine.read_standing())
+    }
+
+    fn status_at(&self, standing: &Standing) -> EngineStatus {
         let failed = lock(&self.failed)
             .clone()
-            .filter(|(lifetime, _)| *lifetime == self.engine.life_ticket().ok())
+            .filter(|(lifetime, _)| *lifetime == standing.lifetime)
             .map(|(_, kind)| kind);
         let state = if failed.is_some() {
             EngineState::Failed
-        } else if self.engine.is_running() {
+        } else if standing.running {
             EngineState::Running
-        } else if self.configured() {
+        } else if standing.configured {
             EngineState::Configured
-        } else if self.engine.is_initialized() {
+        } else if standing.initialized {
             EngineState::Initialized
         } else {
             EngineState::Created
@@ -183,30 +172,13 @@ impl Control {
         EngineStatus {
             state,
             kind: failed,
-            faults: self
-                .engine
-                .faults()
-                .into_iter()
+            faults: standing
+                .faults
+                .iter()
+                .cloned()
                 .map(convert::fault)
                 .collect(),
         }
-    }
-
-    /// For hosts that change the engine behind the protocol's back, such as a VPN service.
-    pub fn refresh_state(&self) {
-        self.refresh();
-    }
-
-    /// Reads the state under the channel's lock, so a reading never lands after a later one.
-    fn refresh(&self) {
-        self.status.send_if_modified(|current| {
-            let next = self.state();
-            if *current == next {
-                return false;
-            }
-            *current = next;
-            true
-        });
     }
 
     /// Records how a request of `lifetime` ended, only while `lifetime` is current: the check

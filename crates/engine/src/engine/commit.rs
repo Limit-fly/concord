@@ -4,12 +4,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use tokio::sync::{OwnedMutexGuard, watch};
 
-use super::{Applied, Engine};
+use super::{Engine, Exclusive};
 use crate::error::Failure;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Stage {
     /// Tickets of this epoch are issued; the engine may or may not be initialized.
+    #[default]
     Open,
     /// A shutdown owns the epoch until its teardown finishes.
     Ending,
@@ -29,10 +30,21 @@ impl Stage {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Core {
+    #[default]
+    Created,
+    Initialized,
+    Running,
+}
+
+#[derive(Clone, Copy, Default)]
 struct Life {
     epoch: u64,
     stage: Stage,
+    core: Core,
+    /// The last init's, which a shutdown leaves: the platform asks for it at any time.
+    sdk: i32,
 }
 
 /// The lifetime of the engine a request began in, from an init to the shutdown that ends it.
@@ -42,23 +54,19 @@ pub struct LifeTicket {
     epoch: u64,
 }
 
-/// Which lifetime the engine is in. Its reads never wait, and a value is copied out before any
-/// other lock is taken.
-pub(crate) struct Lifetime {
+/// Which lifetime the engine is in and how far its core has come. A value is copied out before
+/// any other lock is taken, so it may be read under any of them.
+pub(crate) struct Lifecycle {
     engine: u64,
     life: watch::Sender<Life>,
 }
 
-impl Default for Lifetime {
+impl Default for Lifecycle {
     fn default() -> Self {
         static NEXT_ENGINE: AtomicU64 = AtomicU64::new(0);
-        let (life, _) = watch::channel(Life {
-            epoch: 0,
-            stage: Stage::Open,
-        });
         Self {
             engine: NEXT_ENGINE.fetch_add(1, Ordering::Relaxed),
-            life,
+            life: watch::Sender::default(),
         }
     }
 }
@@ -71,7 +79,7 @@ pub(crate) enum Claim {
 
 /// The one right to leave `Ending`. Dropped unfinished, it leaves the teardown owed.
 pub(crate) struct Teardown {
-    lifetime: Arc<Lifetime>,
+    life: Arc<Lifecycle>,
     finished: bool,
 }
 
@@ -84,22 +92,54 @@ impl Teardown {
 
 impl Drop for Teardown {
     fn drop(&mut self) {
-        let stage = if self.finished {
-            Stage::Closed
-        } else {
-            Stage::Owed
-        };
-        self.lifetime.life.send_modify(|life| life.stage = stage);
+        self.life.life.send_modify(|life| {
+            if self.finished {
+                (life.stage, life.core) = (Stage::Closed, Core::Created);
+            } else {
+                life.stage = Stage::Owed;
+            }
+        });
     }
 }
 
-impl Lifetime {
+impl Lifecycle {
     fn now(&self) -> Life {
         *self.life.borrow()
     }
 
     pub(crate) fn is_open(&self) -> bool {
         self.now().stage == Stage::Open
+    }
+
+    pub(super) fn is_initialized(&self) -> bool {
+        self.now().core != Core::Created
+    }
+
+    pub(crate) fn is_running(&self) -> bool {
+        self.now().core == Core::Running
+    }
+
+    pub(super) fn sdk(&self) -> i32 {
+        self.now().sdk
+    }
+
+    pub(crate) fn initialized(&self, sdk: i32) {
+        self.life.send_modify(|life| {
+            life.sdk = sdk;
+            if life.core == Core::Created {
+                life.core = Core::Initialized;
+            }
+        });
+    }
+
+    pub(crate) fn set_running(&self, running: bool) {
+        self.life.send_modify(|life| {
+            life.core = match (life.core, running) {
+                (Core::Created, _) => Core::Created,
+                (_, true) => Core::Running,
+                (_, false) => Core::Initialized,
+            };
+        });
     }
 
     #[cfg(test)]
@@ -188,7 +228,7 @@ impl Lifetime {
         });
         if ours {
             Some(Claim::Ours(Teardown {
-                lifetime: Arc::clone(self),
+                life: Arc::clone(self),
                 finished: false,
             }))
         } else {
@@ -226,7 +266,7 @@ impl Engine {
     /// Taken where a request first reaches the engine, before it waits for a lock or reads a
     /// file, and passed down with the work it began.
     pub fn life_ticket(&self) -> Result<LifeTicket, Failure> {
-        self.lifetime.ticket()
+        self.life.ticket()
     }
 
     /// The config guard, once `ticket`'s lifetime admits the work: work from a lifetime that
@@ -234,12 +274,50 @@ impl Engine {
     pub(super) async fn admitted(
         &self,
         ticket: LifeTicket,
-    ) -> Result<OwnedMutexGuard<Option<Applied>>, Failure> {
+    ) -> Result<OwnedMutexGuard<Exclusive>, Failure> {
         let state = self.state.clone().lock_owned().await;
-        self.lifetime.still(ticket)?;
+        self.life.still(ticket)?;
         if !self.is_initialized() {
             return Err(Failure::core(super::NOT_INITIALIZED));
         }
         Ok(state)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use concord_common::NullSink;
+
+    use super::*;
+    use crate::route::RouteCounters;
+    use crate::route::tests::is_numbering;
+
+    /// The stop commits once the reset holds the route's lock, or gives up waiting for it.
+    #[test]
+    fn a_reset_racing_a_stop_reports_the_core_stopped() {
+        let life = Arc::<Lifecycle>::default();
+        life.initialized(0);
+        life.set_running(true);
+        let route = Arc::new(RouteCounters::new(Arc::new(NullSink), life.clone()));
+        let mut reset = None;
+        let mut held = false;
+        life.life.send_modify(|now| {
+            let racing = route.clone();
+            reset = Some(std::thread::spawn(move || racing.reset()));
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !held && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(1));
+                held = is_numbering(&route);
+            }
+            now.core = Core::Initialized;
+        });
+        reset.unwrap().join().unwrap();
+        assert!(
+            held,
+            "the reset read the running state before it had a number"
+        );
+        assert!(!route.view().running);
     }
 }

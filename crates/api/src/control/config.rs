@@ -289,7 +289,6 @@ impl Control {
                 self.publish(Some(ticket), Some(&ApiError::internal(failure.to_string())));
             }
         }
-        self.refresh();
     }
 
     pub async fn config_update_as(

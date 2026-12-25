@@ -7,7 +7,7 @@ use std::time::Duration;
 use concord_tun::testing::{FakeDevice, fake_device, start_fake_device};
 use concord_tun::{Device, TunOptions};
 use futures_util::FutureExt;
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::Notify;
 use tokio::time::timeout;
 
 use super::{android_initialized, setup_request};
@@ -88,13 +88,12 @@ async fn after_ready(fault: Fault) {
     let finished = starting.finished();
     engine.tun.lock().await.admit(starting).await.unwrap();
 
-    let (tx, mut events) = mpsc::unbounded_channel();
-    engine.observe_lifecycle(move || tx.send(()).unwrap());
+    let mut standing = engine.standing();
     engine.start_listeners().await;
     assert!(engine.is_running());
     assert!(engine.tun_fault().is_none());
-    assert_eq!(events.try_recv(), Ok(()));
-    assert!(events.is_empty());
+    assert!(standing.has_changed().unwrap());
+    standing.mark_unchanged();
 
     let limit = Duration::from_secs(5);
     assert!(net.inject(&ECHO));
@@ -117,7 +116,7 @@ async fn after_ready(fault: Fault) {
     .expect("neither an echo reply nor a device drop");
     let hits = probe.hits.load(Ordering::SeqCst);
     assert!(hits > 0, "fault never reached the driver");
-    let notified = matches!(timeout(limit, events.recv()).await, Ok(Some(())));
+    let notified = matches!(timeout(limit, standing.changed()).await, Ok(Ok(())));
     let detail = engine
         .extended_memory_stats(true)
         .await
@@ -140,7 +139,10 @@ async fn after_ready(fault: Fault) {
     assert!(finished.wait().now_or_never().is_some());
     assert!(!engine.is_running());
     if running {
-        assert_eq!(events.try_recv(), Ok(()), "explicit stop should notify");
+        assert!(
+            standing.has_changed().unwrap(),
+            "explicit stop should notify"
+        );
     }
     engine.shutdown().await;
 
@@ -190,8 +192,7 @@ async fn a_late_failure_cannot_mark_a_replacement_tunnel() {
     let (engine, _home) = android_initialized("rules:\n  - MATCH,DIRECT\n").await;
     engine.setup(setup_request()).await.unwrap();
     engine.start_listeners().await;
-    let (tx, mut events) = mpsc::unbounded_channel();
-    engine.observe_lifecycle(move || tx.send(()).unwrap());
+    let mut standing = engine.standing();
     let (inner, old) = fake_device(8, 2048);
     let probe = Arc::new(Probe::default());
     let device = DeviceWithFault {
@@ -221,12 +222,13 @@ async fn a_late_failure_cannot_mark_a_replacement_tunnel() {
         timeout(limit, fresh.take_vec()).await.unwrap().get(20),
         Some(&0)
     );
-    assert!(timeout(limit, events.recv()).await.is_err());
+    assert!(timeout(limit, standing.changed()).await.is_err());
     assert!(engine.tun_fault().is_none());
     assert!(engine.is_running());
     engine.stop_vpn_tun().await;
-    assert_eq!(events.try_recv(), Ok(()));
-    assert!(timeout(limit, events.recv()).await.is_err());
+    assert!(standing.has_changed().unwrap());
+    standing.mark_unchanged();
+    assert!(timeout(limit, standing.changed()).await.is_err());
     assert!(engine.tun_fault().is_none());
     engine.shutdown().await;
 }

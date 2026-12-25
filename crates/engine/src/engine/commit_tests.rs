@@ -1,7 +1,6 @@
 //! The commit a config change makes: which lifetime of the engine admits it, and what still
 //! happens once the caller has gone.
 
-use std::sync::atomic::AtomicUsize;
 use std::time::Duration;
 
 use concord_test_support::port_to_bind_later;
@@ -15,6 +14,21 @@ use super::tests::{STORED_FAKE_IP, running, setup_request};
 use super::*;
 
 const PATIENCE: Duration = Duration::from_secs(10);
+
+/// Holds a commit before it is announced and its DNS and TUN are moved, until the sender goes.
+pub(super) fn held_once_in_force() -> (
+    OnCommitted,
+    tokio::sync::oneshot::Receiver<()>,
+    std::sync::mpsc::Sender<()>,
+) {
+    let (reached, in_force) = tokio::sync::oneshot::channel();
+    let (held, released) = std::sync::mpsc::channel();
+    let hold: OnCommitted = Box::new(move |_| {
+        let _ = reached.send(());
+        let _ = tokio::task::block_in_place(|| released.recv());
+    });
+    (hold, in_force, held)
+}
 
 /// Returns once `done` holds.
 pub(crate) async fn until(what: &str, mut done: impl FnMut() -> bool) {
@@ -64,18 +78,9 @@ pub(crate) async fn init_behind_commit(
 /// Returns once a teardown has begun; the caller holds the TUN slot, so it goes no further.
 async fn tearing_down(engine: &Arc<Engine>) {
     until("the teardown did not begin", || {
-        engine.lifetime.stage() == Stage::Ending && engine.state.try_lock().is_err()
+        engine.life.stage() == Stage::Ending && engine.state.try_lock().is_err()
     })
     .await;
-}
-
-fn lifecycle_count(engine: &Arc<Engine>) -> Arc<AtomicUsize> {
-    let count = Arc::new(AtomicUsize::new(0));
-    let seen = count.clone();
-    engine.observe_lifecycle(move || {
-        seen.fetch_add(1, Ordering::SeqCst);
-    });
-    count
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -201,7 +206,7 @@ async fn a_shutdown_dropped_while_an_init_waits_still_ends_that_lifetime() {
     timeout(PATIENCE, init).await.unwrap().unwrap();
     until(
         "the dropped shutdown did not end the lifetime once the init settled",
-        || engine.lifetime.stage() == Stage::Closed,
+        || engine.life.stage() == Stage::Closed,
     )
     .await;
     drop(std::net::TcpListener::bind(("127.0.0.1", port)).expect("the listener was closed"));
@@ -210,7 +215,7 @@ async fn a_shutdown_dropped_while_an_init_waits_still_ends_that_lifetime() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_shutdown_whose_caller_goes_away_still_tears_down() {
     let (engine, port, _home) = running("rules:\n  - MATCH,DIRECT\n").await;
-    let teardowns = lifecycle_count(&engine);
+    let standing = engine.standing();
     let held = engine.tun.lock().await;
     let caller = tokio::spawn({
         let engine = engine.clone();
@@ -220,15 +225,16 @@ async fn a_shutdown_whose_caller_goes_away_still_tears_down() {
     caller.abort();
     let _ = caller.await;
     assert_eq!(
-        engine.lifetime.stage(),
+        engine.life.stage(),
         Stage::Ending,
         "the teardown went with its caller"
     );
 
     drop(held);
     timeout(PATIENCE, engine.shutdown()).await.unwrap();
-    assert_eq!(engine.lifetime.stage(), Stage::Closed);
-    assert_eq!(teardowns.load(Ordering::SeqCst), 1);
+    assert_eq!(engine.life.stage(), Stage::Closed);
+    assert!(standing.has_changed().unwrap());
+    assert!(!standing.borrow().initialized);
     assert!(!engine.is_initialized());
     drop(std::net::TcpListener::bind(("127.0.0.1", port)).expect("the listener was closed"));
 }
@@ -450,13 +456,13 @@ async fn a_shutdown_that_joined_a_teardown_leaves_the_lifetime_after_it_open() {
 
 /// Records the stage at the instant the config lock wakes its next holder.
 struct StageAtWake {
-    lifetime: Arc<Lifetime>,
+    life: Arc<Lifecycle>,
     seen: std::sync::Mutex<Option<Stage>>,
 }
 
 impl std::task::Wake for StageAtWake {
     fn wake(self: Arc<Self>) {
-        *lock(&self.seen) = Some(self.lifetime.stage());
+        *lock(&self.seen) = Some(self.life.stage());
     }
 }
 
@@ -464,14 +470,14 @@ impl std::task::Wake for StageAtWake {
 async fn a_dropped_teardown_is_owed_before_the_config_is_free_and_can_be_run_again() {
     let (engine, _, home) = running("rules:\n  - MATCH,DIRECT\n").await;
     let held = engine.tun.lock().await;
-    let Some(Claim::Ours(teardown)) = engine.lifetime.claim() else {
+    let Some(Claim::Ours(teardown)) = engine.life.claim() else {
         panic!("nothing else is ending this engine");
     };
     let mut run = Box::pin(engine.teardown(teardown));
     assert!(timeout(Duration::from_millis(200), &mut run).await.is_err());
 
     let woken = Arc::new(StageAtWake {
-        lifetime: engine.lifetime.clone(),
+        life: engine.life.clone(),
         seen: Default::default(),
     });
     let waker = std::task::Waker::from(woken.clone());
@@ -494,25 +500,25 @@ async fn a_dropped_teardown_is_owed_before_the_config_is_free_and_can_be_run_aga
         Err(Failure::TeardownOwed)
     ));
     timeout(PATIENCE, engine.shutdown()).await.unwrap();
-    assert_eq!(engine.lifetime.stage(), Stage::Closed);
+    assert_eq!(engine.life.stage(), Stage::Closed);
     assert!(!engine.is_initialized());
 }
 
 #[tokio::test]
 async fn a_shutdown_that_joined_an_owed_teardown_leaves_it_to_the_next() {
     let (engine, _, _home) = running("rules:\n  - MATCH,DIRECT\n").await;
-    let Some(Claim::Ours(first)) = engine.lifetime.claim() else {
+    let Some(Claim::Ours(first)) = engine.life.claim() else {
         panic!("nothing else is ending this engine");
     };
     let mut joined = Box::pin(engine.shutdown());
     assert!(joined.as_mut().now_or_never().is_none());
     drop(first);
     timeout(PATIENCE, joined).await.unwrap();
-    assert_eq!(engine.lifetime.stage(), Stage::Owed);
+    assert_eq!(engine.life.stage(), Stage::Owed);
     assert!(engine.is_initialized());
 
     timeout(PATIENCE, engine.shutdown()).await.unwrap();
-    assert_eq!(engine.lifetime.stage(), Stage::Closed);
+    assert_eq!(engine.life.stage(), Stage::Closed);
     assert!(!engine.is_initialized());
 }
 
@@ -537,7 +543,7 @@ async fn a_named_tun_that_does_not_come_up_is_turned_off_after_its_caller_goes_a
     drop(held);
     let state = timeout(PATIENCE, engine.state.lock()).await.unwrap();
     assert!(
-        !state.as_ref().unwrap().tun.enable,
+        !state.applied.as_ref().unwrap().tun.enable,
         "TUN stayed on after the caller of its failed start went away"
     );
     drop(state);
@@ -552,7 +558,17 @@ async fn a_named_tun_that_does_not_come_up_answers_why_and_stays_off() {
         matches!(started, Err(crate::tun::TunStartError::Unavailable(_))),
         "{started:?}"
     );
-    assert!(!engine.state.lock().await.as_ref().unwrap().tun.enable);
+    assert!(
+        !engine
+            .state
+            .lock()
+            .await
+            .applied
+            .as_ref()
+            .unwrap()
+            .tun
+            .enable
+    );
     engine.shutdown().await;
 }
 

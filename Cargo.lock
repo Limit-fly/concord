@@ -1242,6 +1242,7 @@ dependencies = [
  "rand 0.10.3",
  "rcgen",
  "regex",
+ "rustix",
  "rustls",
  "rustls-pki-types",
  "serde",

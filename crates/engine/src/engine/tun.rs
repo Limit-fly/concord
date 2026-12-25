@@ -1,10 +1,8 @@
 use std::io;
 #[cfg(unix)]
 use std::os::fd::OwnedFd;
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 
-use concord_common::sync::lock;
 use concord_config::tun::TunConfig;
 use concord_tun::{
     Congestion, DeviceSource, Finished, Prefix, Redirect, Refusal, SelfExclusion, StartError,
@@ -62,6 +60,8 @@ impl DesiredTun {
 #[derive(Default)]
 pub(crate) struct TunSlot {
     owner: Weak<Engine>,
+    /// What the last reconcile asked for.
+    desired: Option<DesiredTun>,
     runner: Option<TunRunner>,
     last: Option<Finished>,
 }
@@ -125,7 +125,7 @@ impl TunSlot {
                     message: error.to_string(),
                 }));
                 drop(slot);
-                engine.lifecycle_changed();
+                engine.publish_standing();
             });
         }
         self.runner = Some(runner);
@@ -164,7 +164,7 @@ impl Engine {
         let redirect = redirect::resolved(&applied.tun, applied.general.routing_mark);
         let desired = DesiredTun::of(&applied.tun, applied.tun_inet4, ipv6, redirect);
         let mut slot = self.tun.lock().await;
-        let same = lock(&self.tun_config).as_ref() == Some(&desired);
+        let same = slot.desired.as_ref() == Some(&desired);
         if same && slot.running() {
             return;
         }
@@ -190,10 +190,7 @@ impl Engine {
         let sets = RouteSets::of(&desired.config, providers.as_deref());
         drop(providers);
         let refused = desired.redirect.clone().err();
-        {
-            let mut held = lock(&self.tun_config);
-            *held = Some(desired);
-        }
+        slot.desired = Some(desired);
         if !applied.tun.enable {
             return;
         }
@@ -273,16 +270,16 @@ impl Engine {
         let started = self.own.spawn_to_end_join(async move {
             let result = engine.replace_inherited_tun(fd, tun).await;
             if result.is_ok() {
-                if !engine.running.load(Ordering::SeqCst) {
+                if !engine.is_running() {
                     engine.start_admitted(&state).await;
                     return Ok(());
                 }
                 engine.reset_resolver_connections();
-                engine.route.reset(engine.is_running());
+                engine.route.reset();
             }
             // Even a failed replacement removed the previous device and its fault.
             drop(state);
-            engine.lifecycle_changed();
+            engine.publish_standing();
             result
         });
         started
@@ -296,8 +293,10 @@ impl Engine {
         let engine = Arc::clone(self);
         let stopped = self.own.spawn_to_end_join(async move {
             engine.tun.lock().await.close().await;
-            if engine.running.load(Ordering::SeqCst) {
+            if engine.is_running() {
                 engine.stop_admitted().await;
+            } else {
+                engine.publish_standing();
             }
             drop(state);
         });

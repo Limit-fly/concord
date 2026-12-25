@@ -4,35 +4,18 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use concord_common::{CoreEvent, CoreOptions, Origin};
-use concord_platform::NativePlatform;
+use concord_common::{CoreOptions, Origin};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-use super::tests::{running_as, setup_request};
+use super::commit_tests::held_once_in_force;
+use super::tests::{running, running_as, setup_request};
 use super::*;
 
 const GROUPS: &str =
     "proxy-groups:\n  - {name: G, type: select, proxies: [DIRECT, REJECT]}\nrules:\n  - MATCH,G\n";
 
 const PATIENCE: Duration = Duration::from_secs(20);
-
-/// Counts the applies announced.
-struct Announced(tokio::sync::watch::Sender<usize>);
-
-impl concord_common::EventSink for Announced {
-    fn enabled(&self) -> bool {
-        true
-    }
-
-    fn publish(&self, event: CoreEvent) {
-        if let CoreEvent::State(state) = event
-            && matches!(state.change, concord_common::Change::Applied)
-        {
-            self.0.send_modify(|count| *count += 1);
-        }
-    }
-}
 
 fn replay_request() -> SetupRequest {
     SetupRequest {
@@ -202,14 +185,8 @@ async fn admits(port: u16, user: &str, pass: &str) -> bool {
 /// Replays with `new` as the host's login, empty as a replay without one passes it, a login
 /// begun before the replay finishing after it is announced, and asks who gets in then.
 async fn after_a_replay_that_gives(new: &str) {
-    let (announced, mut applied) = tokio::sync::watch::channel(0);
-    let engine = Engine::new(EngineConfig {
-        sink: Arc::new(Announced(announced)),
-        host: crate::HostProfile::native(),
-        platform: Arc::new(NativePlatform::new()),
-    });
     let profile = "authentication: [\"user:pass\"]\nrules:\n  - MATCH,DIRECT\n";
-    let (engine, port, _home) = running_as(engine, profile).await;
+    let (engine, port, _home) = running(profile).await;
     let ticket = engine.life_ticket().unwrap();
     let old = Some("host:old".to_string());
     engine
@@ -220,9 +197,7 @@ async fn after_a_replay_that_gives(new: &str) {
     assert!(!admits(port, "host", "guess").await);
     let begun = greeted(port).await.expect("the listener asks for a login");
 
-    let seen = *applied.borrow_and_update();
-    // The commit waits here once it is announced, before its listeners are moved.
-    let held = engine.dns_server.lock().await;
+    let (hold, in_force, held) = held_once_in_force();
     let replaying = tokio::spawn({
         let engine = engine.clone();
         let new = Some(new.to_string());
@@ -230,13 +205,13 @@ async fn after_a_replay_that_gives(new: &str) {
             let ticket = engine.life_ticket().unwrap();
             let request = replay_request();
             engine
-                .setup_with(ticket, Origin::Host, request, new, None)
+                .setup_with(ticket, Origin::Host, request, new, Some(hold))
                 .await
         }
     });
-    tokio::time::timeout(PATIENCE, applied.wait_for(|count| *count > seen))
+    tokio::time::timeout(PATIENCE, in_force)
         .await
-        .expect("the replay was never announced")
+        .expect("the replay was never in force")
         .unwrap();
     assert!(
         !logs_in(begun, "host", "old").await,
@@ -265,47 +240,30 @@ async fn a_login_a_replay_leaves_out_admits_no_one_once_the_replay_is_announced(
     after_a_replay_that_gives("").await;
 }
 
-/// An engine running `old`, with the applies it announces counted.
-async fn counted(
-    old: &str,
-) -> (
-    Arc<Engine>,
-    u16,
-    tempfile::TempDir,
-    tokio::sync::watch::Receiver<usize>,
-) {
-    let (announced, applied) = tokio::sync::watch::channel(0);
-    let engine = Engine::new(EngineConfig {
-        sink: Arc::new(Announced(announced)),
-        host: crate::HostProfile::native(),
-        platform: Arc::new(NativePlatform::new()),
-    });
-    let (engine, port, home) = running_as(engine, old).await;
-    (engine, port, home, applied)
-}
-
-/// Applies `new` on `port` and returns once it is announced, its commit held there until the
-/// guard goes, before the DNS and what follows are moved.
-async fn announced<'a>(
-    engine: &'a Arc<Engine>,
+/// Applies `new` on `port`; its commit is held as [`held_once_in_force`] holds one.
+async fn announced(
+    engine: &Arc<Engine>,
     (home, port): (&std::path::Path, u16),
-    applied: &mut tokio::sync::watch::Receiver<usize>,
     new: &str,
 ) -> (
-    tokio::task::JoinHandle<Result<(), Failure>>,
-    tokio::sync::MutexGuard<'a, Option<crate::dns_server::DnsServer>>,
+    tokio::task::JoinHandle<Result<Vec<crate::views::WarningView>, Failure>>,
+    std::sync::mpsc::Sender<()>,
 ) {
     let config = format!("mixed-port: {port}\n{new}");
     std::fs::write(home.join("config.yaml"), config).unwrap();
-    let seen = *applied.borrow_and_update();
-    let held = engine.dns_server.lock().await;
+    let (hold, in_force, held) = held_once_in_force();
     let applying = tokio::spawn({
         let engine = engine.clone();
-        async move { engine.setup(setup_request()).await }
+        async move {
+            let ticket = engine.life_ticket().unwrap();
+            engine
+                .setup_with(ticket, Origin::Host, setup_request(), None, Some(hold))
+                .await
+        }
     });
-    tokio::time::timeout(PATIENCE, applied.wait_for(|count| *count > seen))
+    tokio::time::timeout(PATIENCE, in_force)
         .await
-        .expect("the apply was never announced")
+        .expect("the apply was never in force")
         .unwrap();
     (applying, held)
 }
@@ -322,14 +280,14 @@ async fn lets_in_anonymously(port: u16) -> bool {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_port_a_config_drops_lets_no_one_in_once_it_is_announced() {
     let old = "allow-lan: true\nbind-address: '*'\nauthentication: [\"user:pass\"]\n";
-    let (engine, port, home, mut applied) = counted(old).await;
+    let (engine, port, home) = running(old).await;
     let bound = engine.listeners.bound().await;
     assert!(bound.iter().any(|bound| bound.addr.ip().is_unspecified()));
     let begun = greeted(port).await.expect("the listener asks for a login");
     let guessing = greeted(port).await.expect("the listener asks for a login");
 
     let new = "allow-lan: false\n";
-    let (applying, held) = announced(&engine, (home.path(), port), &mut applied, new).await;
+    let (applying, held) = announced(&engine, (home.path(), port), new).await;
     let bound = engine.listeners.bound().await;
     assert!(
         bound.iter().all(|bound| bound.addr.ip().is_loopback()),
@@ -351,11 +309,11 @@ async fn a_port_a_config_drops_lets_no_one_in_once_it_is_announced() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_port_that_comes_to_ask_for_a_login_asks_once_it_is_announced() {
-    let (engine, port, home, mut applied) = counted("").await;
+    let (engine, port, home) = running("").await;
     assert!(lets_in_anonymously(port).await);
 
     let new = "authentication: [\"user:pass\"]\n";
-    let (applying, held) = announced(&engine, (home.path(), port), &mut applied, new).await;
+    let (applying, held) = announced(&engine, (home.path(), port), new).await;
     assert!(!lets_in_anonymously(port).await);
     assert!(admits(port, "user", "pass").await);
     drop(held);
@@ -372,12 +330,12 @@ async fn a_named_listener_checks_the_users_it_has_once_they_are_announced() {
              users: [{{username: {user}, password: pass}}]}}\n"
         )
     };
-    let (engine, port, home, mut applied) = counted(&listener("old")).await;
+    let (engine, port, home) = running(&listener("old")).await;
     assert!(admits(named, "old", "pass").await);
     let begun = greeted(named).await.expect("the listener asks for a login");
 
     let new = listener("new");
-    let (applying, held) = announced(&engine, (home.path(), port), &mut applied, &new).await;
+    let (applying, held) = announced(&engine, (home.path(), port), &new).await;
     assert!(
         !logs_in(begun, "old", "pass").await,
         "a login begun before the apply finished with the users it dropped"

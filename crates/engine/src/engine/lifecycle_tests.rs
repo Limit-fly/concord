@@ -198,12 +198,7 @@ async fn listening_checked(engine: &Arc<Engine>, ports: Ports) -> Listening {
                 .unwrap_or_else(|err| format!("lsof: {err}"));
             eprintln!("{sockets}");
             let bound = engine.listeners.bound().await;
-            let dns = engine
-                .dns_server
-                .lock()
-                .await
-                .as_ref()
-                .map(|server| server.address().to_string());
+            let dns = engine.shared.dns_endpoint.load_full();
             eprintln!(
                 "running={} engine.bound={bound:?} engine.dns={dns:?}",
                 engine.is_running()
@@ -2283,6 +2278,7 @@ rules:
         .state
         .lock()
         .await
+        .applied
         .as_ref()
         .expect("old Applied active")
         .stop

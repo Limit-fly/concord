@@ -78,5 +78,8 @@ rustls-pki-types = { workspace = true }
 tokio-rustls = { workspace = true }
 tracing-subscriber = { workspace = true }
 
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+rustix = { workspace = true, features = ["process"] }
+
 [lints]
 workspace = true

@@ -30,7 +30,6 @@ impl Control {
                 }
                 self.require_configured()?;
                 self.engine.start_named_tun(name).await.map_err(tun_error)?;
-                self.refresh();
             }
             TunSource::Inherited { handle } => {
                 #[cfg(unix)]
@@ -77,7 +76,6 @@ impl Control {
             self.require_configured()?;
             self.engine.disable_tun().await.map_err(core_error)?;
         }
-        self.refresh();
         Ok(Empty {})
     }
 }

@@ -46,7 +46,7 @@ pub use engine::is_geox_key;
 pub use engine::{
     ControllerPatch, Engine, EngineConfig, GeneralPatch, Installed, Legacy, LifeTicket,
     MitmService, OnCommitted, Outcome, PeerAdmission, ProfileFile, ProfileSource, Providers,
-    SavedController, SelectFailure, SetupRequest, StartedFrom, TunPatch, UpdateRequest,
+    SavedController, SelectFailure, SetupRequest, Standing, StartedFrom, TunPatch, UpdateRequest,
 };
 pub use engine::{DownloadRequest, Downloaded, ListedProxyProvider};
 pub use error::{Failure, Rejection};
@@ -57,7 +57,7 @@ pub use host::{
 };
 pub use oom::WatchdogConfig;
 pub use probe::{OutboundIpResult, ServiceItem};
-pub use route::{RouteCounters, RouteWatch};
+pub use route::RouteWatch;
 pub use tun::TunStartError;
 #[cfg(unix)]
 pub use tun::{InheritedTun, InheritedTunError};

@@ -186,7 +186,7 @@ impl Engine {
             return Err(Failure::core("the home changed after the profile was read"));
         }
         let standalone = self.profile_controller.load(Ordering::Relaxed);
-        let previous = state.as_ref();
+        let previous = state.applied.as_ref();
         let (requested, stood_in) = self.started_or_last(&home, requested, previous).await?;
         let replay = matches!(requested, Requested::Replay(_));
         let request = (requested, selected, &options, admission.host());
@@ -274,7 +274,7 @@ impl Engine {
                     on_committed,
                 )
                 .await;
-            engine.lifecycle_changed();
+            engine.publish_standing();
             committed
         })
         .await?;

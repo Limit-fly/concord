@@ -23,7 +23,7 @@ impl EventSink for NoEvents {
 }
 
 impl Engine {
-    pub(crate) async fn lock_state_for_test(&self) -> tokio::sync::MutexGuard<'_, Option<Applied>> {
+    pub(crate) async fn lock_state_for_test(&self) -> tokio::sync::MutexGuard<'_, Exclusive> {
         self.state.lock().await
     }
 
@@ -87,7 +87,7 @@ async fn a_hosts_memory_budget_stands_over_the_profiles_and_under_the_hosts_opti
     )
     .await;
     let state = engine.lock_state_for_test().await;
-    let applied = state.as_ref().unwrap();
+    let applied = state.applied.as_ref().unwrap();
     let started = engine.watchdog_config_for(applied);
     assert!(started.enabled);
     assert_eq!(
@@ -401,7 +401,15 @@ async fn configured_follows_applied_through_home_switch_and_teardown() {
         .init_async(new_home.path().to_str().unwrap(), 1)
         .await
         .unwrap();
-    let applied_stop = engine.state.lock().await.as_ref().unwrap().stop.clone();
+    let applied_stop = engine
+        .state
+        .lock()
+        .await
+        .applied
+        .as_ref()
+        .unwrap()
+        .stop
+        .clone();
     assert!(
         engine.is_configured(),
         "switching home preserves the applied config"
@@ -427,7 +435,10 @@ async fn configured_follows_applied_through_home_switch_and_teardown() {
         !configured_during_teardown,
         "the retired config is no longer in force"
     );
-    assert_eq!(engine.is_configured(), engine.state.lock().await.is_some());
+    assert_eq!(
+        engine.is_configured(),
+        engine.state.lock().await.applied.is_some()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2409,7 +2420,14 @@ async fn replays_of(
     engine: &Engine,
     keep: concord_proxy::server::Keep,
 ) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
-    engine.state.lock().await.as_ref()?.carried.replays(&keep)
+    engine
+        .state
+        .lock()
+        .await
+        .applied
+        .as_ref()?
+        .carried
+        .replays(&keep)
 }
 
 #[tokio::test]

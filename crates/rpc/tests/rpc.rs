@@ -14,7 +14,7 @@ use concord_rpc::{MessageChannel, MessageReader, MessageWriter, SendError, Serve
 use futures_util::stream::{Stream, StreamExt};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 
 mod support;
 use support::MemoryChannel;
@@ -54,6 +54,7 @@ struct Mock {
     polls: Arc<AtomicUsize>,
     traffic: Mutex<Option<Arc<PolicyQueue<Traffic>>>>,
     logs: Mutex<Option<Arc<PolicyQueue<LogEntry>>>>,
+    dns: Mutex<Option<Arc<PolicyQueue<DnsEntry>>>>,
     deltas: Mutex<Option<Arc<PolicyQueue<ConnectionDelta>>>>,
 }
 
@@ -217,6 +218,13 @@ impl ControlService for Mock {
         Ok(Subscription::new(None, self.subscription(&self.logs)))
     }
 
+    async fn dns_watch(
+        &self,
+        _params: DnsWatchParams,
+    ) -> Result<Subscription<Empty, DnsEntry>, ApiError> {
+        Ok(Subscription::new(None, self.subscription(&self.dns)))
+    }
+
     async fn connection_watch(
         &self,
         _params: ConnectionWatchParams,
@@ -365,6 +373,22 @@ fn traffic(up: i64) -> Traffic {
         down: 0,
         total_up: 0,
         total_down: 0,
+    }
+}
+
+fn lookup(id: u64) -> DnsEntry {
+    DnsEntry {
+        id,
+        domain: "images.assets.static.eu.example.com".into(),
+        query_type: "A".into(),
+        initiator: "app".into(),
+        upstream: "https://dns.example.net/dns-query".into(),
+        cached: false,
+        answers: vec!["192.0.2.10".into(), "192.0.2.11".into()],
+        rcode: "NOERROR".into(),
+        error: String::new(),
+        delay: 20,
+        time: 1_700_000_000_000,
     }
 }
 
@@ -764,6 +788,117 @@ async fn a_batch_collects_events_for_its_window_and_stops_at_its_size() {
         );
         assert_eq!(batch["params"]["data"][0]["text"], expected);
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_backlog_waits_for_one_window_and_the_next_event_for_its_own() {
+    let window = Duration::from_secs(1);
+    let (mut client, mock, _) = ready(Mock::default()).await;
+    let source = queue(&mock.logs, StreamPolicy::DropOldest, 256);
+    client
+        .call(
+            "log.watch",
+            json!({"credit": 8, "maxBatchMs": 1000, "maxBatchBytes": 1}),
+        )
+        .await;
+
+    let start = Instant::now();
+    for text in ["a", "b", "c", "d"] {
+        source.push(entry(text));
+    }
+    for expected in ["a", "b", "c", "d"] {
+        let batch = client.event().await;
+        assert_eq!(batch["params"]["data"][0]["text"], expected, "{batch}");
+    }
+    let waited = start.elapsed();
+    assert!(waited >= window && waited < window * 2, "{waited:?}");
+
+    settle().await;
+    let start = Instant::now();
+    source.push(entry("e"));
+    assert_eq!(client.event().await["params"]["data"][0]["text"], "e");
+    assert!(start.elapsed() >= window, "{:?}", start.elapsed());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_that_never_fills_a_batch_gets_one_each_window() {
+    let (mut client, mock, _) = ready(Mock::default()).await;
+    let source = queue(&mock.logs, StreamPolicy::DropOldest, 256);
+    client
+        .call("log.watch", json!({"credit": 8, "maxBatchMs": 1000}))
+        .await;
+
+    tokio::spawn(async move {
+        for _ in 0..12 {
+            source.push(entry("steady"));
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+    });
+
+    for _ in 0..3 {
+        let batch = client.event().await;
+        let events = batch["params"]["data"].as_array().unwrap().len();
+        assert_eq!(events, 4, "{batch}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_backlog_is_left_in_the_queue_until_there_is_credit() {
+    let (mut client, mock, _) = ready(Mock::default()).await;
+    let source = queue(&mock.logs, StreamPolicy::DropOldest, 256);
+    let opened = client
+        .call(
+            "log.watch",
+            json!({"credit": 1, "maxBatchMs": 1000, "maxBatchBytes": 1}),
+        )
+        .await;
+    let sub = opened["result"]["sub"].as_u64().unwrap();
+    for text in ["a", "b", "c"] {
+        source.push(entry(text));
+    }
+
+    assert_eq!(client.event().await["params"]["data"][0]["text"], "a");
+    client.quiet().await;
+    assert_eq!(source.len(), 2);
+
+    client
+        .send(json!({"jsonrpc": "2.0", "method": "$/credit", "params": {"sub": sub, "n": 1}}))
+        .await;
+    assert_eq!(client.event().await["params"]["data"][0]["text"], "b");
+    client.quiet().await;
+    assert_eq!(source.len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_busy_dns_stream_loses_nothing_in_a_window_of_a_second() {
+    const TOTAL: u64 = 8000;
+    let (mut client, mock, _) = ready(Mock::default()).await;
+    let source = queue(&mock.dns, StreamPolicy::DropOldest, 1024);
+    let opened = client.call("dns.watch", json!({"maxBatchMs": 1000})).await;
+    let sub = opened["result"]["sub"].as_u64().unwrap();
+    let len = serde_json::to_vec(&lookup(TOTAL)).unwrap().len();
+    assert!((230..=250).contains(&len), "{len} bytes");
+
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_millis(5));
+        for id in 1..=TOTAL {
+            if id % 4 == 1 {
+                tick.tick().await;
+            }
+            source.push(lookup(id));
+        }
+    });
+
+    let mut ids = Vec::new();
+    while ids.last() != Some(&TOTAL) {
+        let batch = client.event().await;
+        let data = batch["params"]["data"].as_array().unwrap();
+        ids.extend(data.iter().map(|entry| entry["id"].as_u64().unwrap()));
+        client
+            .send(json!({"jsonrpc": "2.0", "method": "$/credit", "params": {"sub": sub, "n": 1}}))
+            .await;
+    }
+    assert!(ids.iter().copied().eq(1..=TOTAL), "{} arrived", ids.len());
 }
 
 fn limited(max: u64) -> ServerConfig {

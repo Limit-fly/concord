@@ -80,7 +80,6 @@ async fn aggregated_module_fetch_over_64_mib_emits_failed_keeps_old_file_and_cle
     let service = Arc::new(MitmService::new(table, fetcher.clone(), ordered));
     let pressure =
         crate::oom::PressureArbiter::new(service.clone(), tasks.clone(), Default::default());
-    service.set_running(true);
     service
         .start(
             &home,
@@ -88,6 +87,7 @@ async fn aggregated_module_fetch_over_64_mib_emits_failed_keeps_old_file_and_cle
             tasks.clone(),
             &pressure,
             &Default::default(),
+            true,
         )
         .await
         .unwrap();

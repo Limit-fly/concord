@@ -46,6 +46,7 @@ impl Pump {
         let envelope = notification("$/event", &event_params(self.sub, u64::MAX, &[], u64::MAX));
         let room = self.max_reply.saturating_sub(envelope.len());
         let mut held: Option<Step> = None;
+        let mut full = false;
         loop {
             let permit = tokio::select! {
                 biased;
@@ -55,6 +56,10 @@ impl Pump {
                     Err(_) => return,
                 },
             };
+            if full && held.is_none() {
+                held = self.events.next().now_or_never().map(Self::step);
+            }
+            let backlog = held.is_some();
             let mut step = match held.take() {
                 Some(step) => step,
                 None => tokio::select! {
@@ -92,14 +97,15 @@ impl Pump {
                         break;
                     }
                 }
-                if batch.len() == 1 && !self.batch_window.is_zero() {
+                if batch.len() == 1 && !backlog && !self.batch_window.is_zero() {
                     tokio::select! {
                         biased;
                         () = self.token.cancelled() => return,
                         () = sleep(self.batch_window) => {}
                     }
                 }
-                if bytes >= self.batch_bytes {
+                full = bytes >= self.batch_bytes;
+                if full {
                     break;
                 }
                 match self.events.next().now_or_never() {

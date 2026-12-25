@@ -155,16 +155,21 @@ async fn a_question_that_arrives_while_a_config_takes_over_is_answered_by_one_co
     )
     .unwrap();
     let old_runtime = engine.runtime().unwrap();
-    // The apply installs its runtime and then waits here, before it moves the DNS server.
-    let held = engine.dns_server.lock().await;
+    let (hold, in_force, held) = super::commit_tests::held_once_in_force();
     let taking_over = tokio::spawn({
         let engine = engine.clone();
-        async move { engine.setup(setup_request()).await }
+        async move {
+            let ticket = engine.life_ticket().unwrap();
+            engine
+                .setup_with(ticket, Origin::Host, setup_request(), None, Some(hold))
+                .await
+        }
     });
-    super::commit_tests::until("the second config's runtime is not in force", || {
-        !Arc::ptr_eq(&engine.runtime().unwrap(), &old_runtime)
-    })
-    .await;
+    tokio::time::timeout(Duration::from_secs(20), in_force)
+        .await
+        .expect("the second config was never in force")
+        .unwrap();
+    assert!(!Arc::ptr_eq(&engine.runtime().unwrap(), &old_runtime));
 
     assert_eq!(ask(listen, "halfway.example").await, Some([10, 0, 0, 1]));
     assert_eq!(*lock(&sink.chains), ["DIRECT", "old-way"]);

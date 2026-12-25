@@ -189,7 +189,7 @@ mod tests {
         defs: Vec<RuleProviderDef>,
     ) -> (Arc<RuleProviders>, Arc<GeoStore>) {
         let sink: Arc<dyn EventSink> = Arc::new(NullSink);
-        let route = Arc::new(RouteCounters::new(sink.clone()));
+        let route = Arc::new(RouteCounters::new(sink.clone(), Default::default()));
         let geo_store = Arc::new(GeoStore::new(home));
         let geo = GeoUpdater::new(
             geo_store.clone(),

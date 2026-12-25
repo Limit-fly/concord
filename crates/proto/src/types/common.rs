@@ -57,10 +57,11 @@ dto! {
         /// Batches the server may send before the next `$/credit`. Default 4.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub credit: Option<u32>,
-        /// How long a batch may collect events. Default 16.
+        /// How long a batch collects events after its first one. Default 16.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub max_batch_ms: Option<u32>,
-        /// Size at which a batch is sent at once. Default 51200.
+        /// Size at which a batch is full, checked when `maxBatchMs` is over. Events already
+        /// waiting behind a full batch follow in the next one without that wait. Default 51200.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub max_batch_bytes: Option<u32>,
     }

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -18,7 +18,7 @@ use concord_platform::{CallerScope, HomeDir, Platform};
 use concord_rules::geo::GeoStore;
 use concord_tls::TrustStore;
 use concord_tunnel::{ConnTable, Tunnel, TunnelStatus};
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, watch};
 use tokio_util::sync::{CancellationToken, DropGuard};
 use tokio_util::task::TaskTracker;
 
@@ -83,7 +83,8 @@ pub use resource_ops::{DownloadRequest, Downloaded};
 pub use update::is_geox_key;
 
 pub use commit::LifeTicket;
-pub(crate) use commit::{Claim, Lifetime};
+pub(crate) use commit::{Claim, Lifecycle};
+pub use lifecycle::Standing;
 pub use mitm::{
     ConnectionExchanges, FailureReason, FetchFailure, MitmService, ModuleStatus, ResourceState,
     ResourceStatus,
@@ -165,8 +166,6 @@ pub struct SetupRequest {
     pub options: CoreOptions,
 }
 
-type LifecycleObserver = Arc<dyn Fn() + Send + Sync>;
-
 fn keep_listener_settings(
     next: &mut concord_config::general::General,
     current: &concord_config::general::General,
@@ -212,33 +211,45 @@ struct RuntimeSettings {
     rule_stats: bool,
 }
 
+/// The credential the host's own requests carry through the proxy listeners. A host sets it
+/// through `config.patch` and an apply keeps it, as with the controller.
+type HostCredential = Option<(String, String)>;
+
+/// What only the holder of the config guard reaches.
+#[derive(Default)]
+pub(crate) struct Exclusive {
+    applied: Option<Applied>,
+    dns_server: Option<DnsServer>,
+    /// The listeners take it at the next reconcile, which every apply and patch runs.
+    host_credential: HostCredential,
+}
+
 pub struct Engine {
-    initialized: AtomicBool,
     configured: AtomicBool,
-    running: AtomicBool,
-    lifecycle_observer: StdMutex<Option<LifecycleObserver>>,
-    sdk_version: AtomicI32,
+    standing: watch::Sender<Standing>,
     route: Arc<RouteCounters>,
     pub(crate) shared: Shared,
     pub(crate) table: Arc<ConnTable>,
     listeners: Listeners,
     /// `configMu`: one apply or update at a time, with what is in force.
-    pub(crate) state: Arc<AsyncMutex<Option<Applied>>>,
-    /// What the config in force was accepted as, under a host. Taken after `state` and before
-    /// `intent`, and alone by a pick, which an apply in flight must not hold up. A replay's
-    /// guard outlives the request that takes it.
+    ///
+    /// Async lock order: `state`, then `accepted` and the MITM store's `gate`, then `tun` or
+    /// `intent`, never those two together. The middle two have no order of their own: a replay
+    /// takes `accepted` first, any other setup `gate`. So a task may hold both only while it
+    /// holds `state`; without it, one at most.
+    pub(crate) state: Arc<AsyncMutex<Exclusive>>,
+    /// What the config in force was accepted as, under a host. A pick takes it without `state`,
+    /// so it does not wait while an apply other than a replay prepares. A replay's guard
+    /// outlives the request that takes it.
     accepted: Arc<AsyncMutex<Option<crate::accepted::Target>>>,
-    /// Taken after `state`, never the other way round.
     tun: AsyncMutex<TunSlot>,
-    tun_config: StdMutex<Option<tun::DesiredTun>>,
-    dns_server: AsyncMutex<Option<DnsServer>>,
     faults: Faults,
     warnings: ArcSwap<ConfigWarnings>,
     runtime_settings: StdMutex<RuntimeSettings>,
     dns_update_seq: AtomicU64,
     pub(crate) mitm: Arc<MitmService>,
     pub(crate) ordered_events: events::OrderedEvents,
-    pub(super) lifetime: Arc<Lifetime>,
+    pub(super) life: Arc<Lifecycle>,
     pub(crate) pressure: Arc<PressureArbiter>,
     pub(crate) watchdog: MemoryWatchdog,
     pub(super) cli_watchdog: ArcSwap<CoreOptions>,
@@ -255,8 +266,8 @@ pub struct Engine {
     /// Every background task the engine starts; shutdown ends them and waits, so nothing
     /// outlives the engine.
     tasks: TaskTracker,
-    /// The last change of state a host keeps. Taken after `state`; held only to
-    /// set a value and publish its change, never across a probe or a load.
+    /// The last change of state a host keeps. Held only to set a value and publish its change,
+    /// never across a probe or a load.
     pub(crate) intent: Arc<AsyncMutex<u64>>,
     /// Whether the profile's `external-controller` and `secret` count, as they do
     /// when the core runs on its own; a host sets them through `config.patch`.
@@ -264,9 +275,6 @@ pub struct Engine {
     selected_file: selected_file::SelectedFile,
     usage: Arc<crate::usage::UsageStore>,
     pub(crate) started_from: std::sync::Mutex<StartedFrom>,
-    /// The credential the host's own requests carry through the proxy listeners. A host
-    /// sets it through `config.patch` and an apply keeps it, as with the controller.
-    host_credential: StdMutex<Option<(String, String)>>,
     /// Released once the apply in progress has answered; until then each
     /// provider's first load keeps its outcome to itself. Released when no
     /// apply holds it.
@@ -307,7 +315,8 @@ impl Engine {
         make_mesh: impl FnOnce(Arc<dyn Platform>, Tasks) -> Arc<concord_mesh::Mesh>,
     ) -> Arc<Self> {
         let events = config.sink;
-        let route = Arc::new(RouteCounters::new(events.clone()));
+        let life = Arc::<Lifecycle>::default();
+        let route = Arc::new(RouteCounters::new(events.clone(), life.clone()));
         let loopback_guard = LoopbackGuard::new(config.host.loopback_guard);
         let loopback = config.host.loopback_guard.then(|| loopback_guard.clone());
         let sockets = Sockets::new(config.platform.clone());
@@ -341,11 +350,10 @@ impl Engine {
             fetcher.clone(),
             ordered_events.clone(),
         ));
-        let lifetime = Arc::<Lifetime>::default();
         let pressure = Arc::new(PressureArbiter::new(
             mitm.clone(),
             own.clone(),
-            lifetime.clone(),
+            life.clone(),
         ));
         let watchdog = MemoryWatchdog::for_engine(
             table.clone(),
@@ -381,27 +389,22 @@ impl Engine {
         };
         let startup_options = shared.host.resources.startup_options();
         Arc::new_cyclic(|owner| Engine {
-            initialized: AtomicBool::new(false),
             configured: AtomicBool::new(false),
-            running: AtomicBool::new(false),
-            lifecycle_observer: StdMutex::new(None),
-            sdk_version: AtomicI32::new(0),
+            standing: watch::Sender::default(),
             route,
             shared,
             table: table.clone(),
             listeners: Listeners::native(),
-            state: Arc::new(AsyncMutex::new(None)),
+            state: Arc::default(),
             accepted: Arc::new(AsyncMutex::new(None)),
             tun: AsyncMutex::new(TunSlot::new(owner.clone())),
-            tun_config: StdMutex::new(None),
-            dns_server: AsyncMutex::new(None),
             faults: Faults::default(),
             warnings: ArcSwap::default(),
             runtime_settings: StdMutex::default(),
             dns_update_seq: AtomicU64::new(0),
             mitm,
             ordered_events,
-            lifetime,
+            life,
             pressure,
             watchdog,
             cli_watchdog: ArcSwap::from_pointee(startup_options),
@@ -415,7 +418,6 @@ impl Engine {
             selected_file: Default::default(),
             usage: Default::default(),
             started_from: Default::default(),
-            host_credential: StdMutex::new(None),
             answered: StdMutex::new(released()),
         })
     }
@@ -481,7 +483,7 @@ impl Engine {
         self.tasks.len()
     }
     pub fn is_initialized(&self) -> bool {
-        self.initialized.load(Ordering::SeqCst)
+        self.life.is_initialized()
     }
 
     /// Whether a config, the one applied or the fallback for one rejected, is in force.
@@ -495,7 +497,7 @@ impl Engine {
     }
 
     pub fn sdk_version(&self) -> i32 {
-        self.sdk_version.load(Ordering::SeqCst)
+        self.life.sdk()
     }
 
     /// The first download a config needs goes through the tunnel, so there must be
@@ -537,7 +539,7 @@ impl Engine {
     }
 
     pub fn is_running(&self) -> bool {
-        self.running.load(Ordering::SeqCst)
+        self.life.is_running()
     }
 
     /// `handleUpdateDns`: the newest value wins however the tasks interleave, and a config
@@ -653,7 +655,7 @@ impl Engine {
             outbounds.reset_sessions();
             outbounds.link_changed();
         }
-        self.route.reset(self.is_running());
+        self.route.reset();
     }
 
     pub fn route_watch_handle(&self) -> crate::RouteWatch {

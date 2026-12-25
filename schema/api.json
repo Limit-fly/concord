@@ -3492,7 +3492,7 @@
           ],
           "format": "uint32",
           "minimum": 0,
-          "description": "How long a batch may collect events. Default 16."
+          "description": "How long a batch collects events after its first one. Default 16."
         },
         "maxBatchBytes": {
           "type": [
@@ -3501,7 +3501,7 @@
           ],
           "format": "uint32",
           "minimum": 0,
-          "description": "Size at which a batch is sent at once. Default 51200."
+          "description": "Size at which a batch is full, checked when `maxBatchMs` is over. Events already\nwaiting behind a full batch follow in the next one without that wait. Default 51200."
         }
       },
       "description": "Options every stream method accepts beside its own parameters."
@@ -3807,7 +3807,7 @@
           ],
           "format": "uint32",
           "minimum": 0,
-          "description": "How long a batch may collect events. Default 16."
+          "description": "How long a batch collects events after its first one. Default 16."
         },
         "maxBatchBytes": {
           "type": [
@@ -3816,7 +3816,7 @@
           ],
           "format": "uint32",
           "minimum": 0,
-          "description": "Size at which a batch is sent at once. Default 51200."
+          "description": "Size at which a batch is full, checked when `maxBatchMs` is over. Events already\nwaiting behind a full batch follow in the next one without that wait. Default 51200."
         }
       },
       "required": [
@@ -4379,7 +4379,7 @@
           ],
           "format": "uint32",
           "minimum": 0,
-          "description": "How long a batch may collect events. Default 16."
+          "description": "How long a batch collects events after its first one. Default 16."
         },
         "maxBatchBytes": {
           "type": [
@@ -4388,7 +4388,7 @@
           ],
           "format": "uint32",
           "minimum": 0,
-          "description": "Size at which a batch is sent at once. Default 51200."
+          "description": "Size at which a batch is full, checked when `maxBatchMs` is over. Events already\nwaiting behind a full batch follow in the next one without that wait. Default 51200."
         }
       },
       "description": "Options every stream method accepts beside its own parameters."
@@ -4528,7 +4528,7 @@
           ],
           "format": "uint32",
           "minimum": 0,
-          "description": "How long a batch may collect events. Default 16."
+          "description": "How long a batch collects events after its first one. Default 16."
         },
         "maxBatchBytes": {
           "type": [
@@ -4537,7 +4537,7 @@
           ],
           "format": "uint32",
           "minimum": 0,
-          "description": "Size at which a batch is sent at once. Default 51200."
+          "description": "Size at which a batch is full, checked when `maxBatchMs` is over. Events already\nwaiting behind a full batch follow in the next one without that wait. Default 51200."
         }
       },
       "description": "Options every stream method accepts beside its own parameters."
@@ -5246,7 +5246,7 @@
           ],
           "format": "uint32",
           "minimum": 0,
-          "description": "How long a batch may collect events. Default 16."
+          "description": "How long a batch collects events after its first one. Default 16."
         },
         "maxBatchBytes": {
           "type": [
@@ -5255,7 +5255,7 @@
           ],
           "format": "uint32",
           "minimum": 0,
-          "description": "Size at which a batch is sent at once. Default 51200."
+          "description": "Size at which a batch is full, checked when `maxBatchMs` is over. Events already\nwaiting behind a full batch follow in the next one without that wait. Default 51200."
         }
       },
       "description": "Options every stream method accepts beside its own parameters."
@@ -5299,7 +5299,7 @@
           ],
           "format": "uint32",
           "minimum": 0,
-          "description": "How long a batch may collect events. Default 16."
+          "description": "How long a batch collects events after its first one. Default 16."
         },
         "maxBatchBytes": {
           "type": [
@@ -5308,7 +5308,7 @@
           ],
           "format": "uint32",
           "minimum": 0,
-          "description": "Size at which a batch is sent at once. Default 51200."
+          "description": "Size at which a batch is full, checked when `maxBatchMs` is over. Events already\nwaiting behind a full batch follow in the next one without that wait. Default 51200."
         }
       },
       "description": "Options every stream method accepts beside its own parameters."
@@ -5389,7 +5389,7 @@
           ],
           "format": "uint32",
           "minimum": 0,
-          "description": "How long a batch may collect events. Default 16."
+          "description": "How long a batch collects events after its first one. Default 16."
         },
         "maxBatchBytes": {
           "type": [
@@ -5398,7 +5398,7 @@
           ],
           "format": "uint32",
           "minimum": 0,
-          "description": "Size at which a batch is sent at once. Default 51200."
+          "description": "Size at which a batch is full, checked when `maxBatchMs` is over. Events already\nwaiting behind a full batch follow in the next one without that wait. Default 51200."
         }
       },
       "description": "Options every stream method accepts beside its own parameters."
@@ -5456,7 +5456,7 @@
           ],
           "format": "uint32",
           "minimum": 0,
-          "description": "How long a batch may collect events. Default 16."
+          "description": "How long a batch collects events after its first one. Default 16."
         },
         "maxBatchBytes": {
           "type": [
@@ -5465,7 +5465,7 @@
           ],
           "format": "uint32",
           "minimum": 0,
-          "description": "Size at which a batch is sent at once. Default 51200."
+          "description": "Size at which a batch is full, checked when `maxBatchMs` is over. Events already\nwaiting behind a full batch follow in the next one without that wait. Default 51200."
         }
       },
       "description": "Options every stream method accepts beside its own parameters."
@@ -5749,7 +5749,7 @@
           ],
           "format": "uint32",
           "minimum": 0,
-          "description": "How long a batch may collect events. Default 16."
+          "description": "How long a batch collects events after its first one. Default 16."
         },
         "maxBatchBytes": {
           "type": [
@@ -5758,7 +5758,7 @@
           ],
           "format": "uint32",
           "minimum": 0,
-          "description": "Size at which a batch is sent at once. Default 51200."
+          "description": "Size at which a batch is full, checked when `maxBatchMs` is over. Events already\nwaiting behind a full batch follow in the next one without that wait. Default 51200."
         }
       },
       "description": "Options every stream method accepts beside its own parameters."
@@ -6100,7 +6100,7 @@
           ],
           "format": "uint32",
           "minimum": 0,
-          "description": "How long a batch may collect events. Default 16."
+          "description": "How long a batch collects events after its first one. Default 16."
         },
         "maxBatchBytes": {
           "type": [
@@ -6109,7 +6109,7 @@
           ],
           "format": "uint32",
           "minimum": 0,
-          "description": "Size at which a batch is sent at once. Default 51200."
+          "description": "Size at which a batch is full, checked when `maxBatchMs` is over. Events already\nwaiting behind a full batch follow in the next one without that wait. Default 51200."
         }
       },
       "required": [

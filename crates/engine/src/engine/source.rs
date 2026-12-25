@@ -117,7 +117,7 @@ impl Engine {
             ),
             ProfileSource::Replay { legacy } => (Requested::Replay(legacy), None),
             ProfileSource::Recipe(recipe) => {
-                self.lifetime.still(ticket)?;
+                self.life.still(ticket)?;
                 let home = self.home_dir()?;
                 let in_force = InForce {
                     recipe: recipe.relative_to(home.root()),
@@ -128,7 +128,7 @@ impl Engine {
             }
             ProfileSource::Compose(update) => (Requested::Update(update), None),
             ProfileSource::Whole { path, sha256 } => {
-                self.lifetime.still(ticket)?;
+                self.life.still(ticket)?;
                 self.whole(path, sha256).await?
             }
         })
@@ -143,7 +143,7 @@ impl Engine {
         read_in: Option<Arc<HomeDir>>,
     ) -> Result<
         (
-            tokio::sync::OwnedMutexGuard<Option<Applied>>,
+            tokio::sync::OwnedMutexGuard<super::Exclusive>,
             Requested,
             Option<Arc<HomeDir>>,
         ),
@@ -155,19 +155,20 @@ impl Engine {
             requested => return Ok((self.admitted(ticket).await?, requested, read_in)),
         };
         loop {
-            self.lifetime.still(ticket)?;
-            let seen =
-                (self.state.lock().await.as_ref()).and_then(|applied| applied.recipe.clone());
+            self.life.still(ticket)?;
+            let seen = (self.state.lock().await.applied.as_ref())
+                .and_then(|applied| applied.recipe.clone());
             let keeps = update.is_some() || seen.as_ref().is_some_and(|seen| seen.runtime);
             let requested = update.clone().map_or(Requested::Started, Requested::Update);
             let made = self.remade(seen.as_deref(), requested).await;
             let state = self.admitted(ticket).await?;
-            if state.as_ref().and_then(|applied| applied.recipe.as_deref()) != seen.as_deref() {
+            let recipe = (state.applied.as_ref()).and_then(|applied| applied.recipe.as_deref());
+            if recipe != seen.as_deref() {
                 continue;
             }
             let (mut made, read_in) = made?;
             if let (Requested::Profile(own), Some(applied), true) =
-                (&mut made, state.as_ref(), keeps)
+                (&mut made, state.applied.as_ref(), keeps)
             {
                 own.patch = applied.patch.clone();
             }

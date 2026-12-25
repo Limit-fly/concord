@@ -20,7 +20,15 @@ impl Engine {
 
     pub async fn peer_ports_in_force(&self) -> Option<concord_common::mesh::InboundPorts> {
         let state = self.state.lock().await;
-        state.as_ref().map(|applied| applied.peer_ports.clone())
+        state
+            .applied
+            .as_ref()
+            .map(|applied| applied.peer_ports.clone())
+    }
+
+    /// Leaves a fault as a service that fails between two steps does: nothing publishes it.
+    pub fn leave_fault(&self, fault: crate::ServiceFault) {
+        self.faults.set_dns(Some(fault));
     }
 
     pub fn connection_count(&self) -> usize {

@@ -819,7 +819,7 @@ mod tests {
             body: "10.0.0.0/8\n",
             phases: Mutex::new(Vec::new()),
         });
-        let route = Arc::new(RouteCounters::new(events.clone()));
+        let route = Arc::new(RouteCounters::new(events.clone(), Default::default()));
         let geo_store = Arc::new(GeoStore::new(dir.path()));
         let geo = GeoUpdater::new(
             geo_store.clone(),
@@ -879,7 +879,7 @@ mod tests {
         std::fs::create_dir_all(target.parent().unwrap()).unwrap();
         std::fs::write(&target, b"kept").unwrap();
         let sink: Arc<dyn EventSink> = Arc::new(concord_common::NullSink);
-        let route = Arc::new(RouteCounters::new(sink.clone()));
+        let route = Arc::new(RouteCounters::new(sink.clone(), Default::default()));
         let geo_store = Arc::new(GeoStore::new(dir.path()));
         let geo = GeoUpdater::new(
             geo_store,
@@ -944,7 +944,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = Arc::new(HomeDir::new(dir.path()));
         let sink: Arc<dyn EventSink> = Arc::new(NullSink);
-        let route = Arc::new(RouteCounters::new(sink.clone()));
+        let route = Arc::new(RouteCounters::new(sink.clone(), Default::default()));
         let geo_store = Arc::new(GeoStore::new(dir.path()));
         let geo = GeoUpdater::new(
             geo_store.clone(),
@@ -1159,7 +1159,7 @@ mod tests {
             let home = Arc::new(HomeDir::new(dir.path()));
             let events = Arc::new(RemoveSiteOnUpdate::default());
             let sink: Arc<dyn EventSink> = events.clone();
-            let route = Arc::new(RouteCounters::new(sink.clone()));
+            let route = Arc::new(RouteCounters::new(sink.clone(), Default::default()));
             let geo = Arc::new(GeoStore::new(dir.path()));
             let updater = GeoUpdater::new(
                 geo.clone(),
@@ -1387,7 +1387,7 @@ mod tests {
         use concord_config::provider::HttpSource;
 
         let sink: Arc<dyn EventSink> = Arc::new(NullSink);
-        let route = Arc::new(RouteCounters::new(sink.clone()));
+        let route = Arc::new(RouteCounters::new(sink.clone(), Default::default()));
         let geo = GeoUpdater::new(
             Arc::new(GeoStore::new(home)),
             sink.clone(),
@@ -1515,7 +1515,7 @@ mod tests {
                 let path = dir.path().join(rel);
                 let home = Arc::new(HomeDir::new(dir.path()));
                 let sink: Arc<dyn EventSink> = Arc::new(NullSink);
-                let route = Arc::new(RouteCounters::new(sink.clone()));
+                let route = Arc::new(RouteCounters::new(sink.clone(), Default::default()));
                 let geo_store = Arc::new(GeoStore::new(dir.path()));
                 let geo = GeoUpdater::new(
                     geo_store.clone(),
@@ -1580,7 +1580,7 @@ mod tests {
         let real_body = b"DOMAIN,real.example\n";
         let home = Arc::new(HomeDir::new(dir.path()));
         let sink: Arc<dyn EventSink> = Arc::new(NullSink);
-        let route = Arc::new(RouteCounters::new(sink.clone()));
+        let route = Arc::new(RouteCounters::new(sink.clone(), Default::default()));
         let geo_store = Arc::new(GeoStore::new(dir.path()));
         let geo = GeoUpdater::new(
             geo_store.clone(),
@@ -1687,7 +1687,7 @@ mod tests {
 
                 let home = Arc::new(HomeDir::new(dir.path()));
                 let sink: Arc<dyn EventSink> = Arc::new(NullSink);
-                let route = Arc::new(RouteCounters::new(sink.clone()));
+                let route = Arc::new(RouteCounters::new(sink.clone(), Default::default()));
                 let geo_store = Arc::new(GeoStore::new(dir.path()));
                 let geo = GeoUpdater::new(
                     geo_store.clone(),
@@ -1831,7 +1831,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let home = Arc::new(HomeDir::new(dir.path()));
             let sink: Arc<dyn EventSink> = Arc::new(NullSink);
-            let route = Arc::new(RouteCounters::new(sink.clone()));
+            let route = Arc::new(RouteCounters::new(sink.clone(), Default::default()));
             let geo_store = Arc::new(GeoStore::new(dir.path()));
             let geo = GeoUpdater::new(
                 geo_store.clone(),
@@ -1892,7 +1892,7 @@ mod tests {
 
         let home = Arc::new(HomeDir::new(dir.path()));
         let sink: Arc<dyn EventSink> = Arc::new(NullSink);
-        let route = Arc::new(RouteCounters::new(sink.clone()));
+        let route = Arc::new(RouteCounters::new(sink.clone(), Default::default()));
         let geo_store = Arc::new(GeoStore::new(dir.path()));
         let geo = GeoUpdater::new(
             geo_store.clone(),
