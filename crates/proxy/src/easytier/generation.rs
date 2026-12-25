@@ -22,43 +22,41 @@ use futures_util::FutureExt as _;
 use gotatun::packet::PacketBufPool;
 use gotatun::tun::{IpRecv, IpSend};
 use tokio::sync::watch;
-use tokio::task::AbortHandle;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::host::{Environment, Host};
 use super::lifecycle::Spec;
 use super::overlay::OverlayNode;
-use super::sockets::Life;
 use super::underlay::Reach;
 use crate::stack::{Stack, StackConfig, StackDriver, StackRecv, StackSend};
 
 type Instance = CoreInstance<ConnectorHostAdapter<Host, Environment>>;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum Phase {
-    Starting,
-    Running(Uuid),
-    Ended(Arc<str>),
-}
-
 struct Live {
     address: watch::Sender<Option<Ipv4Addr>>,
     driver: StackDriver,
     instance: Option<Arc<Instance>>,
-    tasks: Vec<AbortHandle>,
 }
 
 pub(super) struct Generation {
+    /// These end with `over`, not when the outbound stops: the instance needs them to stop itself.
     tasks: Tasks,
+    over: CancellationToken,
     reach: Arc<Reach>,
-    pub(super) life: Arc<Life>,
     pub(super) stack: Arc<Stack>,
-    phase: watch::Sender<Phase>,
     live: RwLock<Option<Live>>,
 }
 
 impl Generation {
-    pub(super) fn start(reach: Arc<Reach>, spec: &Spec) -> Arc<Generation> {
+    /// A run, and what brings its instance up: the instance's id, or why there is none.
+    pub(super) fn start(
+        reach: Arc<Reach>,
+        spec: &Spec,
+    ) -> (
+        Arc<Generation>,
+        impl Future<Output = Result<Uuid, Arc<str>>> + Send + use<>,
+    ) {
         let wired = Stack::start_within(
             &StackConfig {
                 addrs: spec.ipv4.into_iter().map(Into::into).collect(),
@@ -68,35 +66,39 @@ impl Generation {
             spec.buffers,
             &spec.tasks,
         );
+        let over = CancellationToken::new();
         let node = Arc::new(Generation {
-            tasks: spec.tasks.clone(),
+            tasks: spec.tasks.with_stop(over.clone()),
+            over,
             reach,
-            life: Arc::default(),
             stack: wired.stack,
-            phase: watch::Sender::new(Phase::Starting),
             live: RwLock::new(Some(Live {
                 address: watch::Sender::new(spec.ipv4),
                 driver: wired.driver,
                 instance: None,
-                tasks: Vec::new(),
             })),
         });
         let owner = Arc::downgrade(&node);
         let (toml, id) = (spec.toml.clone(), spec.load_id());
-        node.spawn(run(node.phase.clone(), move || {
-            build(owner, wired.send, wired.recv, &toml, id)
-        }));
-        node
+        let up = outcome(async move {
+            let instance = build(owner, wired.send, wired.recv, &toml, id)?;
+            instance.start().await?;
+            Ok(instance.instance_id())
+        });
+        (node, up)
     }
 
-    fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
-        if let Some(live) = write(&self.live).as_mut() {
-            live.tasks.push(self.tasks.spawn(task).abort_handle());
+    pub(super) async fn ended(&self) -> Arc<str> {
+        let ended = outcome(async {
+            if let Some(instance) = self.instance() {
+                instance.wait().await;
+            }
+            Ok(())
+        });
+        match ended.await {
+            Ok(()) => Arc::from("the node stopped"),
+            Err(why) => why,
         }
-    }
-
-    pub(super) fn phase(&self) -> watch::Receiver<Phase> {
-        self.phase.subscribe()
     }
 
     /// Closed when the run is revoked, and absent once it has been.
@@ -113,7 +115,7 @@ impl Generation {
         }
     }
 
-    fn instance(&self) -> Option<Arc<Instance>> {
+    pub(super) fn instance(&self) -> Option<Arc<Instance>> {
         read(&self.live).as_ref()?.instance.clone()
     }
 
@@ -159,12 +161,8 @@ impl Generation {
         let Some(live) = write(&self.live).take() else {
             return;
         };
-        self.life.end();
-        for task in &live.tasks {
-            task.abort();
-        }
+        self.over.cancel();
         live.driver.stop();
-        drop(live);
     }
 }
 
@@ -185,7 +183,7 @@ fn build(
     let node = owner.upgrade().ok_or_else(closed)?;
     let host = Arc::new(Host {
         reach: node.reach.clone(),
-        life: node.life.clone(),
+        over: node.over.clone(),
         tasks: node.tasks.clone(),
     });
     let environment = Arc::new(Environment);
@@ -210,22 +208,13 @@ fn build(
     Ok(instance)
 }
 
-pub(super) async fn run(
-    phase: watch::Sender<Phase>,
-    build: impl FnOnce() -> anyhow::Result<Arc<Instance>>,
-) {
-    let running = async {
-        let instance = build()?;
-        instance.start().await?;
-        phase.send_replace(Phase::Running(instance.instance_id()));
-        instance.wait().await;
-        anyhow::Ok("the node stopped".to_string())
-    };
-    let why = match AssertUnwindSafe(running).catch_unwind().await {
-        Ok(ended) => ended.unwrap_or_else(|err| format!("{err:#}")),
-        Err(_) => "the EasyTier instance panicked".to_string(),
-    };
-    phase.send_replace(Phase::Ended(Arc::from(why)));
+pub(super) async fn outcome<T>(
+    work: impl Future<Output = anyhow::Result<T>>,
+) -> Result<T, Arc<str>> {
+    match AssertUnwindSafe(work).catch_unwind().await {
+        Ok(done) => done.map_err(|err| Arc::from(format!("{err:#}"))),
+        Err(_) => Err(Arc::from("the EasyTier instance panicked")),
+    }
 }
 
 struct ToStack {
@@ -237,7 +226,7 @@ struct ToStack {
 impl PacketEgressHost for ToStack {
     async fn start(&self, receiver: HostPacketReceiver) -> anyhow::Result<()> {
         if let Some(owner) = self.owner.upgrade() {
-            owner.spawn(into_stack(receiver, self.send.clone()));
+            owner.tasks.spawn(into_stack(receiver, self.send.clone()));
         }
         Ok(())
     }
@@ -272,7 +261,8 @@ impl InstanceRuntimeHost for FromStack {
     ) -> anyhow::Result<Option<Arc<dyn DhcpHost>>> {
         let recv = lock(&self.recv).take();
         if let (Some(owner), Some(recv)) = (self.owner.upgrade(), recv) {
-            owner.spawn(from_stack(recv, plane, owner.reach.name().clone()));
+            let name = owner.reach.name().clone();
+            owner.tasks.spawn(from_stack(recv, plane, name));
         }
         Ok(Some(Arc::new(Dhcp(self.owner.clone()))))
     }

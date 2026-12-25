@@ -135,9 +135,6 @@ pub(crate) fn build(
     let egress = Egress::new(&def.name, &def.common);
     let config = Config::new(opts, egress.clone(), ctx)?;
     let udp = def.common.udp && opts.network != "h3-l4proxy";
-    if def.common.udp && !udp {
-        tracing::warn!("MASQUE L4 proxy does not support UDP; disabling it");
-    }
     Ok(Arc::new(Masque {
         shared: Arc::new(Shared {
             info: info(

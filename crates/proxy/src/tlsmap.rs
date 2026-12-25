@@ -98,11 +98,7 @@ pub(crate) fn tls_options(
             ..TlsOptions::default()
         });
     }
-    let (ech_config_list, ech_lookup) = match tls
-        .ech
-        .as_ref()
-        .filter(|ech| ech.enable && tls.jls.is_none())
-    {
+    let (ech_config_list, ech_lookup) = match tls.ech.as_ref().filter(|ech| ech.enable) {
         None => (None, None),
         Some(ech) if ech.config.is_empty() => {
             if !allow_ech_lookup {

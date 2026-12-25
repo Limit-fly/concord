@@ -153,7 +153,6 @@
 | `proxy::naive::h3::SESSION_WINDOW` | 15 MiB | B | cronet-go `b3c2ed82` passes a 15 MiB QUIC session window when `quic_session_receive_window` is unset (`naive_client.go:404-408`); same value. |
 | `proxy::naive::h3::STREAM_WINDOW` | 6 MiB | B | cronet-go `b3c2ed82` passes a 6 MiB QUIC stream window when `stream_receive_window` is unset (`naive_client.go:400-408`); same value. |
 | `proxy::openvpn::config::DEFAULT_MTU` | 1500 | B | mihomo `3f27ef39` sets the OpenVPN stack MTU to 1500 when `mtu` is unset (`adapter/outbound/openvpn.go:333-336`); same value. |
-| `proxy::openvpn::config::MAX_MTU` | 65495 | B | Analogue: mihomo bounds no OpenVPN MTU; Concord's shared stack takes the WireGuard bound, wireguard-go MaxContentSize = 65495 (sing-box's wireguard-go `device/constants.go:32`), as `proxy::wireguard::config::MAX_MTU`. |
 | `proxy::openvpn::config::TRANSITION_WINDOW` | 3600 s | B | mihomo `3f27ef39` keeps a retiring data key for transitionWindow = 3600 s unless `tran-window` sets it (`transport/openvpn/client.go:32`); same value. |
 | `proxy::openvpn::control::PROMOTE_AFTER` | 60 s | B | mihomo `3f27ef39` moves sending to the new key after authDeferredExpire = 60 s without the server using it (`transport/openvpn/client.go:555`, checked `:703`); same value. |
 | `proxy::openvpn::control::REKEY_TIMEOUT` | 30 s | B | mihomo `3f27ef39` renegotiateTimeout = 30 s for a soft reset to finish (`transport/openvpn/client.go:28`); same value. |
@@ -231,7 +230,7 @@
 | `proxy::wireguard::amnezia::template::MAX_RANDOM` | 1000 | B | Template random-piece size limit 1000 as mihomo amneziawg-go (wireguard-go fork, metacubex 0c1c6f40) `device_v1/awg/tag_generator.go:73-74`. |
 | `proxy::wireguard::amnezia::template::MAX_WAIT_MS` | 5000 | B | Template wait limit 5000 ms as mihomo amneziawg-go (wireguard-go fork, metacubex 0c1c6f40) `device_v1/awg/tag_generator.go:206-207`. |
 | `proxy::wireguard::config::DEFAULT_MTU` | 1408 | B | mihomo WireGuard MTU default 1408 (`adapter/outbound/wireguard.go:457-458`). |
-| `proxy::wireguard::config::MAX_MTU` | 65495 | B | wireguard-go caps the MTU at MaxContentSize = 65495 (sing-box's wireguard-go `device/constants.go:32`, applied `device/tun.go:31-33`); sing-box and mihomo set no other bound. Same value. |
+| `proxy::stack::options::MAX_MTU` | 65495 | B | wireguard-go caps the MTU at MaxContentSize = 65495 (sing-box's wireguard-go `device/constants.go:32`, applied `device/tun.go:31-33`); sing-box and mihomo set no other bound. Same value; OpenVPN, which mihomo does not bound, runs on the same stack and takes it too. |
 | `proxy::stack::remote_dns::MAX_CACHE` | 4096 | B | mihomo's DNS cache holds CacheMaxSize = 4096 entries by default (`dns/resolver.go:495-497`); same value. |
 | `proxy::stack::remote_dns::QUERY_TIMEOUT` | 5 s | B | mihomo races every nameserver under DefaultDNSTimeout = 5 s (`dns/util.go:417-418`, `component/resolver/resolver.go:38`), the resolver its WireGuard remote-dns-resolve builds (`adapter/outbound/wireguard.go:489-492`); same bound, same race. |
 | `proxy::stack::remote_dns::SECOND_ANSWER_GRACE` | 100 ms | B | mihomo waits 100 ms for the AAAA answer after A (`dns/resolver.go:90-95`); same value. |

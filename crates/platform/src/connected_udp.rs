@@ -17,6 +17,15 @@ fn is_refused_by_the_path(_: &io::Error) -> bool {
     false
 }
 
+/// Whether `err`, on a UDP socket that is not connected, is an ICMP message about an earlier
+/// datagram to any peer. It is reported once, and the socket goes on working.
+pub fn is_unconnected_icmp_report(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::ConnectionRefused | io::ErrorKind::ConnectionReset
+    )
+}
+
 /// Whether `err`, from a send on a connected UDP socket, says its source address is gone.
 pub fn is_source_gone(err: &io::Error) -> bool {
     match err.kind() {

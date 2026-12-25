@@ -469,10 +469,7 @@ async fn a_link_change_replaces_a_running_node_with_the_same_id() {
         !first.is_live(),
         "the next run started before the last one had stopped"
     );
-    let running = second.phase().borrow().clone();
-    let super::generation::Phase::Running(running) = running else {
-        panic!("{running:?}");
-    };
+    let running = second.instance().unwrap().instance_id();
     assert_eq!(running.to_string(), id.trim());
 
     drop(runs);

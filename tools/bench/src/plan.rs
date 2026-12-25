@@ -119,6 +119,7 @@ impl Plan {
                                 | "openvpn-tcp"
                                 | "tailscale"
                                 | "easytier"
+                                | "easytier-udp"
                         ) && !cases::is_mitm(**case)
                     })
                     .copied()

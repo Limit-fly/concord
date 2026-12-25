@@ -7,7 +7,6 @@ use concord_netstack::icmp;
 use gotatun::packet::{Packet, PacketBufPool};
 use gotatun::tun::{IpRecv, IpSend};
 use tokio::io::AsyncReadExt;
-use tokio::task::JoinHandle;
 use tokio_util::sync::{CancellationToken, ReusableBoxFuture};
 
 use super::body::{Body, Sent};
@@ -21,8 +20,6 @@ pub(super) struct Tunnel {
     net: TunnelNet,
     stop: CancellationToken,
     _driver: StackDriver,
-    _send: JoinHandle<()>,
-    _recv: JoinHandle<()>,
 }
 
 impl Drop for Tunnel {
@@ -79,7 +76,8 @@ impl Tunnel {
         } else {
             h2_operations(wired.send, wired.recv, read, write, mtu)
         };
-        let (send, recv) = (spawn_io(send, &stop, tasks), spawn_io(recv, &stop, tasks));
+        spawn_io(send, &stop, tasks);
+        spawn_io(recv, &stop, tasks);
         Ok(Arc::new(Self {
             net: TunnelNet::new(
                 wired.stack,
@@ -89,8 +87,6 @@ impl Tunnel {
             ),
             stop,
             _driver: wired.driver,
-            _send: send,
-            _recv: recv,
         }))
     }
 }
@@ -190,11 +186,11 @@ async fn drive(task: Task) {
     }
 }
 
-fn spawn_io(operation: Operation, stop: &CancellationToken, tasks: &Tasks) -> JoinHandle<()> {
+fn spawn_io(operation: Operation, stop: &CancellationToken, tasks: &Tasks) {
     tasks.spawn(drive(Task::Io {
         operation,
         stop: stop.clone(),
-    }))
+    }));
 }
 
 pub(super) fn finish_write(sending: ReusableBoxFuture<'static, Sent>, client: Arc<Client>) {

@@ -7,6 +7,7 @@ pub mod dns;
 mod egress;
 mod inbound;
 pub(crate) mod net;
+pub(crate) mod options;
 pub(crate) mod remote_dns;
 mod session;
 mod stream;
@@ -164,12 +165,12 @@ impl Inner {
             L4Kind::Tcp => {
                 let (listeners, inbound) = (&self.listeners, &self.inbound);
                 let own = [self.v4, self.v6];
-                let mut out = self.tx.out();
+                let out = &mut self.tx;
                 self.tcp.input_gathered(
                     view.src,
                     view.dst,
                     view.l4,
-                    &mut out,
+                    out,
                     |remote, local| {
                         if listeners.contains_key(&local.port()) {
                             Admit::Accept(u32::from(local.port()))
@@ -202,8 +203,8 @@ impl Inner {
             }
             L4Kind::Icmp if [self.v4, self.v6].contains(&Some(view.dst)) => {
                 self.tcp.flush(gather);
-                let mut out = self.tx.out();
-                if !self.tcp.icmp_error(view, &mut out) {
+                let out = &mut self.tx;
+                if !self.tcp.icmp_error(view, out) {
                     // Pings of the stack's own address, as the peer's `ping` expects.
                     out.send(&mut |buf| build_echo_reply(buf, view));
                 }
@@ -213,13 +214,13 @@ impl Inner {
     }
 
     fn poll_tcp(&mut self) -> Option<Instant> {
-        let mut out = self.tx.out();
-        let next = self.tcp.poll(&mut out);
+        let out = &mut self.tx;
+        let next = self.tcp.poll(out);
         while let Some(accepted) = self.tcp.take_accepted() {
             if inbound::is_tag(accepted.tag) {
                 let (local, remote) = (accepted.local, accepted.remote);
                 if !self.inbound.established(accepted) {
-                    self.tcp.abort(local, remote, &mut out);
+                    self.tcp.abort(local, remote, out);
                 }
                 continue;
             }

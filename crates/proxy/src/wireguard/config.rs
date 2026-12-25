@@ -11,12 +11,10 @@ use ipnetwork::{IpNetwork, Ipv4Network, Ipv6Network};
 
 use super::amnezia::Settings;
 use crate::ctx::BuildError;
-use crate::stack::Congestion;
-use crate::stack::remote_dns::{DnsServer, dns_server};
+use crate::stack::remote_dns::{DnsServer, dns_servers};
+use crate::stack::{Congestion, options};
 
 const DEFAULT_MTU: usize = 1408;
-const MAX_MTU: usize = 65_495;
-const MIN_MTU: usize = 1280;
 
 pub(super) struct PeerConfig {
     pub(super) server: String,
@@ -141,64 +139,23 @@ pub(super) fn parse(
     if addrs.is_empty() {
         return Err(BuildError::invalid("missing local address"));
     }
-    if opts.peers.is_empty() {
-        return Err(BuildError::invalid(
-            "wireguard: server or peers must be set",
-        ));
-    }
     let peers = opts
         .peers
         .iter()
         .enumerate()
         .map(|(index, raw)| peer(index, raw, &addrs))
         .collect::<Result<Vec<_>, _>>()?;
-    let mtu = match opts.mtu {
-        0 => DEFAULT_MTU,
-        value => usize::try_from(value).unwrap_or(DEFAULT_MTU),
-    };
-    let name = opts.ip_stack_congestion_controller.to_ascii_lowercase();
-    let (congestion, implemented) = Congestion::parse(&name);
-    if !implemented {
-        if name != "bbr3" {
-            return Err(BuildError::invalid(format!(
-                "invalid IP stack congestion controller {name:?}; expected cubic, reno, bbr, or bbr3"
-            )));
-        }
-        tracing::warn!("wireguard congestion-controller {name} is not available, using cubic");
-    }
-    let remote_dns = if opts.remote_dns_resolve && !opts.dns.is_empty() {
-        let servers: Vec<DnsServer> = opts
-            .dns
-            .iter()
-            .enumerate()
-            .filter_map(|(index, text)| {
-                let parsed = dns_server(text);
-                if parsed.is_none() {
-                    tracing::warn!("wireguard dns[{index}] is not supported, skipped");
-                }
-                parsed
-            })
-            .collect();
-        if servers.is_empty() {
-            return Err(BuildError::unsupported(
-                "none of the wireguard dns servers is a plain udp or tcp server",
-            ));
-        }
-        servers
-    } else {
-        Vec::new()
-    };
     Ok(WgConfig {
         tcp_buffers,
         private_key: key(&opts.private_key, "private key")?,
         addrs,
-        mtu: mtu.clamp(MIN_MTU, MAX_MTU),
+        mtu: options::mtu(opts.mtu, DEFAULT_MTU),
         keepalive: u16::try_from(opts.persistent_keepalive)
             .ok()
             .filter(|secs| *secs != 0),
         peers,
-        congestion,
-        remote_dns,
+        congestion: options::congestion(&opts.ip_stack_congestion_controller)?,
+        remote_dns: dns_servers(opts.remote_dns_resolve, &opts.dns)?,
         refresh: (opts.refresh_server_ip_interval != 0)
             .then(|| Duration::from_secs(u64::from(opts.refresh_server_ip_interval))),
         amnezia,

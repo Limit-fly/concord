@@ -348,6 +348,11 @@ impl Amnezia {
         }
     }
 
+    /// The bytes put before each data message.
+    pub(super) fn transport_pad(&self) -> usize {
+        self.settings.pad.get(TRANSPORT).copied().unwrap_or(0)
+    }
+
     /// Adds an address of `peer`. The ones before it stay, so that what the device still sends to
     /// them is framed for the same peer.
     pub(super) fn add_endpoint(&self, peer: usize, endpoint: SocketAddr) {

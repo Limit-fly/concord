@@ -7,7 +7,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 mod reality;
-mod singbox;
+pub mod singbox;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Spec {
@@ -237,6 +237,11 @@ pub const ALL: &[Spec] = &[
         "EasyTier over TCP to an official easytier-core routing the origin (needs --easytier and --link)",
     ),
     spec(
+        "easytier-udp",
+        true,
+        "EasyTier over UDP to an official easytier-core routing the origin (needs --easytier and --link)",
+    ),
+    spec(
         "tailscale",
         true,
         "Tailscale: headscale and a tailscaled peer routing the origin (needs --tailscale and --link)",
@@ -302,7 +307,10 @@ impl Case {
     }
 
     pub fn has_peer_server(&self) -> bool {
-        self.gost.is_some() || self.openvpn.is_some() || self.tailscale || self.name() == "easytier"
+        self.gost.is_some()
+            || self.openvpn.is_some()
+            || self.tailscale
+            || crate::peers::easytier_transport(self.name()).is_some()
     }
 
     pub fn rule_target(&self) -> &str {
@@ -328,6 +336,7 @@ pub fn needs_mihomo(spec: Spec) -> bool {
             | "openvpn-tcp"
             | "tailscale"
             | "easytier"
+            | "easytier-udp"
     ) && !is_mitm(spec)
 }
 
@@ -740,14 +749,6 @@ pub fn server_config(cases: &[Case]) -> String {
         config = config.replace("listeners:\n", "");
     }
     config
-}
-
-pub fn singbox_config(cases: &[Case]) -> Value {
-    json!({
-        "log": {"level": "error"},
-        "inbounds": cases.iter().filter_map(|c| c.singbox_listener.clone()).collect::<Vec<_>>(),
-        "outbounds": [{"type": "direct", "tag": "direct"}]
-    })
 }
 
 /// A profile shaped like a large subscription: `proxies` shadowsocks nodes in one

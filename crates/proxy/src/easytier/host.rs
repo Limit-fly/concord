@@ -19,16 +19,18 @@ use easytier_core::socket::tcp::{
 use easytier_core::socket::udp::{PreferredIpv6Source, UdpBindOptions, VirtualUdpSocketFactory};
 use easytier_core::socket::{IpVersion as Family, SocketContext};
 use easytier_proto::peer_rpc::GetIpListResponse;
-use hickory_proto::op::{Message, Query};
-use hickory_proto::rr::{Name, RData, RecordType};
+use hickory_proto::op::Message;
+use hickory_proto::rr::{RData, RecordType};
+use tokio_util::sync::CancellationToken;
 use url::Url;
 
-use super::sockets::{Life, Listener, Tcp, Udp};
+use super::sockets::{Listener, Tcp, Udp, hold};
 use super::underlay::Reach;
+use crate::stack::dns;
 
 pub(super) struct Host {
     pub(super) reach: Arc<Reach>,
-    pub(super) life: Arc<Life>,
+    pub(super) over: CancellationToken,
     pub(super) tasks: Tasks,
 }
 
@@ -57,7 +59,7 @@ impl VirtualTcpSocketFactory for Host {
             return Err(Error::msg("FakeTCP is not supported"));
         }
         let peer = options.remote_addr;
-        let dialed = Tcp::connect(&self.reach, self.life.clone(), peer).await;
+        let dialed = Tcp::connect(&self.reach, &self.over, peer).await;
         dialed.map_err(|err| {
             tracing::debug!("[EasyTier]({}) connect {peer}: {err}", self.reach.name());
             err.into()
@@ -86,7 +88,7 @@ impl VirtualTcpListenerFactory for Host {
             .unwrap_or_else(|| any_of(&bind.context, bind.only_v6));
         let listener = self.reach.listen(asked, shared).map(|socket| Listener {
             socket,
-            life: self.life.clone(),
+            over: self.over.clone(),
         });
         self.bound(asked, listener)
     }
@@ -100,7 +102,7 @@ impl VirtualUdpSocketFactory for Host {
         let asked = options
             .local_addr
             .unwrap_or_else(|| any_of(&options.context, options.only_v6));
-        let socket = Udp::bind(self.reach.clone(), self.life.clone(), &self.tasks, asked);
+        let socket = Udp::bind(self.reach.clone(), self.over.clone(), &self.tasks, asked);
         self.bound(asked, socket)
     }
 }
@@ -137,30 +139,24 @@ impl Host {
     /// A lookup made for this node, which a resolver that dials through the node must refuse.
     async fn looked_up<T>(&self, op: impl Future<Output = io::Result<T>>) -> anyhow::Result<T> {
         let path: Arc<[DnsHop]> = Arc::from([DnsHop::Outbound(self.reach.name().clone())]);
-        Ok(self.life.hold(THROUGH.scope(path, op)).await?)
+        Ok(hold(&self.over, THROUGH.scope(path, op)).await?)
     }
 
-    async fn records(&self, name: &str, kind: RecordType) -> io::Result<Vec<RData>> {
+    async fn txt(&self, name: &str) -> io::Result<String> {
         let Some(server) = self.reach.resolver().dns_server() else {
-            return Err(io::Error::other(format!(
-                "no DNS server answers {kind} queries"
-            )));
+            return Err(io::Error::other("no DNS server answers TXT queries"));
         };
-        let mut message = Message::query();
-        message.metadata.recursion_desired = true;
-        let owner = Name::from_utf8(format!("{}.", name.trim_end_matches('.')))
-            .map_err(io::Error::other)?;
-        message.add_query(Query::query(owner, kind));
-        let query = message.to_vec().map_err(io::Error::other)?;
+        let (_, query) = dns::query(name, RecordType::TXT)?;
         let Some(reply) = server.answer(&query).await else {
             return Err(io::Error::other(format!("no answer for {name}")));
         };
         let reply = Message::from_vec(&reply).map_err(io::Error::other)?;
-        Ok(reply
-            .answers
-            .into_iter()
-            .map(|record| record.data)
-            .collect())
+        let text = reply.answers.iter().find_map(|record| match &record.data {
+            RData::TXT(txt) => Some(txt.txt_data.concat()),
+            _ => None,
+        });
+        let text = text.ok_or_else(|| io::Error::other(format!("no TXT record for {name}")))?;
+        Ok(String::from_utf8_lossy(&text).into_owned())
     }
 }
 
@@ -190,35 +186,12 @@ impl DnsResolver for Host {
 #[async_trait]
 impl DnsRecordResolver for Host {
     async fn resolve_txt(&self, query: DnsQuery) -> anyhow::Result<String> {
-        let name = &query.host;
-        let records = self.looked_up(self.records(name, RecordType::TXT)).await?;
-        let text = records.iter().find_map(|data| match data {
-            RData::TXT(txt) => Some(txt.txt_data.concat()),
-            _ => None,
-        });
-        let text = text.ok_or_else(|| Error::msg(format!("no TXT record for {name}")))?;
-        Ok(String::from_utf8_lossy(&text).into_owned())
+        self.looked_up(self.txt(&query.host)).await
     }
 
-    async fn resolve_srv(&self, query: DnsQuery) -> anyhow::Result<Vec<DnsSrvRecord>> {
-        let name = &query.host;
-        let records = self.looked_up(self.records(name, RecordType::SRV)).await?;
-        let found: Vec<DnsSrvRecord> = records
-            .iter()
-            .filter_map(|data| match data {
-                RData::SRV(srv) => Some(DnsSrvRecord {
-                    priority: srv.priority,
-                    weight: srv.weight,
-                    port: srv.port,
-                    target: srv.target.to_utf8(),
-                }),
-                _ => None,
-            })
-            .collect();
-        if found.is_empty() {
-            return Err(Error::msg(format!("no SRV record for {name}")));
-        }
-        Ok(found)
+    /// Only endpoint discovery asks, which this build leaves out.
+    async fn resolve_srv(&self, _query: DnsQuery) -> anyhow::Result<Vec<DnsSrvRecord>> {
+        Err(Error::msg("SRV lookups are not supported"))
     }
 }
 

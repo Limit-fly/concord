@@ -659,11 +659,12 @@ CI's interop job runs both tests against gost v2.12.0 and v3.3.3, the releases t
 
 ## EasyTier peer
 
-The `easytier` case joins a network served by an official `easytier-core` (`--easytier` or `CONCORD_EASYTIER`, a binary
-for the measurement platform) listening on the case port on every device and announcing the origin's address as its
-proxy network, so every client arm reaches the origin through the same overlay path and the server's kernel TUN. It
-needs Linux, root and `--link`, and is excluded from both tiers. Use a mihomo whose `go.mod` pins the easytier-go of
-Concord's easytier-core revision.
+The `easytier` (TCP) and `easytier-udp` cases join a network served by an official `easytier-core` (`--easytier` or
+`CONCORD_EASYTIER`, a binary for the measurement platform) listening on the case port on every device and announcing the
+origin's address as its proxy network, so every client arm reaches the origin through the same overlay path and the
+server's kernel TUN. It needs Linux, root and `--link`, and is excluded from both tiers. Run one of the two at a time:
+their servers take the same overlay address and route. Use a mihomo whose `go.mod` pins the easytier-go of Concord's
+easytier-core revision.
 
 ## OpenVPN peers
 

@@ -22,12 +22,14 @@ use futures_util::{FutureExt as _, StreamExt as _, TryFutureExt as _};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, ReadBuf};
 use tokio::runtime::Handle;
-use tokio::sync::{Notify, oneshot, watch};
+use tokio::sync::{Notify, oneshot};
 use tokio::time::{Instant, sleep, timeout};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
-use super::super::generation::{Generation, Phase, run};
+use super::super::generation::{Generation, outcome};
 use super::super::host::Host;
-use super::super::sockets::{Life, Listener, Tcp, Udp, VIA_PATHS};
+use super::super::sockets::{Listener, Tcp, Udp, VIA_PATHS};
 use super::super::underlay::Reach;
 use super::{node_def, opts};
 use crate::node::Egress;
@@ -79,20 +81,20 @@ fn peer(port: u16) -> SocketAddr {
     SocketAddr::new([192, 0, 2, 7].into(), port)
 }
 
-fn udp(front: &Arc<Front>, tracked: &Tracked) -> (Udp, Arc<Life>) {
-    let life = Arc::<Life>::default();
+fn udp(front: &Arc<Front>, tracked: &Tracked) -> (Udp, CancellationToken) {
+    let over = CancellationToken::new();
     let local = "127.0.0.1:0".parse().unwrap();
-    let socket = Udp::bind(reach(front), life.clone(), &tracked.tasks, local).unwrap();
-    (socket, life)
+    let socket = Udp::bind(reach(front), over.clone(), &tracked.tasks, local).unwrap();
+    (socket, over)
 }
 
-async fn over(front: &Arc<Front>, stream: BoxStream) -> (Tcp, Arc<Life>) {
+async fn over(front: &Arc<Front>, stream: BoxStream) -> (Tcp, CancellationToken) {
     let (give, dial) = oneshot::channel();
     assert!(give.send(stream).is_ok());
     *lock(&front.dial) = Some(dial);
-    let life = Arc::<Life>::default();
-    let tcp = Tcp::connect(&reach(front), life.clone(), peer(1)).await;
-    (tcp.unwrap(), life)
+    let over = CancellationToken::new();
+    let tcp = Tcp::connect(&reach(front), &over, peer(1)).await;
+    (tcp.unwrap(), over)
 }
 
 /// Polls `waiting` until it has nothing more to do but wait.
@@ -106,7 +108,7 @@ async fn a_datagram_to_the_joined_network_is_refused_where_it_is_sent() {
     let tracked = Tracked::new();
     let socket = Udp::bind(
         Arc::new(super::reach(json!({}))),
-        Arc::default(),
+        CancellationToken::new(),
         &tracked.tasks,
         "0.0.0.0:0".parse().unwrap(),
     )
@@ -128,7 +130,7 @@ async fn a_datagram_to_the_joined_network_is_refused_where_it_is_sent() {
 async fn a_carrier_that_cannot_open_fails_the_send_that_waited_for_it() {
     let front = Arc::new(Front::default());
     let tracked = Tracked::new();
-    let (socket, _life) = udp(&front, &tracked);
+    let (socket, _over) = udp(&front, &tracked);
     let sent = timeout(PATIENCE, socket.send_to(b"x", peer(1))).await;
     assert!(sent.unwrap().is_err());
     assert_eq!(front.associations.load(Ordering::SeqCst), 1);
@@ -181,7 +183,7 @@ async fn a_send_waiting_on_a_carrier_that_stops_receiving_fails() {
     let front = Arc::new(Front::default());
     let session = full(&front);
     let tracked = Tracked::new();
-    let (socket, _life) = udp(&front, &tracked);
+    let (socket, _over) = udp(&front, &tracked);
     let mut sending = pin!(socket.send_to(b"x", peer(1)));
     waits(sending.as_mut()).await;
 
@@ -198,7 +200,7 @@ async fn a_send_to_one_destination_does_not_hold_up_another() {
     let front = Arc::new(Front::default());
     let session = full(&front);
     let tracked = Tracked::new();
-    let (socket, _life) = udp(&front, &tracked);
+    let (socket, _over) = udp(&front, &tracked);
     {
         let mut stuck = pin!(socket.send_to(b"x", peer(1)));
         waits(stuck.as_mut()).await;
@@ -218,7 +220,7 @@ async fn an_evicted_destination_fails_its_waiting_send() {
     let front = Arc::new(Front::default());
     full(&front);
     let tracked = Tracked::new();
-    let (socket, _life) = udp(&front, &tracked);
+    let (socket, _over) = udp(&front, &tracked);
     let mut stuck = pin!(socket.send_to(b"x", peer(1)));
     waits(stuck.as_mut()).await;
     for port in (2..).take(VIA_PATHS) {
@@ -232,7 +234,7 @@ async fn a_failed_send_fails_the_others_and_the_next_opens_a_session_anew() {
     let front = Arc::new(Front::default());
     let session = full(&front);
     let tracked = Tracked::new();
-    let (socket, _life) = udp(&front, &tracked);
+    let (socket, _over) = udp(&front, &tracked);
     let mut stuck = pin!(socket.send_to(b"x", peer(1)));
     waits(stuck.as_mut()).await;
     session.broken.store(true, Ordering::SeqCst);
@@ -313,7 +315,7 @@ impl Stream for Scripted {}
 async fn packets_queued_together_leave_in_one_write() {
     let script = Arc::new(Script::default());
     let stream = Box::new(Scripted(script.clone()));
-    let (tcp, _life) = over(&Arc::default(), stream).await;
+    let (tcp, _over) = over(&Arc::default(), stream).await;
     let (_reader, mut writer) = tcp.into_split();
     assert!(writer.is_write_vectored());
     let packets = [IoSlice::new(&[0; 1400]); 4];
@@ -325,7 +327,7 @@ async fn packets_queued_together_leave_in_one_write() {
 async fn a_half_close_ends_with_the_transports_answer() {
     let script = Arc::new(Script::default());
     let stream = Box::new(Scripted(script.clone()));
-    let (mut tcp, _life) = over(&Arc::default(), stream).await;
+    let (mut tcp, _over) = over(&Arc::default(), stream).await;
     waits(pin!(tcp.shutdown())).await;
     *lock(&script.half_close) = Some(Err(io::ErrorKind::BrokenPipe.into()));
     let refused = tcp.shutdown().await.unwrap_err();
@@ -341,15 +343,15 @@ async fn ending_a_run_fails_every_socket_the_node_still_holds() {
     full(&front);
     let tracked = Tracked::new();
     let script = Arc::new(Script::default());
-    let (mut tcp, life) = over(&front, Box::new(Scripted(script.clone()))).await;
+    let (mut tcp, over) = over(&front, Box::new(Scripted(script.clone()))).await;
     let device = Arc::new(super::reach(json!({})));
     let local = "127.0.0.1:0".parse().unwrap();
     let listener = Listener {
         socket: device.listen(local, false).unwrap(),
-        life: life.clone(),
+        over: over.clone(),
     };
-    let direct = Udp::bind(device, life.clone(), &tracked.tasks, local).unwrap();
-    let carried = Udp::bind(reach(&front), life.clone(), &tracked.tasks, local).unwrap();
+    let direct = Udp::bind(device, over.clone(), &tracked.tasks, local).unwrap();
+    let carried = Udp::bind(reach(&front), over.clone(), &tracked.tasks, local).unwrap();
     {
         let (mut one, mut two) = ([0; 8], [0; 8]);
         let mut buf = [0; 8];
@@ -366,7 +368,7 @@ async fn ending_a_run_fails_every_socket_the_node_still_holds() {
         let mut accepting = pin!(listener.accept());
         waits(accepting.as_mut()).await;
 
-        life.end();
+        over.cancel();
         let woken = async {
             while let Some(ended) = waiting.next().await {
                 aborted(ended.unwrap_err());
@@ -377,8 +379,8 @@ async fn ending_a_run_fails_every_socket_the_node_still_holds() {
             .expect("a socket still waits");
         waits(accepting).await;
     }
-    assert!(script.dropped.load(Ordering::SeqCst));
     aborted(tcp.write(b"x").await.unwrap_err());
+    assert!(script.dropped.load(Ordering::SeqCst));
     aborted(direct.send_to(b"x", peer(1)).await.unwrap_err());
     assert!(
         tracked.ended_within(PATIENCE).await,
@@ -389,12 +391,12 @@ async fn ending_a_run_fails_every_socket_the_node_still_holds() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_accept_loop_that_ignores_errors_can_be_aborted_once_its_run_has_ended() {
     let tracked = Tracked::new();
-    let life = Arc::new(Life::default());
+    let over = CancellationToken::new();
     let listener = Listener {
         socket: super::reach(json!({}))
             .listen("127.0.0.1:0".parse().unwrap(), false)
             .unwrap(),
-        life: life.clone(),
+        over: over.clone(),
     };
     let (turns, let_go) = (
         Arc::new(AtomicUsize::new(0)),
@@ -412,7 +414,7 @@ async fn an_accept_loop_that_ignores_errors_can_be_aborted_once_its_run_has_ende
     while turns.load(Ordering::SeqCst) == 0 {
         sleep(Duration::from_millis(1)).await;
     }
-    life.end();
+    over.cancel();
     sleep(Duration::from_millis(50)).await;
     accepting.abort();
     let ended = timeout(PATIENCE, accepting).await;
@@ -423,7 +425,14 @@ async fn an_accept_loop_that_ignores_errors_can_be_aborted_once_its_run_has_ende
     assert_eq!(turns.load(Ordering::SeqCst), 1);
 }
 
-fn started(front: &Arc<Front>, tracked: &Tracked, node: Value) -> Arc<Generation> {
+fn started(
+    front: &Arc<Front>,
+    tracked: &Tracked,
+    node: Value,
+) -> (
+    Arc<Generation>,
+    impl Future<Output = Result<Uuid, Arc<str>>> + use<>,
+) {
     let egress = Egress::new("lone", &node_def(json!({})).common);
     let spec = super::super::spec(&opts(node), "lone", egress, None, &tracked.ctx());
     Generation::start(reach(front), &spec)
@@ -439,7 +448,7 @@ fn lone() -> Value {
 #[tokio::test]
 async fn a_dial_waiting_for_an_address_ends_with_its_run() {
     let tracked = Tracked::new();
-    let node = started(&Arc::default(), &tracked, lone());
+    let (node, _up) = started(&Arc::default(), &tracked, lone());
     let env = crate::testing::test_env();
     let cx = DialCx::new(&env, Initiator::Proxy, None);
     let mut waiting = pin!(super::super::addressed(&node, &cx));
@@ -468,14 +477,14 @@ async fn a_dial_pending_when_its_run_ends_leaves_no_connection() {
     let (mut far, _) = listener.accept().await.unwrap();
 
     let reach = reach(&front);
-    let life = Arc::<Life>::default();
-    let mut dialing = pin!(Tcp::connect(&reach, life.clone(), peer(1)));
+    let over = CancellationToken::new();
+    let mut dialing = pin!(Tcp::connect(&reach, &over, peer(1)));
     waits(dialing.as_mut()).await;
     timeout(PATIENCE, front.entered.notified())
         .await
         .expect("the dial never reached the dialer-proxy");
 
-    life.end();
+    over.cancel();
     drop(give.send(Box::new(carried)));
     assert!(timeout(PATIENCE, dialing).await.unwrap().is_err());
     let read = timeout(PATIENCE, far.read(&mut [0; 1]))
@@ -497,20 +506,13 @@ fn free_port() -> u16 {
     free.local_addr().unwrap().port()
 }
 
-async fn running(node: &Generation) {
-    let mut phase = node.phase();
-    let settled = phase.wait_for(|phase| !matches!(phase, Phase::Starting));
-    let settled = timeout(PATIENCE, settled).await.unwrap().unwrap().clone();
-    assert!(matches!(settled, Phase::Running(_)), "{settled:?}");
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stopping_a_node_ends_every_task_it_started() {
     let tracked = Tracked::new();
     let alive = || Handle::current().metrics().num_alive_tasks();
     let before = alive();
-    let node = started(&Arc::default(), &tracked, lone());
-    running(&node).await;
+    let (node, up) = started(&Arc::default(), &tracked, lone());
+    timeout(PATIENCE, up).await.unwrap().unwrap();
     assert!(alive() > before + 2, "the node runs no tasks of its own");
 
     assert!(node.stop().await);
@@ -648,10 +650,9 @@ async fn a_closed_node_waits_for_its_peers_word_before_its_sockets_close() {
 
 #[tokio::test]
 async fn a_panic_as_the_instance_is_built_ends_the_run() {
-    let phase = watch::Sender::new(Phase::Starting);
-    run(phase.clone(), || panic!("inside")).await;
-    let why = Phase::Ended("the EasyTier instance panicked".into());
-    assert_eq!(*phase.borrow(), why);
+    let ended = outcome(async { panic!("inside") }).await;
+    let ended: Result<(), Arc<str>> = ended;
+    assert_eq!(ended, Err("the EasyTier instance panicked".into()));
 }
 
 struct Unanswered;
@@ -671,16 +672,16 @@ async fn a_name_being_looked_up_when_its_run_ends_fails() {
         ..crate::testing::test_env()
     };
     let def = node_def(json!({}));
-    let life = Arc::<Life>::default();
+    let over = CancellationToken::new();
     let host = Host {
         reach: Arc::new(Reach::new(Egress::new(&def.name, &def.common), &env, None)),
-        life: life.clone(),
+        over: over.clone(),
         tasks: tracked.tasks.clone(),
     };
     let query = DnsQuery::new("peer.example", SocketContext::default());
     let mut asking: FuturesUnordered<_> = [host.resolve(query)].into_iter().collect();
     waits(pin!(asking.next())).await;
-    life.end();
+    over.cancel();
     let answered = timeout(PATIENCE, asking.next()).await;
     let err = answered.expect("the lookup outlived its run").unwrap();
     let err = err.unwrap_err().downcast::<io::Error>().unwrap();

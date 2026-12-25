@@ -184,7 +184,7 @@ impl Rig {
                 .as_ref()
                 .ok_or("a case served by sing-box needs --sing-box")?;
             let config = self.dir.join("server/singbox.json");
-            std::fs::write(&config, cases::singbox_config(&built).to_string())
+            std::fs::write(&config, cases::singbox::config(&built).to_string())
                 .map_err(|e| e.to_string())?;
             let log = std::fs::File::create(self.dir.join("logs/singbox.log"))
                 .map_err(|e| e.to_string())?;

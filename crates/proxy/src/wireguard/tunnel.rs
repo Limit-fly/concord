@@ -194,7 +194,13 @@ impl Tunnel {
             tasks,
         );
         let broken = Arc::new(Breaker::new(stack.driver.clone()));
-        let factory = WireFactory::new(carrier, reserved.clone(), amnezia.clone(), broken.clone());
+        let factory = WireFactory::new(
+            carrier,
+            reserved.clone(),
+            amnezia.clone(),
+            broken.clone(),
+            config.mtu,
+        );
         let peers = config
             .peers
             .iter()

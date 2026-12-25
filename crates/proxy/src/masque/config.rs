@@ -10,6 +10,7 @@ use ipnetwork::IpNetwork;
 use crate::ctx::{BuildCtx, BuildError};
 use crate::node::Egress;
 use crate::quic::{Crypto, LinkTransport, QuicLink, controller_of};
+use crate::stack::options;
 use crate::stack::remote_dns::{DnsServer, DnsTransport, dns_server};
 
 const INITIAL_PACKET_SIZE: u16 = 1242;
@@ -72,7 +73,7 @@ impl Config {
         if !(40..=65535).contains(&mtu) {
             return Err(BuildError::invalid("masque MTU must fit an IP packet"));
         }
-        let congestion = stack_congestion(opts)?;
+        let congestion = options::congestion(&opts.ip_stack_congestion_controller)?;
         let dns = remote_dns(opts, l4)?;
         let mut transport = transport(opts);
         concord_quic::limit_windows(&mut transport, ctx.quic_windows);
@@ -122,20 +123,6 @@ fn local_addrs(opts: &MasqueOpts, l4: bool) -> Result<Vec<IpAddr>, BuildError> {
         return Err(BuildError::invalid("masque missing local address"));
     }
     Ok(addrs)
-}
-
-fn stack_congestion(opts: &MasqueOpts) -> Result<Congestion, BuildError> {
-    let name = opts.ip_stack_congestion_controller.to_ascii_lowercase();
-    let (congestion, implemented) = Congestion::parse(&name);
-    if !implemented {
-        if name != "bbr3" {
-            return Err(BuildError::invalid(
-                "invalid MASQUE IP stack congestion controller",
-            ));
-        }
-        tracing::warn!("MASQUE IP stack bbr3 is unavailable; using cubic");
-    }
-    Ok(congestion)
 }
 
 fn remote_dns(opts: &MasqueOpts, l4: bool) -> Result<Vec<DnsServer>, BuildError> {

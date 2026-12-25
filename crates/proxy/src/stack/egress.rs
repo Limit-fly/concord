@@ -61,17 +61,6 @@ impl TxState {
         }
     }
 
-    pub(super) fn out(&mut self) -> Out<'_> {
-        Out {
-            queue: &mut self.queue,
-            queued_units: &mut self.units,
-            pool: &mut self.pool,
-            gso_pool: &self.gso_pool,
-            mtu: self.mtu,
-            gso: self.gso,
-        }
-    }
-
     /// The caller checks [`has_room`](Self::has_room). Fragments, cut as sing-tun's `GoUDPConn` cuts
     /// them, go past the backlog limit together: one left out would waste the rest.
     pub(super) fn send_udp(
@@ -90,7 +79,7 @@ impl TxState {
         let len = ip_header_len(dst.ip()) + UDP_HEADER + data.len();
         let mtu = self.mtu;
         if len <= mtu {
-            let queued = self.out().enqueue(0, &mut |buf| build(buf));
+            let queued = self.enqueue(0, &mut |buf| build(buf));
             return queued.then_some(()).ok_or_else(unsendable);
         }
         let mut whole = vec![0; len];
@@ -98,9 +87,8 @@ impl TxState {
         let count = fragment_count(&whole, mtu).ok_or_else(unsendable)?;
         self.ident = self.ident.wrapping_add(1);
         let ident = self.ident;
-        let mut out = self.out();
         for index in 0..count {
-            out.enqueue(0, &mut |buf| write_fragment(&whole, mtu, ident, index, buf));
+            self.enqueue(0, &mut |buf| write_fragment(&whole, mtu, ident, index, buf));
         }
         Ok(())
     }
@@ -119,20 +107,48 @@ impl TxState {
         self.units += item.units();
         self.queue.push_front(item);
     }
+
+    fn enqueue(&mut self, segment: u16, build: &mut dyn FnMut(&mut [u8]) -> Option<usize>) -> bool {
+        let (room, mut packet) = if segment > 0 {
+            let room = usize::from(u16::MAX);
+            let mut packet = lock(&self.gso_pool).pop().unwrap_or_default();
+            packet.buf_mut().resize(room, 0);
+            (room, packet)
+        } else {
+            let mut packet = self.pool.get();
+            packet.buf_mut().resize(self.mtu, 0);
+            (self.mtu, packet)
+        };
+        if let Some(len) = packet.get_mut(..room).and_then(build) {
+            packet.truncate(len);
+            let units = if segment > 0 {
+                let cap = packet.buf_mut().capacity();
+                u16::try_from(cap.div_ceil(self.mtu.max(1)).max(1)).unwrap_or(u16::MAX)
+            } else {
+                1
+            };
+            let outbound = Outbound {
+                packet,
+                gso_size: segment,
+                units,
+            };
+            self.units += outbound.units();
+            self.queue.push_back(outbound);
+            return true;
+        }
+        if segment > 0 {
+            let mut pool = lock(&self.gso_pool);
+            if pool.len() < GSO_POOL_LIMIT {
+                pool.push(packet);
+            }
+        }
+        false
+    }
 }
 
 /// Builds the stack's packets into buffers from gotatun's pool, at most one MTU each unless GSO
 /// is enabled for this tunnel.
-pub(super) struct Out<'a> {
-    queue: &'a mut VecDeque<Outbound>,
-    queued_units: &'a mut usize,
-    pool: &'a mut PacketBufPool,
-    gso_pool: &'a Mutex<Vec<Packet>>,
-    mtu: usize,
-    gso: bool,
-}
-
-impl Egress for Out<'_> {
+impl Egress for TxState {
     fn gso_checksum(&self) -> L4Checksum {
         if self.gso {
             L4Checksum::Pseudo
@@ -162,50 +178,11 @@ impl Egress for Out<'_> {
         segment: u16,
         build: &mut dyn FnMut(&mut [u8]) -> Option<usize>,
     ) -> bool {
-        if !self.queue.is_empty() && *self.queued_units >= MAX_TX_BACKLOG {
+        if !self.has_room() {
             return false;
         }
         self.enqueue(segment, build);
         true
-    }
-}
-
-impl Out<'_> {
-    fn enqueue(&mut self, segment: u16, build: &mut dyn FnMut(&mut [u8]) -> Option<usize>) -> bool {
-        let (room, mut packet) = if segment > 0 {
-            let room = usize::from(u16::MAX);
-            let mut packet = lock(self.gso_pool).pop().unwrap_or_default();
-            packet.buf_mut().resize(room, 0);
-            (room, packet)
-        } else {
-            let mut packet = self.pool.get();
-            packet.buf_mut().resize(self.mtu, 0);
-            (self.mtu, packet)
-        };
-        if let Some(len) = packet.get_mut(..room).and_then(build) {
-            packet.truncate(len);
-            let units = if segment > 0 {
-                let cap = packet.buf_mut().capacity();
-                u16::try_from(cap.div_ceil(self.mtu.max(1)).max(1)).unwrap_or(u16::MAX)
-            } else {
-                1
-            };
-            let outbound = Outbound {
-                packet,
-                gso_size: segment,
-                units,
-            };
-            *self.queued_units += outbound.units();
-            self.queue.push_back(outbound);
-            return true;
-        }
-        if segment > 0 {
-            let mut pool = lock(self.gso_pool);
-            if pool.len() < GSO_POOL_LIMIT {
-                pool.push(packet);
-            }
-        }
-        false
     }
 }
 

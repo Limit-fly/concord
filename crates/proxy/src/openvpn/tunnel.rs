@@ -100,19 +100,10 @@ impl Tunnel {
         let mut control = Control::new(config.clone(), link.clone(), reader);
         let established = control.handshake().await?;
         let push = &established.push;
-        let shown = |nets: &[ipnetwork::IpNetwork]| {
-            nets.iter()
-                .map(ToString::to_string)
-                .collect::<Vec<String>>()
-        };
         tracing::debug!(
-            "openvpn handshake complete: prefixes={:?} routes={:?} peer-id={} dns={:?} redirect={} block-ipv6={}",
-            shown(&push.prefixes),
-            shown(&push.routes),
-            push.peer_id,
-            push.dns,
-            push.redirect,
-            push.block_ipv6
+            "openvpn handshake complete: prefixes={:?} peer-id={}",
+            push.prefixes,
+            push.peer_id
         );
         let (ping, ping_restart) = keepalive_timers(config, push);
         let wired = Stack::start_within(

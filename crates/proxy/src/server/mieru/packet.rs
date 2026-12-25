@@ -11,6 +11,7 @@ use concord_common::serve::{
     HeldUdp, InboundCx, Peer, ReloadOutcome, StartedUdp, UdpEndpoint, UdpReload, UdpServe,
 };
 use concord_common::task::until_cancelled;
+use concord_platform::is_unconnected_icmp_report;
 use tokio::net::UdpSocket;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
@@ -124,14 +125,7 @@ pub(super) async fn send_datagram(
     };
     match until_cancelled(&socket.stop, socket.udp.socket().send_to(datagram, target)).await {
         Some(Ok(_)) => Ok(()),
-        Some(Err(err))
-            if matches!(
-                err.kind(),
-                io::ErrorKind::ConnectionRefused | io::ErrorKind::ConnectionReset
-            ) =>
-        {
-            Ok(())
-        }
+        Some(Err(err)) if is_unconnected_icmp_report(&err) => Ok(()),
         Some(Err(err)) => Err(err),
         None => Err(io::ErrorKind::BrokenPipe.into()),
     }
@@ -159,10 +153,7 @@ async fn udp_loop(
             got = socket.udp.socket().recv_from(&mut buf) => {
                 let (len, from) = match got {
                     Ok(got) => got,
-                    Err(err) if matches!(
-                        err.kind(),
-                        io::ErrorKind::ConnectionRefused | io::ErrorKind::ConnectionReset
-                    ) => continue,
+                    Err(err) if is_unconnected_icmp_report(&err) => continue,
                     Err(err) => {
                         tracing::debug!(%err, "mieru server: udp recv failed");
                         break;

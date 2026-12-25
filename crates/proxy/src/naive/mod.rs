@@ -205,9 +205,6 @@ pub(crate) fn build(
 fn naive(def: &ProxyDef, opts: &NaiveOpts, ctx: &BuildCtx) -> Result<Naive, BuildError> {
     let uot = uot_version(opts)?;
     let udp = def.common.udp && uot.is_some();
-    if def.common.udp && !udp {
-        tracing::warn!("naive {}: UDP needs udp-over-tcp; disabling it", def.name);
-    }
     let dialer = if opts.quic {
         Dialer::H3(Box::new(h3::link(
             opts,

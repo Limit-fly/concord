@@ -18,6 +18,7 @@ use tokio::time::{Instant, timeout};
 
 use super::Stack;
 use super::dns::{Answer, parse, query};
+use crate::ctx::BuildError;
 
 const QUERY_TIMEOUT: Duration = Duration::from_secs(5);
 const SECOND_ANSWER_GRACE: Duration = Duration::from_millis(100);
@@ -43,6 +44,21 @@ pub(crate) fn dns_server(text: &str) -> Option<DnsServer> {
         DnsTransport::Udp
     };
     Some(DnsServer { addr, transport })
+}
+
+/// The servers of `dns` when `remote-dns-resolve` is on, without the ones that are neither plain
+/// UDP nor TCP.
+pub(crate) fn dns_servers(resolve: bool, dns: &[String]) -> Result<Vec<DnsServer>, BuildError> {
+    if !resolve || dns.is_empty() {
+        return Ok(Vec::new());
+    }
+    let servers: Vec<DnsServer> = dns.iter().filter_map(|text| dns_server(text)).collect();
+    if servers.is_empty() {
+        return Err(BuildError::unsupported(
+            "none of the dns servers is a plain udp or tcp server",
+        ));
+    }
+    Ok(servers)
 }
 
 struct Cached {

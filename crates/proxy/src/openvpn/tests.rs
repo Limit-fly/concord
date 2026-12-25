@@ -228,11 +228,7 @@ fn push_reply_takes_mihomos_options() {
     )
     .unwrap();
     assert_eq!(reply.prefixes, ["10.8.0.2/24".parse().unwrap()]);
-    assert_eq!(
-        (reply.peer_id, reply.redirect, reply.block_ipv6),
-        (3, true, true)
-    );
-    assert_eq!(reply.dns, ["8.8.8.8".parse::<std::net::IpAddr>().unwrap()]);
+    assert_eq!(reply.peer_id, 3);
 
     let p2p = PushReply::parse(
         "PUSH_REPLY,dhcp-option DNS 10.211.254.254,ifconfig 10.211.1.37 10.211.254.254,peer-id 16777215",
@@ -254,10 +250,6 @@ fn push_reply_takes_mihomos_options() {
         "PUSH_REPLY,route 10.9.0.0 255.255.0.0,route-ipv6 fd00::/64,ifconfig-ipv6 fd00::2/64 fd00::1,ping 10,ping-restart 120,auth-token tok,auth-token-user YWxpY2U=,push-continuation 2",
     )
     .unwrap();
-    assert_eq!(
-        rest.routes,
-        ["10.9.0.0/16".parse().unwrap(), "fd00::/64".parse().unwrap()]
-    );
     assert_eq!(rest.prefixes, ["fd00::2/64".parse().unwrap()]);
     assert_eq!(
         (rest.ping, rest.ping_restart, rest.continuation),

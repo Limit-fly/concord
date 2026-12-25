@@ -52,7 +52,7 @@ use concord_common::{FlowKey, ProcessInfo, RawSocket};
 
 pub use certs::system_root_certs;
 pub use clock::{local_utc_offset, set_system_time};
-pub use connected_udp::{is_icmp_report, is_source_gone};
+pub use connected_udp::{is_icmp_report, is_source_gone, is_unconnected_icmp_report};
 pub use cpus::{assignable_cpus, available_cpus};
 pub use exhaustion::is_local_exhaustion;
 pub use home::{
