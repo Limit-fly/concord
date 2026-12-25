@@ -1,12 +1,12 @@
-//! The `easytier` outbound. The node itself runs in `libconcord_easytier`; here are its sockets,
-//! its user-space stack and its lifetime.
+//! The `easytier` outbound: an easytier-core node over Concord's sockets and user-space stack.
 
 mod config;
 mod dns;
 mod generation;
-mod handles;
+mod host;
 mod lifecycle;
 mod overlay;
+mod sockets;
 mod underlay;
 
 #[cfg(test)]
@@ -67,7 +67,7 @@ async fn resolve(
     if let Ok(ip) = host.parse::<IpAddr>() {
         return ipv4_only(ip);
     }
-    if let Some(ip) = overlay::lookup(host, zone, &node.peers()) {
+    if let Some(ip) = overlay::lookup(host, zone, &node.peers().await) {
         return Ok(ip);
     }
     if overlay::in_zone(host, zone) {
@@ -168,7 +168,7 @@ impl Outbound for EasyTier {
     async fn exchange_dns(&self, cx: &DialCx<'_>, query: &[u8]) -> Option<io::Result<Vec<u8>>> {
         let answered = async {
             let node = self.runs.current(cx).await?;
-            dns::answer(query, &self.zone, &node.peers())
+            dns::answer(query, &self.zone, &node.peers().await)
         };
         Some(answered.await)
     }

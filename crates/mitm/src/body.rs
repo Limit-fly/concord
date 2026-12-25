@@ -14,6 +14,7 @@ use hyper::body::{Body as HttpBody, Frame, Incoming, SizeHint};
 use crate::body_pool::{BodyLease, reserve_charged};
 pub(crate) use crate::rewrite::{BoundedText, Charge};
 use crate::rules::LOCAL_PIECE;
+use crate::shortage::Shortage;
 
 pub(crate) type Body = UnsyncBoxBody<Bytes, io::Error>;
 
@@ -98,49 +99,47 @@ impl Coding {
     }
 }
 
-/// What `decoder` yields, charged for as it grows beside the `held` bytes of the buffer it
-/// reads from; `None` once it passes `cap` or what `lease` can cover.
 async fn read_decoded(
     mut decoder: impl Read + Send,
     held: usize,
     cap: usize,
     lease: &mut BodyLease,
-) -> io::Result<Option<Vec<u8>>> {
+) -> io::Result<Result<Vec<u8>, Shortage>> {
     let mut out = Vec::new();
     let mut piece = vec![0u8; 8192];
     loop {
         let read = decoder.read(&mut piece)?;
         if read == 0 {
-            return Ok(Some(out));
+            return Ok(Ok(out));
         }
         let data = piece.get(..read).unwrap_or_default();
-        if !append(&mut out, data, cap, held, lease) {
-            return Ok(None);
+        if let Err(why) = append(&mut out, data, cap, held, lease) {
+            return Ok(Err(why));
         }
         tokio::task::consume_budget().await;
     }
 }
 
 /// Appends `data` to `buf`, whose capacity doubles up to `cap` once `lease` covers it beside
-/// `beside` other bytes; `false` when either has no room for it, with nothing changed.
+/// `beside` other bytes; an error, when either has no room for it, leaves both as they were.
 fn append(
     buf: &mut Vec<u8>,
     data: &[u8],
     cap: usize,
     beside: usize,
     lease: &mut BodyLease,
-) -> bool {
+) -> Result<(), Shortage> {
     let need = buf.len().saturating_add(data.len());
     if need > cap {
-        return false;
+        return Err(Shortage::Size);
     }
     if !reserve_charged(buf, need, cap, |target| {
         lease.ensure(beside.saturating_add(target))
     }) {
-        return false;
+        return Err(Shortage::Bodies);
     }
     buf.extend_from_slice(data);
-    true
+    Ok(())
 }
 
 /// `data` keeping `lease` until the last holder of it drops.
@@ -172,6 +171,7 @@ pub(crate) struct ResumedBody {
     tail: Option<Body>,
     trailers: Option<HeaderMap>,
     pub(crate) length: Option<u64>,
+    stopped: Shortage,
 }
 
 impl ResumedBody {
@@ -183,6 +183,7 @@ impl ResumedBody {
             tail: Some(body),
             trailers: None,
             length,
+            stopped: Shortage::Size,
         }
     }
 
@@ -203,6 +204,7 @@ impl ResumedBody {
             tail: None,
             trailers,
             length,
+            stopped: Shortage::Size,
         }
     }
 
@@ -455,6 +457,13 @@ impl ExchangeBody {
         Ok(())
     }
 
+    pub(crate) fn shortage(&self) -> Shortage {
+        match &self.state {
+            BodyState::Open(rest) => rest.stopped,
+            BodyState::Whole { .. } | BodyState::Sealed(_) => Shortage::Size,
+        }
+    }
+
     /// The body to send under `headers`. Beside a declared trailer it leaves its size unsaid:
     /// hyper states a length of its own from an exact one.
     pub(crate) fn into_body(self, headers: &HeaderMap) -> Body {
@@ -489,7 +498,8 @@ impl BodyState {
 
 /// Passes a body through once collecting stops: `wire` replays first, then whatever `source`
 /// still holds.
-fn fall_back(mut source: ResumedBody, wire: Vec<u8>) -> BodyState {
+fn fall_back(mut source: ResumedBody, wire: Vec<u8>, why: Shortage) -> BodyState {
+    source.stopped = why;
     source.head = freeze(wire);
     if source.head.is_empty() {
         source.lease.release();
@@ -528,9 +538,9 @@ pub(crate) async fn collect_body(
         });
     }
     while let Some(data) = std::future::poll_fn(|cx| source.poll_data(cx)).await? {
-        if !append(&mut wire, &data, cap, 0, &mut source.lease) {
+        if let Err(why) = append(&mut wire, &data, cap, 0, &mut source.lease) {
             source.overflow = Some(data);
-            return Ok(fall_back(source, wire));
+            return Ok(fall_back(source, wire, why));
         }
     }
     let held = wire.capacity();
@@ -539,8 +549,9 @@ pub(crate) async fn collect_body(
         Coding::Gzip => Box::new(flate2::bufread::MultiGzDecoder::new(&wire[..])),
         Coding::Deflate => Box::new(flate2::bufread::ZlibDecoder::new(&wire[..])),
     };
-    let Some(decoded) = read_decoded(decoder, held, cap, &mut source.lease).await? else {
-        return Ok(fall_back(source, wire));
+    let decoded = match read_decoded(decoder, held, cap, &mut source.lease).await? {
+        Ok(decoded) => decoded,
+        Err(why) => return Ok(fall_back(source, wire, why)),
     };
     Ok(source.into_whole(Content::Encoded {
         wire: freeze(wire),

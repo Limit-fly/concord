@@ -27,6 +27,19 @@ impl OwnProfile {
             patch: GeneralPatch::default(),
         }
     }
+
+    fn over_memory(&self) -> Option<String> {
+        let candidate::Input::Profile(source) = &self.input else {
+            return None;
+        };
+        match &**source {
+            apply::Source::Composed(Err(err))
+            | apply::Source::Whole(Ok(Document::Composed(Err(err), _)), _) => {
+                err.over_memory.then(|| err.to_string())
+            }
+            _ => None,
+        }
+    }
 }
 
 impl Requested {
@@ -44,6 +57,33 @@ impl Requested {
 }
 
 impl Engine {
+    /// A start whose recipe has a script too large for this host runs the apply accepted last,
+    /// if the home still holds it, and says so: nobody may be there to see it fail.
+    pub(super) async fn started_or_last(
+        &self,
+        home: &Arc<HomeDir>,
+        requested: Requested,
+        running: Option<&Applied>,
+    ) -> Result<(Requested, Option<crate::views::WarningView>), Failure> {
+        let starts = running.is_none() && !self.profile_controller.load(Ordering::Relaxed);
+        let over = match &requested {
+            Requested::Profile(own) if starts => own.over_memory(),
+            _ => None,
+        };
+        let Some(err) = over else {
+            return Ok((requested, None));
+        };
+        let reader = Arc::clone(home);
+        let reads = ops::on_parse_stack(move || crate::accepted::holds_accepted(&reader)).await?;
+        if !reads {
+            return Ok((requested, None));
+        }
+        let message = format!("{err}; the config accepted last runs instead");
+        tracing::warn!("{message}");
+        let warning = crate::views::WarningView::of_apply("compose_script", "/script", message);
+        Ok((Requested::Replay(None), Some(warning)))
+    }
+
     /// Reads what a request names before its apply is admitted, so no caller's file is waited
     /// for under the config guard. The home returned must still be in force at admission.
     pub(super) async fn read_source(
@@ -282,12 +322,13 @@ impl Engine {
         update: Option<crate::compose::RecipeUpdate>,
     ) -> Result<Result<Document, ConfigError>, Failure> {
         let home = Arc::clone(home);
+        let host = self.shared.host.clone();
         ops::on_parse_stack(move || {
             let dir = path
                 .as_deref()
                 .and_then(std::path::Path::parent)
                 .unwrap_or(home.root());
-            crate::compose::in_home(&home, |reads| {
+            crate::compose::in_home(&home, &host, |reads| {
                 document_of(reads, (&bytes, path.as_deref(), dir), update.as_ref())
             })
         })
@@ -307,8 +348,9 @@ impl Engine {
         let home = self.home_dir()?;
         let maker = Arc::clone(&home);
         let recipe = in_force.recipe.clone();
+        let host = self.shared.host.clone();
         let made = ops::on_parse_stack(move || {
-            crate::compose::in_home(&maker, |reads| {
+            crate::compose::in_home(&maker, &host, |reads| {
                 crate::compose::compose(reads, &recipe, None)
             })
         })

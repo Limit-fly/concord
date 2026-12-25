@@ -32,6 +32,12 @@ mod modules;
 #[path = "e2e/scripts.rs"]
 mod scripts;
 
+#[path = "e2e/on_ios.rs"]
+mod on_ios;
+
+#[path = "e2e/on_ohos.rs"]
+mod on_ohos;
+
 #[path = "e2e/download_peak.rs"]
 mod download_peak;
 #[path = "e2e/script_cost.rs"]
@@ -334,6 +340,11 @@ struct Rig {
     home: tempfile::TempDir,
 }
 
+/// The host the MITM, script and module tests run under; `on_ios` and `on_ohos` have their own.
+fn rig() -> Rig {
+    Rig::new()
+}
+
 impl Rig {
     fn proxy(&self, name: &str) -> ProxyView {
         self.engine
@@ -375,10 +386,19 @@ impl Rig {
         build: impl FnOnce(EngineConfig) -> Arc<Engine>,
         platform: Arc<dyn Platform>,
     ) -> Rig {
+        Rig::hosted(home, build, platform, concord_engine::HostProfile::native())
+    }
+
+    fn hosted(
+        home: tempfile::TempDir,
+        build: impl FnOnce(EngineConfig) -> Arc<Engine>,
+        platform: Arc<dyn Platform>,
+        host: concord_engine::HostProfile,
+    ) -> Rig {
         let events = Arc::new(Events::default());
         let engine = build(EngineConfig {
             sink: events.clone(),
-            host: concord_engine::HostProfile::native(),
+            host,
             platform,
         });
         let init = engine.init_async(home.path().to_str().unwrap(), 0);

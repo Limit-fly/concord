@@ -6,64 +6,19 @@ use std::{env, path::PathBuf};
 
 use std::path::Path;
 
-// Concord: protoc is found the same way on every platform and never downloaded. Upstream fetches
-// protoc 26.0-rc1 with reqwest and unpacks it with zip on Windows when neither `PROTOC` nor a
-// protoc with its include directory is present; here a missing protoc fails the build instead.
-fn check_protoc_exist() -> Option<PathBuf> {
-    let path = env::var_os("PROTOC").map(PathBuf::from);
-    if path.is_some() && path.as_ref().unwrap().exists() {
-        return path;
-    }
-
-    let exe = if cfg!(windows) { "protoc.exe" } else { "protoc" };
-    let path = env::var_os("PATH").unwrap_or_default();
-    for p in env::split_paths(&path) {
-        let p = p.join(exe);
-        if p.exists() && p.is_file() {
-            return Some(p);
-        }
-    }
-
-    None
-}
-
-/// Locate the well-known types include directory (containing
-/// `google/protobuf/descriptor.proto`) that ships with a protoc release
-/// next to the binary: `bin/protoc.exe` -> sibling `include/` directory.
-fn bundled_protoc_include(protoc: &Path) -> Option<PathBuf> {
-    let include = protoc.parent()?.parent()?.join("include");
-    include
-        .join("google/protobuf/descriptor.proto")
-        .is_file()
-        .then_some(include)
-}
-
-// Concord: `PROTOC_INCLUDE` falls back to the bundled directory, and without either protoc reads
-// its own default include path.
-fn ensure_protoc() -> anyhow::Result<()> {
-    let Some(path) = check_protoc_exist() else {
-        anyhow::bail!(
-            "easytier-proto needs protoc: set PROTOC to the protoc binary or put protoc on PATH \
-             (and PROTOC_INCLUDE to its include directory if it is not next to the binary); \
-             this build does not download one"
-        );
-    };
-    let include = env::var_os("PROTOC_INCLUDE")
-        .map(PathBuf::from)
-        .or_else(|| bundled_protoc_include(&path));
-    println!("cargo:info=use protoc: {:?}", path);
-    unsafe {
-        env::set_var("PROTOC", path);
-        if let Some(include) = include {
-            env::set_var("PROTOC_INCLUDE", include);
-        }
-    }
+// Concord: protox compiles the schema in this process, so no build of Concord needs protoc. Upstream runs protoc and, on
+// Windows, downloads one.
+fn compile(files: &[&str], to: &Path) -> anyhow::Result<()> {
+    let set = protox::Compiler::new(["proto/"])?
+        .include_imports(true)
+        .include_source_info(true)
+        .open_files(files)?
+        .encode_file_descriptor_set();
+    std::fs::write(to, set)?;
     Ok(())
 }
 
 fn main() -> anyhow::Result<()> {
-    ensure_protoc()?;
-
     let proto_files_reflect = ["proto/peer_rpc.proto", "proto/common.proto"];
 
     let proto_files = [
@@ -130,8 +85,11 @@ fn main() -> anyhow::Result<()> {
             .type_attribute(ty, "#[serde(transparent)]");
     }
 
+    // Concord: the descriptors are protox's, so prost must not run protoc for them.
+    config.skip_protoc_run();
+    compile(&proto_files, &out.join("descriptors.bin"))?;
     let mut descriptor_set = config.load_fds(&proto_files, &["proto/"])?;
-    // What protoc wrote (this set carries every file, imports included), read
+    // Concord: what protox wrote (this set carries every file, imports included), read
     // before anything else may touch it: the annotations are extension fields,
     // which a prost-types round-trip drops.
     let annotated = std::fs::read(out.join("descriptors.bin"))?;
@@ -185,6 +143,9 @@ fn main() -> anyhow::Result<()> {
     let descriptors = prost::Message::encode_to_vec(&descriptor_set);
 
     config.file_descriptor_set_path(out.join("file_descriptor_set.bin"));
+    // Concord: under `skip_protoc_run`, `compile_protos` reads the file written here, not the
+    // schema it is given.
+    compile(&proto_files_reflect, &out.join("file_descriptor_set.bin"))?;
     config.compile_protos(&proto_files_reflect, &["proto/"])?;
     config.compile_fds(descriptor_set)?;
     flags::write(&annotated, &out)?;

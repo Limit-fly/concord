@@ -558,11 +558,31 @@ mod tests {
 
     #[test]
     fn a_process_whose_executable_is_gone_keeps_its_path() {
+        use std::io::Read as _;
+        use std::process::{Command, Stdio};
+
+        const CHILD: &str = "CONCORD_TEST_EXECUTABLE_GONE_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            std::io::stdin().read_to_end(&mut Vec::new()).unwrap();
+            return;
+        }
         let _spawn = concord_common::sync::lock(&crate::SPAWN_GUARD);
         let dir = tempfile::tempdir().unwrap();
-        let exe = dir.path().canonicalize().unwrap().join("sleeper");
-        std::fs::copy("/bin/sleep", &exe).unwrap();
-        let mut child = std::process::Command::new(&exe).arg("30").spawn().unwrap();
+        let exe = dir.path().canonicalize().unwrap().join("copy");
+        // macOS kills a copied system program, and any program removed while it still launches.
+        std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+        let mut child = Command::new(&exe)
+            .args([
+                "--exact",
+                "owner::darwin::tests::a_process_whose_executable_is_gone_keeps_its_path",
+            ])
+            .env(CHILD, "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let output = child.stdout.as_mut().unwrap();
+        output.read_exact(&mut [0]).unwrap();
         std::fs::remove_file(&exe).unwrap();
         let (by_pid, found) = (pid_path(child.id()), path_of(child.id()));
         child.kill().unwrap();

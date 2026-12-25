@@ -215,8 +215,8 @@ automatically restart the VPN or change the user's settings.
 
 **iOS Packet Tunnel.** The system kills a Packet Tunnel extension at 50 MiB, so Concord there works to a 44 MiB
 memory limit, holds the userspace TCP stack and the UDP NAT to the sizes sing-tun's iOS build uses, caps the
-receive windows of QUIC and HTTP/2 connections, and applies a profile's `mitm` section as off and its scripts as not
-run.
+receive windows of QUIC and HTTP/2 connections, and runs MITM and scripts with lower limits (`docs/usage.md`, MITM In
+An iOS Packet Tunnel).
 
 **Settings a VPN extension cannot carry out.** On iOS and HarmonyOS, `routing-mark` (top level, nodes,
 `mesh.tailscale` and `listeners`) and `dns.listen-routing-mark` are ignored, and `redir-port`, `tproxy-port` and
@@ -597,22 +597,20 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
   `tailscaleInbound: {tcp, udp}` on each `config.apply`: an apply without the field opens none. mihomo has no
   equivalent; sing-box forwards every port and passes the connections through its router.
 - **EasyTier:** `type: easytier` nodes take mihomo's options and join the network with easytier-core, the engine mihomo
-  embeds, built as a separate library (`libconcord_easytier.so`, `libconcord_easytier.dylib` or `concord_easytier.dll`)
-  that Concord loads from beside the executable the first time such a node is used; a profile that uses none never
-  loads it, and without the library dials through the node fail and say so. Default builds and the releases do not
-  include it; it is built with `cargo xtask dist --easytier`. A release build loads only the library whose SHA-256 it
-  was built with. On Android an app that offers EasyTier ships the library in its APK. A node starts on first use, is
-  restarted with mihomo's backoff when it fails, and stops when a reload or a provider update removes it; `reset_network`,
-  and a TUN starting with auto-detected interfaces, restart a running node, and other network changes are left to
-  EasyTier's own reconnection. Dials into the overlay are IPv4, over TCP and UDP through Concord's user-space stack;
-  connections other nodes open to this node's own overlay address are not handed to local services. `et://node` and
-  `easytier://node` DNS servers answer A and PTR from the node's overlay. Without `dialer-proxy` the node's sockets
-  leave on the device, and a peer address the joined tailnet holds is refused; with one, all its TCP and UDP go through
-  that proxy and it opens no listeners. Peers are reached with `tcp://` and `udp://`; WebSocket and WireGuard peer
-  transports, FakeTCP, EasyTier's KCP and QUIC proxies and `txt://`, `srv://` and HTTP(S) peer discovery are not built
-  (the core mihomo embeds has no peer discovery either). Two nodes of one profile, or of one provider, may not share a
-  `state-dir`, and names that differ only in case count as one directory on every platform; nodes of different
-  providers are not compared.
+  embeds, which is part of every Concord build. A node starts on first use, is restarted with mihomo's backoff when it
+  fails, and stops when a reload or a provider update removes it; `reset_network`, and a TUN starting with auto-detected
+  interfaces, restart a running node, and other network changes are left to EasyTier's own reconnection. The engine's
+  own log lines are marked `[EasyTier]`, except its two warnings about a listener that failed and is bound again:
+  warnings and errors keep their level, INFO appears as debug and anything below is dropped. Every field named for a
+  secret or a password is blanked; the text of a line is left as it is and can hold a digest of the network secret.
+  Dials into the overlay are IPv4, over TCP and UDP through Concord's user-space stack; connections other nodes open to
+  this node's own overlay address are not handed to local services. `et://node` and `easytier://node` DNS servers answer
+  A and PTR from the node's overlay. Without `dialer-proxy` the node's sockets leave on the device, and a peer address
+  the joined tailnet holds is refused; with one, all its TCP and UDP go through that proxy and it opens no listeners.
+  Peers are reached with `tcp://` and `udp://`; WebSocket and WireGuard peer transports, FakeTCP, EasyTier's KCP and
+  QUIC proxies and `txt://`, `srv://` and HTTP(S) peer discovery are not built (the core mihomo embeds has no peer
+  discovery either). Two nodes of one profile, or of one provider, may not share a `state-dir`, and names that differ
+  only in case count as one directory on every platform; nodes of different providers are not compared.
 - **mieru:** both transports work against mihomo's mieru listener; the UDP transport with a `dialer-proxy` is
   rejected when the node is built, and padding statistics are approximated. The listener does not remember which
   users a source address authenticated: unless `user-hint-is-mandatory` is set, a connection that no hinted user
@@ -874,11 +872,11 @@ have, such as a script with a syntax error; its `resourceUpdate` fails with that
 once, and none while MITM is off. A module with
 `enabled: false` is read but takes no effect and its files are not fetched; a host lists it so that they are kept.
 With MITM on and a `modules` list, which then names every module the host has, each apply forgets the files Concord
-fetched that no listed module reads any longer. Attached files are the host's and stay, and
-nothing is forgotten while a listed module cannot be read. A stored file that was replaced or forgotten, or one a
-refused fetch newly wrote and no index entry names, is removed when the home directory is next opened. The index only records what was stored: one that cannot be read starts
-empty, a file that is missing or of another length is fetched again (an index that records no length for it, only
-when it is empty), and an apply whose index cannot be written still takes effect.
+fetched that no listed module reads any longer. Attached files are the host's and stay, and nothing is forgotten while a
+listed module cannot be read. A stored file that was replaced or forgotten, or one a refused fetch newly wrote and no
+index entry names, is removed before the first apply of the next run. The index only records what was stored: one that
+cannot be read starts empty, a file that is missing or of another length is fetched again (an index that records no
+length for it, only when it is empty), and an apply whose index cannot be written still takes effect.
 `mitm.moduleStatus` answers whether each module is on, how it and each of its files stand, with why a fetch failed (`http` with its
 status, `dns`, `tls`, `timeout`, `connection` or `other`), and `mitm.fetchModule` fetches one module's files
 again, or every module's; each module's fetch is a `resourceUpdate` of kind `mitmModule`. Nothing fetches them

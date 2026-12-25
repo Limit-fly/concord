@@ -11,7 +11,7 @@ pub use concord_proto::types::{
 };
 
 use crate::hostlist::{HostList, hosts_view};
-use crate::limits::{Limits, script_slot_bytes};
+use crate::limits::{HostCeilings, Limits, Lowered, script_slot_bytes};
 use crate::rules::{
     FileRecord, PreparedResources, ResourceDir, Rules, compile_body_rewrite,
     compile_header_rewrite, compile_map_local, compile_url_rewrite,
@@ -23,6 +23,7 @@ use crate::view::{LineView, SourcesView};
 pub struct ParseEnv {
     pub resources: ResourceDir,
     pub scripts: Arc<ScriptHost>,
+    pub ceilings: Option<HostCeilings>,
 }
 
 pub struct Config {
@@ -421,10 +422,24 @@ impl PreparedCandidate {
         env: &ParseEnv,
         inline_files: &std::collections::HashMap<String, Vec<u8>>,
     ) -> Self {
-        let resolved = crate::limits::resolve_limits(def.limits);
+        let (resolved, lowered) = match env.ceilings.map(|host| host.resolve(def.limits)) {
+            None => (crate::limits::resolve_limits(def.limits), Vec::new()),
+            Some(Ok((limits, lowered))) => (Ok(limits), lowered),
+            Some(Err(err)) => (Err(err), Vec::new()),
+        };
         let pins = crate::rules::Pins::default();
         let prepared = PreparedResources::read(&def, &env.resources, inline_files, &pins);
-        Self::prepare_with_resolved(def, resolved, env, &prepared)
+        let mut candidate = Self::prepare_with_resolved(def, resolved, env, &prepared);
+        if !lowered.is_empty() {
+            let issue = |limit: Lowered| Issue {
+                index: 0,
+                kind: MitmIssueKind::Unsupported,
+                message: format!("{}: {limit}", limit.field),
+            };
+            let listed = candidate.validation.issues.entry("limits".to_string());
+            listed.or_default().extend(lowered.into_iter().map(issue));
+        }
+        candidate
     }
 
     pub(crate) fn prepare_with_resolved(
@@ -559,6 +574,7 @@ mod tests {
         let env = ParseEnv {
             resources: ResourceDir::from_dir(home.path().join("resources")),
             scripts: Arc::new(ScriptHost::default()),
+            ceilings: None,
         };
         (home, env)
     }

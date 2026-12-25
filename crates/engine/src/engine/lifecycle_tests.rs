@@ -1745,15 +1745,18 @@ async fn mitm_large_map_local_file_stays_on_disk_while_the_old_engine_serves_acr
     drop(store);
     timeout(PATIENCE, engine.shutdown()).await.unwrap();
 
-    // Reopening the home sweeps the unreferenced file.
+    // The first apply of the next run removes the unreferenced file.
+    std::fs::write(home.path().join("config.yaml"), "mixed-port: 0\n").unwrap();
     let engine2 = bare_engine();
     engine2
         .init_async(home.path().to_str().unwrap(), 0)
         .await
         .unwrap();
+    assert!(big_disk.exists());
+    engine2.setup_as(Origin::Host, empty_setup()).await.unwrap();
     assert!(
         !big_disk.exists(),
-        "the next open must remove the unreferenced file"
+        "the next run must remove the unreferenced file"
     );
     timeout(PATIENCE, engine2.shutdown()).await.unwrap();
 }
@@ -2375,8 +2378,6 @@ async fn home_switch_waits_for_the_gate_closes_a_before_b_and_waits_for_a_setup_
 
     let canary_name = stored_name("https://canary.test/unreferenced.js", b"canary");
     let canary_path = home_a.path().join(MANAGED_DIR).join(&canary_name);
-    std::fs::create_dir_all(home_a.path().join(MANAGED_DIR)).unwrap();
-    std::fs::write(&canary_path, b"canary").unwrap();
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port_a = listener.local_addr().unwrap().port();
@@ -2405,6 +2406,8 @@ async fn home_switch_waits_for_the_gate_closes_a_before_b_and_waits_for_a_setup_
     std::fs::write(home_a.path().join("config.yaml"), cfg_a).unwrap();
     engine.setup_as(Origin::Host, empty_setup()).await.unwrap();
     timeout(PATIENCE, dl_in_rx).await.unwrap().unwrap();
+    std::fs::create_dir_all(home_a.path().join(MANAGED_DIR)).unwrap();
+    std::fs::write(&canary_path, b"canary").unwrap();
 
     let index_a_before = std::fs::read(home_a.path().join("mitm/module-resources.json")).ok();
     engine
@@ -3136,6 +3139,13 @@ async fn an_init_naming_the_home_through_a_link_keeps_its_store_and_files() {
         .init_async(home.path().to_str().unwrap(), 0)
         .await
         .unwrap();
+    std::fs::write(home.path().join("config.yaml"), "mixed-port: 0\n").unwrap();
+    let setup = || SetupRequest {
+        source: crate::ProfileSource::Working,
+        selected: Default::default(),
+        options: CoreOptions::default(),
+    };
+    engine.setup_as(Origin::Host, setup()).await.unwrap();
     let store = engine.mitm().resource_store().unwrap();
     // As a refresh leaves a file it has put in place and not yet named in the index.
     std::fs::create_dir_all(home.path().join(MANAGED_DIR)).unwrap();
@@ -3147,6 +3157,7 @@ async fn an_init_naming_the_home_through_a_link_keeps_its_store_and_files() {
     std::os::unix::fs::symlink(home.path(), &link).unwrap();
 
     engine.init_async(link.to_str().unwrap(), 0).await.unwrap();
+    engine.setup_as(Origin::Host, setup()).await.unwrap();
 
     assert!(
         Arc::ptr_eq(&store, &engine.mitm().resource_store().unwrap()),

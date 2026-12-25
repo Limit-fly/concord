@@ -458,6 +458,8 @@ impl Engine {
         crate::ops::LoadContext {
             home: self.home(),
             platform: self.shared.host.platform,
+            script_heap: self.shared.host.resources.profile_script_heap,
+            mitm: self.shared.host.resources.mitm,
         }
     }
 

@@ -7,7 +7,7 @@ use http::{HeaderMap, HeaderValue, Method, StatusCode};
 
 use crate::body::{BodyState, Coding, Content, ExchangeBody, empty, failing, leased};
 use crate::body_pool::BodyLease;
-use crate::capture::{AnsweredBy, PHASE_REQUEST, PHASE_RESPONSE};
+use crate::capture::{AnsweredBy, Cap, PHASE_REQUEST, PHASE_RESPONSE};
 use crate::exchange::{
     Answer, OutRequest, RULE_SCRIPT, ReplyError, Sent, Target, has_response_body, set_length,
 };
@@ -18,6 +18,7 @@ use crate::limits::ScriptPermit;
 use crate::rewrite::finalize_outbound_headers;
 use crate::script::{Script, ScriptInvocation, ScriptRequest, ScriptResponse, ScriptResult};
 use crate::session::{Session, SessionDial};
+use crate::shortage::{Shortage, Unrun};
 use crate::target::TargetUrl;
 
 /// A body read whole for a script, and the trailers that followed it.
@@ -59,6 +60,14 @@ impl Encoded {
     }
 }
 
+/// The script as a warning names it, with the module it comes from.
+fn script_name(script: &Script) -> String {
+    match &script.module {
+        Some(module) => format!("script {} of {module}", script.name),
+        None => format!("script {}", script.name),
+    }
+}
+
 fn non_empty(data: &Bytes) -> Option<Bytes> {
     (!data.is_empty()).then(|| data.clone())
 }
@@ -80,31 +89,29 @@ impl Session {
         script: &Script,
         address: &str,
         invocation: ScriptInvocation,
+        cap: &Cap,
+        phase: &str,
     ) -> Option<(ScriptResult, Arc<ScriptPermit>)> {
         match self.core.invoke(script, invocation).await {
             Ok(ran) => Some(ran),
-            Err(err) => {
+            Err(Unrun::Short(why)) => {
+                self.left_undone(cap, phase, why, &script_name(script), address);
+                None
+            }
+            Err(Unrun::Failed(err)) => {
                 tracing::warn!("[MITM] script {} on {address}: {err}", script.name);
                 None
             }
         }
     }
 
-    /// Whether `lease` can cover the `sent` bytes of a returned body; if not, the run fails.
-    fn has_room(
-        script: &Script,
-        address: &str,
-        lease: &mut BodyLease,
-        sent: Option<usize>,
-    ) -> bool {
-        let fits = sent.is_none_or(|bytes| lease.ensure(bytes));
-        if !fits {
-            tracing::warn!(
-                "[MITM] script {} on {address}: no room for the body it returned",
-                script.name
-            );
+    /// Records the script as run, or, when there was no room for the body it returned, as undone.
+    fn script_ran(&self, applied: bool, script: &Script, address: &str, cap: &Cap, phase: &str) {
+        if applied {
+            cap.note("script", phase, &script.name, script.module.as_deref());
+        } else {
+            self.left_undone(cap, phase, Shortage::Bodies, &script_name(script), address);
         }
-        fits
     }
 
     fn base_invocation(self: &Arc<Self>, target: &Target) -> ScriptInvocation {
@@ -125,13 +132,19 @@ impl Session {
         target: &mut Target,
         script: &Arc<Script>,
     ) {
-        if target.http1 || self.core.check_script_pressure(script.kind).is_err() {
+        if target.http1 {
             return;
         }
         let address = out.url.raw.clone();
+        if let Err(why) = self.core.check_script_pressure(script.kind) {
+            let work = script_name(script);
+            self.left_undone(&target.cap, PHASE_REQUEST, why, &work, &address);
+            return;
+        }
         let wants_body = script.requires_body && !out.streamed;
         let read = if wants_body {
-            self.buffer_for_script(script, &address, &mut out.headers, &mut out.body)
+            let record = (&target.cap, PHASE_REQUEST);
+            self.buffer_for_script(script, &address, record, &mut out.headers, &mut out.body)
                 .await
         } else {
             None
@@ -154,19 +167,20 @@ impl Session {
         }
         let mut invocation = self.base_invocation(target);
         invocation.request = Some(request);
-        let Some((mut result, _slot)) = self.run_script(script, &address, invocation).await else {
+        let Some((mut result, _slot)) = self
+            .run_script(script, &address, invocation, &target.cap, PHASE_REQUEST)
+            .await
+        else {
             if let Some(encoded) = encoded {
                 encoded.restore(&mut out.headers, &mut out.body);
             }
             return;
         };
-        target.cap.note(
-            "script",
-            PHASE_REQUEST,
-            &script.name,
-            script.module.as_deref(),
-        );
+        let ran = |applied, target: &Target| {
+            self.script_ran(applied, script, &address, &target.cap, PHASE_REQUEST);
+        };
         if result.abort {
+            ran(true, target);
             target.abort = true;
             self.answered(target, AnsweredBy::Script, RULE_SCRIPT, &script.name);
             tracing::info!("[MITM] script {} aborted {address}", script.name);
@@ -177,7 +191,9 @@ impl Session {
             let carries = has_response_body(&target.method, answer.status);
             let sent = Some(answer.body.len()).filter(|len| carries && *len > 0);
             let mut lease = BodyLease::empty(self.core.shared.bodies.clone());
-            if !Self::has_room(script, &address, &mut lease, sent) {
+            let fits = sent.is_none_or(|bytes| lease.ensure(bytes));
+            ran(fits, target);
+            if !fits {
                 if let Some(encoded) = encoded {
                     encoded.restore(&mut out.headers, &mut out.body);
                 }
@@ -193,6 +209,7 @@ impl Session {
             .clone()
             .and_then(|it| it.unchanged_by(&mut result.body));
         let applied = apply_request_script_result(out, target, script, &address, buffered, result);
+        ran(applied, target);
         if let Some(encoded) = unchanged.or(encoded.filter(|_| !applied)) {
             encoded.restore(&mut out.headers, &mut out.body);
         }
@@ -206,12 +223,15 @@ impl Session {
         target: &mut Target,
         script: &Arc<Script>,
     ) -> Result<(), ReplyError> {
-        if self.core.check_script_pressure(script.kind).is_err() {
+        let address = &sent.url.raw;
+        if let Err(why) = self.core.check_script_pressure(script.kind) {
+            let work = script_name(script);
+            self.left_undone(&target.cap, PHASE_RESPONSE, why, &work, address);
             return Ok(());
         }
-        let address = &sent.url.raw;
         let data_seen = if script.requires_body {
-            let read = self.buffer_for_script(script, address, &mut head.headers, body);
+            let record = (&target.cap, PHASE_RESPONSE);
+            let read = self.buffer_for_script(script, address, record, &mut head.headers, body);
             let Some(read) = read.await else {
                 return Ok(());
             };
@@ -238,19 +258,16 @@ impl Session {
         let mut invocation = self.base_invocation(target);
         invocation.request = Some(request);
         invocation.response = Some(response);
-        let Some((result, _slot)) = self.run_script(script, address, invocation).await else {
+        let Some((result, _slot)) = self
+            .run_script(script, address, invocation, &target.cap, PHASE_RESPONSE)
+            .await
+        else {
             if let Some(encoded) = data_seen.and_then(|read| read.encoded) {
                 encoded.restore(&mut head.headers, body);
             }
             return Ok(());
         };
-        target.cap.note(
-            "script",
-            PHASE_RESPONSE,
-            &script.name,
-            script.module.as_deref(),
-        );
-        apply_response_script_result(
+        let applied = apply_response_script_result(
             head,
             body,
             &target.method,
@@ -258,7 +275,10 @@ impl Session {
             script,
             data_seen,
             result,
-        )
+        );
+        let undone = matches!(applied, Ok(false));
+        self.script_ran(!undone, script, address, &target.cap, PHASE_RESPONSE);
+        applied.map(drop)
     }
 
     /// Reads the body for a script that requires it, or leaves it to go on and the script
@@ -268,12 +288,20 @@ impl Session {
         &self,
         script: &Script,
         address: &str,
+        (cap, phase): (&Cap, &str),
         headers: &mut HeaderMap,
         body: &mut ExchangeBody,
     ) -> Option<ScriptBody> {
+        let skip = |why| {
+            let work = script_name(script);
+            self.left_undone(cap, phase, why, &work, address);
+        };
         match body.state {
             // A failed rewrite's replay goes on as it came, however little it holds.
-            BodyState::Sealed(_) => return None,
+            BodyState::Sealed(_) => {
+                skip(Shortage::Rewrite);
+                return None;
+            }
             _ if body.is_empty() => return Some(ScriptBody::default()),
             _ => {}
         }
@@ -281,23 +309,16 @@ impl Session {
             return None;
         }
         let limit = script.body_limit(&self.core.config.limits);
-        let cap = u64::try_from(limit).unwrap_or(0);
-        let skip = || {
-            tracing::info!(
-                "[MITM] script {} skips {address}, whose body is too large or in an unknown encoding",
-                script.name
-            );
-        };
+        let most = u64::try_from(limit).unwrap_or(0);
         if let BodyState::Open(source) = &mut body.state {
             let length = source.length;
-            let Some(coding) = Coding::for_body(headers, length, cap) else {
-                skip();
+            let Some(coding) = Coding::for_body(headers, length, most) else {
+                skip(Shortage::Size);
                 return None;
             };
-            if !self
-                .top_up_body_lease(&mut source.lease, address, coding, length, limit)
-                .await
-            {
+            let lease = &mut source.lease;
+            if let Err(why) = self.top_up_body_lease(lease, coding, length, limit).await {
+                skip(why);
                 return None;
             }
             if let Err(err) = body.read_whole(coding, limit).await {
@@ -311,7 +332,7 @@ impl Session {
                 trailers,
                 length,
                 lease,
-            } if content.bytes().len() as u64 <= cap => {
+            } if content.bytes().len() as u64 <= most => {
                 if script.body_mode == ScriptBodyMode::Text
                     && simdutf8::basic::from_utf8(content.bytes()).is_err()
                 {
@@ -328,7 +349,7 @@ impl Session {
             }
             state => {
                 body.state = state;
-                skip();
+                skip(body.shortage());
                 None
             }
         }
@@ -401,7 +422,7 @@ fn apply_request_script_result(
         }
         head = Some((header, script_host));
     }
-    if !Session::has_room(script, address, out.body.lease_mut(), sent) {
+    if !sent.is_none_or(|bytes| out.body.lease_mut().ensure(bytes)) {
         return false;
     }
     let mut changed = replacement.is_some() || head.is_some();
@@ -496,6 +517,7 @@ fn frame_script_head(header: &mut HeaderMap, body: &ExchangeBody) -> Option<u64>
         .filter(|_| header.contains_key(http::header::CONTENT_LENGTH))
 }
 
+/// `false` when there is no room for the body it returned, and nothing was applied.
 fn apply_response_script_result(
     head: &mut http::response::Parts,
     body: &mut ExchangeBody,
@@ -504,7 +526,7 @@ fn apply_response_script_result(
     script: &Script,
     mut data_seen: Option<ScriptBody>,
     mut result: crate::script::ScriptResult,
-) -> Result<(), ReplyError> {
+) -> Result<bool, ReplyError> {
     if result.abort {
         tracing::info!(
             "[MITM] script {} aborted the response of {address}",
@@ -533,11 +555,11 @@ fn apply_response_script_result(
         .body
         .as_ref()
         .filter(|body| carries && !encoded.as_ref().is_some_and(|it| it.decoded == body[..]));
-    if !Session::has_room(script, address, body.lease_mut(), sent.map(Vec::len)) {
+    if !sent.is_none_or(|sent| body.lease_mut().ensure(sent.len())) {
         if let Some(encoded) = encoded {
             encoded.restore(&mut head.headers, body);
         }
-        return Ok(());
+        return Ok(false);
     }
     let encoded = encoded
         .filter(|_| carries)
@@ -580,7 +602,7 @@ fn apply_response_script_result(
             script.name
         );
     }
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]

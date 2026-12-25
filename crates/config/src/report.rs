@@ -161,6 +161,18 @@ impl Warning {
         Notice::new(Kind::Info(code), path, message).read(Platform::TARGET)
     }
 
+    /// Of what an apply did rather than of what its profile says, which a [`Cause`] names.
+    pub fn of_apply(
+        code: &'static str,
+        path: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Self {
+        Warning {
+            level: Level::Warning,
+            ..Warning::info(code, path, message)
+        }
+    }
+
     pub fn level(&self) -> Level {
         self.level
     }

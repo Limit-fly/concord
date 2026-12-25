@@ -108,23 +108,27 @@ async fn a_hosts_memory_budget_stands_over_the_profiles_and_under_the_hosts_opti
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_host_that_runs_no_mitm_applies_an_enabled_section_as_off() {
-    for runs in [true, false] {
+async fn every_host_runs_an_enabled_section_and_says_so() {
+    for (host, lowered) in [
+        (crate::HostProfile::native(), 0),
+        (crate::HostProfile::ios(), 1),
+    ] {
+        let own = host.resources.clone();
         let engine = Engine::new(EngineConfig {
-            host: crate::HostProfile {
-                mitm: runs,
-                ..crate::HostProfile::native()
-            },
+            host,
             ..quiet_config()
         });
         let (engine, _port, _home) =
             running_as(engine, "mitm:\n  enable: true\nrules:\n  - MATCH,DIRECT\n").await;
-        let compiled = engine
-            .mitm
-            .current_mitm()
-            .is_some_and(|mitm| mitm.memory_usage(false).is_some());
-        assert_eq!(compiled, runs);
-        assert_eq!(engine.capabilities().features.mitm, runs);
+        assert!(engine.capabilities().features.mitm);
+        let mitm = engine.mitm.current_mitm().unwrap();
+        let budgets = mitm.memory_usage(true).unwrap().budgets.unwrap();
+        let held = (budgets.body_bytes.1, budgets.quick_js_slots.1) == (2 << 20, 1);
+        assert_eq!(held, lowered == 1, "{budgets:?}");
+        assert_eq!(engine.load_context().mitm, own.mitm);
+        let section = serde_json::json!({"limits": {"max-body-size": 8 << 20}});
+        let issues = engine.mitm.validate(section).unwrap().issues;
+        assert_eq!(issues.get("limits").map_or(0, Vec::len), lowered);
         engine.shutdown().await;
     }
 }
@@ -1319,7 +1323,7 @@ async fn elevated_engine_callers_reject_hard_links_and_symlink_parents() {
         profile.modules
     );
 
-    // 4. ModuleResources::open ignores hard-linked module-resources.json and reads single-link.
+    // 4. Reading the module index ignores a hard-linked module-resources.json and takes a single-link one.
     {
         use crate::engine::mitm::ModuleResources;
         let store_dir = tempfile::tempdir().unwrap();
@@ -1352,13 +1356,11 @@ async fn elevated_engine_callers_reject_hard_links_and_symlink_parents() {
         assert_eq!(
             hard_store.stored("https://a.test/x"),
             None,
-            "ModuleResources::open must reject hard-linked module-resources.json when elevated"
+            "a hard-linked module-resources.json must not be read when elevated"
         );
         drop(hard_store);
         std::fs::remove_file(&index_file).unwrap();
         std::fs::write(&index_file, &index_body).unwrap();
-        // The open that could not read the index swept the file it named.
-        std::fs::write(managed.join(&name), b"x-body").unwrap();
         let ok_store = ModuleResources::open(super::mitm::StoreHandles {
             home: store_home,
             fetcher: engine.shared.fetcher.clone(),

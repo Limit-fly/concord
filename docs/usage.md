@@ -24,12 +24,6 @@ and `cargo xtask dist` puts it beside the core. It needs the Go release named by
 line of `crates/tsnet/go/go.mod` and a C compiler for cgo (clang on macOS, MinGW on Windows). Without them the build
 warns and Concord runs without Tailscale.
 
-The EasyTier node is a Rust library with a workspace of its own in `plugins/easytier/`, which needs `protoc` and a C
-compiler to build; on Windows ARM64 the compiler has to be clang.
-`cargo xtask dist --easytier` builds it and puts it beside the core, and without that flag the core runs without
-EasyTier; a debug build of Concord loads the file named by `CONCORD_EASYTIER_LIB`. Releases are built without it; the
-release workflow builds it only when run by hand with its `easytier` input.
-
 Android's `libconcord.so` is built by the embedding application with the Android NDK.
 
 ## Running
@@ -303,8 +297,8 @@ and DNS queries, with cancellation and live streams.
 
 ## MITM Resource Limits
 
-When `mitm.enable` is true, Concord uses the same defaults on every platform. Any field set to a positive value
-under `mitm.limits` overrides the default; zero or less keeps it.
+When `mitm.enable` is true, Concord uses the defaults below on every platform but iOS (see MITM In An iOS Packet
+Tunnel). Any field set to a positive value under `mitm.limits` overrides the default; zero or less keeps it.
 
 | Setting | Default | Notes |
 | --- | --- | --- |
@@ -317,10 +311,15 @@ under `mitm.limits` overrides the default; zero or less keeps it.
 | `certificate-cache` | `1024` | Forged leaf certificate LRU capacity |
 | `max-sessions` | `0` (unbounded) | Maximum concurrent decrypted TLS sessions |
 
+A script or body rewrite that a limit, memory pressure, its place in the queue or its time leaves undone passes the
+message on as it came. The log names the script or the module of the rewrite and why, once a minute at most for each,
+with how many more there were; the exchange lists it in a capture as `skipped`. A body over `max-body-size`, or in an
+encoding Concord does not decode, is only an `info` line and not in the capture, except on iOS.
+
 Fixed MITM script and UI product limits across both platforms:
 
-- Persistent script store total cap (`$persistentStore`): `8 MiB` of live keys and values; the JSON file that holds them can be larger.
-- Persistent script store per-value cap (`$persistentStore.write`): `4 MiB` on both desktop and Android (Surge documents `4 MB` on iOS and `32 MB` on Mac).
+- Persistent script store total cap (`$persistentStore`): `8 MiB` of live keys and values, `1 MiB` in an iOS packet tunnel; the JSON file that holds them can be larger.
+- Persistent script store per-value cap (`$persistentStore.write`): `4 MiB` on both desktop and Android; in an iOS packet tunnel a value has to fit the `1 MiB` of the whole store (Surge documents `4 MB` on iOS and `32 MB` on Mac).
 - Maximum per-request/response script timeout: `60 s` (default `5 s`).
 - Maximum cron/event/generic task script timeout: `3600 s`.
 - Maximum `console.log` lines retained for manual script run output: `200`.
@@ -343,6 +342,38 @@ Fixed MITM certificate and connection limits:
 - A decrypted HTTP/1.1 or HTTP/2 client connection is closed after `30 s` with no request under way; a request head still arriving counts as idle, so a client sending one slowly is closed too. HTTP/2 connections used to stay open up to `5 min` idle; a client opens a new one when it next sends a request.
 - A decrypted connection with a request under way is not closed for lack of progress, since a silent long poll or event stream looks the same as a stalled one. It holds its `max-sessions` slot until either side or MITM ends it; connections past the limit are relayed undecrypted.
 - `$httpClient` follows up to `20` redirects, as browsers do, turning only a `POST` into a `GET` on `301` and `302`; its `timeout` (default `5 s`) bounds the whole request, the upstream TLS handshake included. A `timeout` below `300` is in seconds, as in Surge; `300` or more is in milliseconds, as in Loon.
+
+### MITM In An iOS Packet Tunnel
+
+The system ends a Packet Tunnel extension at 50 MiB, so decryption, rewrites and scripts run there with less. A value
+under `mitm.limits` may lower a limit and never raises it: a higher one is held to the limit, with a warning that names
+the field.
+
+| Limit | iOS | Past it |
+| --- | --- | --- |
+| `max-body-size`, and the `max-size` of a script line | `1 MiB` | The body passes on as it came |
+| `body-buffer` | `2 MiB` | The body passes on as it came; a TLS connection opened meanwhile is relayed undecrypted |
+| `script-concurrency`, shared with jq | `1` | A script or jq rewrite waits its turn, within its own time limit |
+| `script-memory` | `12 MiB` | The script fails and the message passes on as it came |
+| `max-sessions` | `48` | The connection is relayed undecrypted |
+| `certificate-cache` | `128` | The certificate is signed again |
+| `capture-entries`, `capture-bytes` | `500`, `2 MiB` | The oldest records go |
+| `$persistentStore` | `1 MiB` | The write fails |
+| Upstream HTTP/2 receive window, for each stream and connection | `512 KiB`, `1 MiB` | The server waits |
+| The heap of the script that makes a profile, unless the app has run it | `16 MiB` | The profile is refused, or at a start the one accepted last runs with a warning |
+
+A script given a body, and a body rewrite, also run only while what they need keeps the process under 32 MiB, checked
+once when their turn comes; otherwise the message passes on as it came. A script given no body is not held to that and
+gets a smaller heap when little is left, but at 32 MiB the memory watchdog raises the pressure to level `2` below, where
+no HTTP script starts, with a body or without. Never held back are `SCRIPT` rules, `dns` scripts and, on a decrypted
+connection, rules that reject, redirect or answer without reading a body. A body over a limit is logged as a warning
+here and listed in the capture as well.
+
+Besides those past `max-sessions`, two kinds of connection are relayed as they came for as long as they last, so that no
+rewrite, mock or HTTP script acts on them, those that reject included: a TLS connection opened while the bodies being
+worked on fill `body-buffer`, with a warning that names the host, and any connection opened at pressure level `3`. The
+watchdog raises that level at 38 MiB and closes the connections there are; those the apps open again are relayed so
+until the process is back under 32 MiB.
 
 MITM memory pressure levels, reported by the host through `core.setPressure` or raised by the memory watchdog; each
 level adds to the ones below it, and new work runs again once the level is back down. A level the host reports holds

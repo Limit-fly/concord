@@ -203,3 +203,84 @@ async fn script_pool_checked_add_rejects_usize_max_overflow_and_cancel_head_adva
     assert_eq!(pool.active_count(), 0);
     assert_eq!(pool.in_flight_bytes(), 0);
 }
+
+pub(crate) fn ceilings() -> HostCeilings {
+    HostCeilings {
+        limits: Limits {
+            max_body_size: 1 << 20,
+            body_buffer: 2 << 20,
+            certificate_cache: 128,
+            max_sessions: 48,
+            script_concurrency: 1,
+            script_memory: 12 << 20,
+            capture_entries: 500,
+            capture_bytes: 2 << 20,
+            script_body: 1 << 20,
+        },
+        store: 1 << 20,
+        upstream_windows: H2WindowLimit::new(512 << 10, 1 << 20).unwrap(),
+    }
+}
+
+#[test]
+fn a_section_without_limits_runs_with_the_hosts() {
+    let (limits, lowered) = ceilings().resolve(RawLimits::default()).unwrap();
+    assert_eq!(limits, ceilings().limits);
+    assert_eq!(lowered, []);
+}
+
+#[test]
+fn a_section_goes_below_the_hosts_limits_and_never_above() {
+    let raw = RawLimits {
+        max_body_size: 10 << 20,
+        max_sessions: 8,
+        script_concurrency: 4,
+        capture_bytes: 1 << 20,
+        ..RawLimits::default()
+    };
+    let (limits, lowered) = ceilings().resolve(raw).unwrap();
+    assert_eq!(
+        limits,
+        Limits {
+            max_sessions: 8,
+            capture_bytes: 1 << 20,
+            ..ceilings().limits
+        }
+    );
+    let named: Vec<_> = lowered.iter().map(|it| (it.field, it.held)).collect();
+    assert_eq!(
+        named,
+        [("max-body-size", 1 << 20), ("script-concurrency", 1)]
+    );
+}
+
+#[tokio::test]
+async fn a_script_and_a_jq_rewrite_share_one_slot() {
+    let scripts = ScriptPool::new(12 << 20, 1);
+    let jq = JqGate::sharing(scripts.slots(), JQ_MEMORY, Room::new(None));
+    let running = enter_now(&scripts).unwrap();
+    assert!(
+        jq.enter(1, Duration::ZERO)
+            .now_or_never()
+            .flatten()
+            .is_none()
+    );
+    drop(running);
+    assert!(
+        jq.enter(1, Duration::ZERO)
+            .now_or_never()
+            .flatten()
+            .is_some()
+    );
+}
+
+#[test]
+fn a_script_body_fits_a_buffer_the_section_made_smaller() {
+    let raw = RawLimits {
+        max_body_size: 256 << 10,
+        body_buffer: 512 << 10,
+        ..RawLimits::default()
+    };
+    let (limits, _) = ceilings().resolve(raw).unwrap();
+    assert_eq!(limits.script_body, 512 << 10);
+}

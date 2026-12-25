@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use concord_config::mitm::modules::{ModuleTexts, Unreadable};
-use concord_config::{ConfigError, LoadOptions, Profile, RawConfig};
+use concord_config::{Cause, ConfigError, LoadOptions, Profile, RawConfig};
 use concord_platform::{HomeDir, ReplaceError};
 
 use sha2::Digest as _;
@@ -104,6 +104,7 @@ pub(crate) async fn read_profile(
     host: bool,
 ) -> Result<Result<Read, ApplyError>, Failure> {
     let platform = shared.host.platform;
+    let ceilings = shared.host.resources.mitm;
     let home = home.clone();
     on_parse_stack(move || {
         let path = home.join("config.yaml");
@@ -160,14 +161,16 @@ pub(crate) async fn read_profile(
         let context = LoadContext {
             home: Some(home.clone()),
             platform,
+            script_heap: None,
+            mitm: ceilings,
         };
-        let profile = match load_profile(raw, &context, modules) {
+        let mut profile = match load_profile(raw, &context, modules) {
             Ok(profile) => profile,
             Err(err) if replaces => return Err(Failure::Config(err)),
             Err(err) if report.is_some() => return Ok(Err(not_loaded(err))),
             Err(err) => return Ok(Err(ApplyError::from(err))),
         };
-        let limits = match limits_of(&profile) {
+        let limits = match limits_within(&mut profile, context.mitm) {
             Ok(limits) => limits,
             Err(err) if report.is_some() => return Ok(Err(not_loaded(err))),
             Err(err) => return Err(Failure::InvalidArguments(err.to_string())),
@@ -201,8 +204,8 @@ fn load_with(
     context: &LoadContext,
     modules: ModuleTexts,
 ) -> Result<Loaded, ConfigError> {
-    let profile = load_profile(raw, context, modules)?;
-    let limits = limits_of(&profile)?;
+    let mut profile = load_profile(raw, context, modules)?;
+    let limits = limits_within(&mut profile, context.mitm)?;
     Ok((profile, limits))
 }
 
@@ -217,6 +220,30 @@ fn load_profile(
         modules,
     };
     concord_config::load_raw(raw, &options)
+}
+
+/// The limits the engine runs the profile with: the host's where it has any, with a warning for
+/// each the profile set higher.
+fn limits_within(
+    profile: &mut Profile,
+    ceilings: Option<concord_mitm::HostCeilings>,
+) -> Result<concord_mitm::Limits, ConfigError> {
+    let Some(ceilings) = ceilings else {
+        return limits_of(profile);
+    };
+    let (limits, lowered) = ceilings
+        .resolve(profile.mitm.limits)
+        .map_err(|err| ConfigError::new(err.to_string()))?;
+    if profile.mitm.enable {
+        for limit in lowered {
+            profile.report.warn(
+                Cause::MitmSection,
+                format!("mitm.limits.{}", limit.field),
+                limit.to_string(),
+            );
+        }
+    }
+    Ok(limits)
 }
 
 fn limits_of(profile: &Profile) -> Result<concord_mitm::Limits, ConfigError> {
@@ -291,6 +318,26 @@ mod tests {
         saved.unwrap();
         let written = std::fs::read(dir.path().join("config.yaml")).unwrap();
         assert_eq!(written, b"mode: rule\n");
+    }
+
+    #[test]
+    fn a_limit_above_the_hosts_is_lowered_and_named() {
+        let text = "mitm: {enable: true, limits: {max-body-size: 8388608, max-sessions: 4}}\n";
+        let load = || concord_config::load_str(text, &LoadOptions::default()).unwrap();
+        let ceilings = crate::HostProfile::ios().resources.mitm;
+        let mut profile = load();
+        let limits = limits_within(&mut profile, ceilings).unwrap();
+        assert_eq!((limits.max_body_size, limits.max_sessions), (1 << 20, 4));
+        let warnings = profile.warnings();
+        let named: Vec<_> = warnings.iter().map(|warning| warning.path()).collect();
+        assert_eq!(named, ["mitm.limits.max-body-size"]);
+
+        let mut profile = load();
+        assert_eq!(
+            limits_within(&mut profile, None).unwrap().max_body_size,
+            8 << 20
+        );
+        assert!(profile.warnings().is_empty());
     }
 
     #[tokio::test]

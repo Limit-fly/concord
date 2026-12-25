@@ -1,4 +1,4 @@
-//! Opening a home's module resources: the index, and the `managed/` files it names.
+//! A home's module resources on disk: the index, and the `managed/` files it names.
 
 use std::collections::HashSet;
 use std::io;
@@ -8,9 +8,8 @@ use concord_platform::{HomeDir, HomeEntry};
 
 use super::index::{INDEX_FILE, Index, index_path, managed_path, staging_dir};
 
-/// Reads the index, keeps the entries whose file is in place, and removes what no entry names.
-/// Files are removed only here, so an engine in force never loses one it reads.
-pub(super) fn open(home: &HomeDir) -> Index {
+/// The index as another process may have left it, less the entries whose file is not in place.
+pub(super) fn read(home: &HomeDir) -> Index {
     let mut index = load(home);
     for entry in index.urls.values_mut() {
         if let Some(file) = &entry.file
@@ -21,6 +20,13 @@ pub(super) fn open(home: &HomeDir) -> Index {
             entry.size = None;
         }
     }
+    index
+}
+
+/// [`read`], and removes what no entry names. Only the process that applies profiles to this home
+/// may call it, before its first: another would remove what that one is downloading.
+pub(super) fn take_over(home: &HomeDir) -> Index {
+    let index = read(home);
     sweep(home, &index);
     index
 }

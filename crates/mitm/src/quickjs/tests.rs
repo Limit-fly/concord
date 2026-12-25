@@ -53,6 +53,7 @@ fn rig() -> Rig {
     let runtime = QuickJs::new(
         Arc::new(HomeDir::new(&dir)),
         Arc::new(arc_swap::ArcSwap::new(TrustStore::new(&[], Vec::new()))),
+        None,
     );
     Rig {
         runtime,
@@ -1797,7 +1798,7 @@ async fn a_compile_waits_its_turn_outside_the_pool_and_stays_within_its_limit() 
     let dir = tempfile::tempdir().unwrap();
     let home = Arc::new(HomeDir::new(dir.path()));
     let trust = Arc::new(arc_swap::ArcSwap::new(TrustStore::new(&[], Vec::new())));
-    let js = QuickJs::new(home, trust);
+    let js = QuickJs::new(home, trust, None);
 
     let big_src = format!("const s = \"{}\"; $done({{}});", "a".repeat(256 * 1024));
     assert!(js.compile("big.js", big_src.as_bytes(), 32 * 1024).is_err());
@@ -1831,7 +1832,7 @@ fn a_compile_given_no_limit_takes_the_default_script_slot() {
     let dir = tempfile::tempdir().unwrap();
     let home = Arc::new(HomeDir::new(dir.path()));
     let trust = Arc::new(arc_swap::ArcSwap::new(TrustStore::new(&[], Vec::new())));
-    let mut js = QuickJs::new(home, trust);
+    let mut js = QuickJs::new(home, trust, None);
     Arc::get_mut(&mut js).unwrap().default_memory_limit = 1 << 20;
 
     let source = format!("const s = \"{}\"; $done({{}});", "a".repeat(4 << 20));
@@ -1854,6 +1855,7 @@ async fn quickjs_cancel_holds_script_permit_until_runtime_thread_exits() {
     let js = QuickJs::new(
         Arc::new(HomeDir::new(dir.path())),
         Arc::new(arc_swap::ArcSwap::new(TrustStore::new(&[], Vec::new()))),
+        None,
     );
     let program = js
         .compile("hold.js", b"console.log('hold'); $done({});", 0)

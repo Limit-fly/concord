@@ -139,7 +139,8 @@ UI shows.
 
 ## Vendored Crates
 
-`vendor/` holds crates.io releases with listed changes, wired through `[patch.crates-io]`. Every source change carries
+`vendor/` holds crates.io releases, and one git revision (`easytier-proto`), with listed changes, wired through
+`[patch]`. Every source change carries
 a `Concord:` comment, and a change to a vendored crate updates `vendor/PATCHES.md` in the same commit. An upgrade
 replays the list on the new release.
 

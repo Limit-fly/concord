@@ -10,6 +10,7 @@ use crate::body_pool::{BodyLease, reserve_charged};
 use crate::exchange::set_length;
 use crate::limits::{BODY_WAIT, JqGate};
 use crate::rules::{BodyRewrite, RuleRewrite};
+use crate::shortage::{BODY_COPIES, Shortage, fits};
 
 /// A rewrite's lease as seen by a buffer that is grown while `held` bytes of other
 /// buffers stay alive.
@@ -141,6 +142,13 @@ pub(crate) fn apply_rules(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Rewrite {
+    Changed,
+    Kept,
+    Undone(Shortage),
+}
+
 pub(crate) struct RewriteInput {
     pub limit: i64,
     pub rules: Vec<Arc<BodyRewrite>>,
@@ -168,7 +176,7 @@ pub(crate) fn finalize_outbound_headers(headers: &mut HeaderMap, body: &Exchange
     }
 }
 
-/// Reads `body` whole and runs all rules off-runtime within `budget`; `true` when a rule
+/// Reads `body` whole and runs all rules off-runtime within `budget`; `Changed` when a rule
 /// changed it. Any rule overflow, no room for a jq run, or timeout discards all partial
 /// rewrites and leaves it [`BodyState::Sealed`]: the original wire bytes, `Content-Encoding`,
 /// length or chunked framing, and trailers go on, in DATA frames that may be joined. A `Trailer`
@@ -180,7 +188,7 @@ pub(crate) async fn rewrite_body(
     input: RewriteInput,
     tasks: &concord_common::Tasks,
     budget: std::time::Duration,
-) -> io::Result<bool> {
+) -> io::Result<Rewrite> {
     body.read_whole(input.coding, input.limit).await?;
     let (content, trailers, length, lease) = match body.take_state() {
         BodyState::Whole {
@@ -191,7 +199,7 @@ pub(crate) async fn rewrite_body(
         } => (content, trailers, length, lease),
         state => {
             body.state = state;
-            return Ok(false);
+            return Ok(Rewrite::Undone(body.shortage()));
         }
     };
     let wire = content.wire().clone();
@@ -212,28 +220,29 @@ pub(crate) async fn rewrite_body(
     )
     .await;
     match done {
-        Some((RewriteOutcome::Rewritten(data), grown)) => {
+        Ok((RewriteOutcome::Rewritten(data), grown)) => {
             if was_encoded {
                 headers.remove(CONTENT_ENCODING);
             }
             *body.lease_mut() = grown;
             body.replace(data, trailers);
-            return Ok(true);
+            Ok(Rewrite::Changed)
         }
-        Some((RewriteOutcome::Unchanged(content), grown)) => {
+        Ok((RewriteOutcome::Unchanged(content), grown)) => {
             body.state = BodyState::Whole {
                 content,
                 trailers,
                 length,
                 lease: grown,
             };
+            Ok(Rewrite::Kept)
         }
-        Some((RewriteOutcome::Overflow, _)) | None => {
+        undone => {
             let replay = ResumedBody::from_buffered(wire, lease, trailers, length);
             body.state = BodyState::Sealed(replay);
+            Ok(Rewrite::Undone(undone.err().unwrap_or(Shortage::Size)))
         }
     }
-    Ok(false)
 }
 
 /// Runs [`apply_rules`] off-runtime, where it owns `content` and `lease` until it returns.
@@ -249,21 +258,21 @@ pub(crate) async fn run_work_off_runtime(
     budget: std::time::Duration,
     jq: JqGate,
     tasks: &concord_common::Tasks,
-) -> Option<(RewriteOutcome, BodyLease)> {
+) -> Result<(RewriteOutcome, BodyLease), Shortage> {
     let jq_tree = if rules.iter().any(|rule| rule.uses_jq()) {
         Some(crate::jq::tree_estimate(content.bytes()).await)
     } else {
         None
     };
+    let copies = content.bytes().len().saturating_mul(BODY_COPIES);
+    let room = jq.room.clone();
     let work = move || apply_rules(content, &rules, max_bytes, lease);
     let result = if let Some(tree) = jq_tree {
         let wait = budget.min(BODY_WAIT);
-        let Some(jq_permit) = jq.enter(tree, wait).await else {
-            tracing::warn!(
-                "[MITM] no room for a jq evaluation within {wait:?}, the body passes on as it came"
-            );
-            return None;
-        };
+        let jq_permit = jq.enter(tree, wait).await.ok_or(Shortage::Turn)?;
+        if !fits(room.left(), copies.saturating_add(tree)) {
+            return Err(Shortage::Memory);
+        }
         let (tx, rx) = tokio::sync::oneshot::channel();
         let spawned = std::thread::Builder::new()
             .name("mitm-jq".to_string())
@@ -274,7 +283,7 @@ pub(crate) async fn run_work_off_runtime(
             });
         if let Err(err) = spawned {
             tracing::warn!("[MITM] failed to start jq evaluation thread: {err}");
-            return None;
+            return Err(Shortage::Failed);
         }
         tokio::time::timeout(budget, rx).await.map(|r| match r {
             Ok(Ok(done)) => Ok(done),
@@ -282,22 +291,20 @@ pub(crate) async fn run_work_off_runtime(
             Err(_) => Err("a jq body rewrite ended unexpectedly".to_string()),
         })
     } else {
+        if !fits(room.left(), copies) {
+            return Err(Shortage::Memory);
+        }
         let task = tasks.spawn_blocking(work);
         tokio::time::timeout(budget, task)
             .await
             .map(|r| r.map_err(|err| format!("a body rewrite failed: {err}")))
     };
     match result {
-        Ok(Ok(done)) => Some(done),
+        Ok(Ok(done)) => Ok(done),
         Ok(Err(msg)) => {
             tracing::warn!("[MITM] {msg}");
-            None
+            Err(Shortage::Failed)
         }
-        Err(_) => {
-            tracing::warn!(
-                "[MITM] a body rewrite ran past {budget:?}, the body passes on as it came"
-            );
-            None
-        }
+        Err(_) => Err(Shortage::Time),
     }
 }

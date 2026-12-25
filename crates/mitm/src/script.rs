@@ -117,6 +117,13 @@ pub struct ScriptInvocation {
 }
 
 impl ScriptInvocation {
+    /// The body the script is given to work on.
+    pub(crate) fn body_bytes(&self) -> usize {
+        let request = self.request.as_ref().and_then(|it| it.body.as_ref());
+        let response = self.response.as_ref().and_then(|it| it.body.as_ref());
+        request.or(response).map_or(0, |body| body.len())
+    }
+
     pub fn base(dial: Arc<dyn ScriptDial>) -> ScriptInvocation {
         ScriptInvocation {
             name: String::new(),
@@ -391,8 +398,8 @@ impl Script {
     pub(crate) fn body_limit(&self, limits: &Limits) -> i64 {
         match self.max_size {
             0 => limits.max_body_size,
-            -1 => limits.body_buffer,
-            size => size.min(limits.body_buffer),
+            -1 => limits.script_body,
+            size => size.min(limits.script_body),
         }
     }
 }
@@ -801,6 +808,7 @@ mod tests {
         let limits = Limits {
             max_body_size: 4 << 20,
             body_buffer: 32 << 20,
+            script_body: 32 << 20,
             ..Limits::defaults()
         };
         let limit = |size: &str| {

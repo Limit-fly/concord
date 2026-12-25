@@ -135,6 +135,7 @@ impl MitmService {
         tunnel: &Tunnel,
         tasks: Tasks,
         pressure: &crate::oom::PressureArbiter,
+        resources: &crate::ResourceProfile,
     ) -> Result<(), Failure> {
         let handles = StoreHandles {
             home: home.clone(),
@@ -144,10 +145,7 @@ impl MitmService {
             io_tasks: tasks.clone(),
             gate: self.gate.clone(),
         };
-        let new_store = tasks
-            .spawn_blocking_independent(move || ResourceStore::open(handles))
-            .await
-            .map_err(|err| Failure::core(format!("MITM store open aborted: {err}")))?;
+        let new_store = ResourceStore::open(handles);
 
         let mitm = Arc::new(Mitm::new(MitmEnv {
             home: home.clone(),
@@ -155,6 +153,8 @@ impl MitmService {
             dialer: tunnel.upstream_dialer(),
             clock: Arc::new(DeviceClock),
             runtime: None,
+            ceilings: resources.mitm,
+            memory: resources.mitm_memory(),
             events: self.events.sink().clone(),
             tasks,
         }));
@@ -239,9 +239,10 @@ impl MitmService {
             environment: &environment,
         };
         let active = self.active()?;
+        let index = active.store.index_to_read();
         Ok(active
             .mitm
-            .read_module(text, &input, |url| active.store.stored(url)))
+            .read_module(text, &input, |url| store::stored_in(&index, url)))
     }
 
     pub async fn run_script(&self, name: &str) -> Result<ScriptOutput, Failure> {

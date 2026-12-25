@@ -503,3 +503,131 @@ async fn the_built_in_default_is_replayed_with_the_geo_urls_the_patches_left_in_
     assert_eq!(next.shared.geo.urls.load().mmdb, served);
     next.shutdown().await;
 }
+
+#[cfg(feature = "script")]
+mod recipes {
+    use super::*;
+    use crate::views::WarningView;
+
+    const HEAP: usize = 16 << 20;
+
+    async fn small_core_on(home: &std::path::Path) -> Arc<Engine> {
+        core_on(home, Some(HEAP)).await
+    }
+
+    async fn core_on(home: &std::path::Path, heap: Option<usize>) -> Arc<Engine> {
+        let mut config = super::super::tests::quiet_config();
+        config.host.resources.profile_script_heap = heap;
+        let engine = Engine::new(config);
+        engine.init_async(home.to_str().unwrap(), 0).await.unwrap();
+        engine
+    }
+
+    async fn compose(engine: &Arc<Engine>, script: &str) -> Result<Vec<WarningView>, Failure> {
+        let recipe = serde_json::json!({"source": {"path": "source.yaml"}, "script": script});
+        let recipe = concord_config::compose::Recipe::from_value(recipe).unwrap();
+        let request = SetupRequest {
+            source: ProfileSource::Recipe(recipe),
+            ..replay_request()
+        };
+        let ticket = engine.life_ticket()?;
+        engine
+            .setup_with(ticket, Origin::Host, request, None, None)
+            .await
+    }
+
+    fn home_with_scripts() -> tempfile::TempDir {
+        let home = tempfile::tempdir().unwrap();
+        let write = |name: &str, text: &str| std::fs::write(home.path().join(name), text).unwrap();
+        write(
+            "source.yaml",
+            "mixed-port: 0\nmode: rule\nrules: ['MATCH,DIRECT']\n",
+        );
+        write(
+            "fits.js",
+            "function main(c) { c.mode = 'global'; return c }",
+        );
+        let large = format!(
+            "function main(c) {{ new ArrayBuffer({}); return c }}",
+            2 * HEAP
+        );
+        write("large.js", &large);
+        home
+    }
+
+    fn over_memory(warnings: &[WarningView]) -> usize {
+        let named = |warning: &&WarningView| {
+            warning.code() == "compose_script" && warning.level() == concord_config::Level::Warning
+        };
+        warnings.iter().filter(named).count()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_start_whose_script_is_too_large_runs_the_apply_accepted_last() {
+        let home = home_with_scripts();
+        let engine = small_core_on(home.path()).await;
+        assert_eq!(over_memory(&compose(&engine, "fits.js").await.unwrap()), 0);
+        engine.shutdown().await;
+        let saved = std::fs::read(home.path().join("accepted.json")).unwrap();
+
+        let next = small_core_on(home.path()).await;
+        let warnings = compose(&next, "large.js").await.unwrap();
+        assert_eq!(over_memory(&warnings), 1, "{warnings:?}");
+        let general = next.general().await.unwrap();
+        assert!(!general.fell_back);
+        assert_eq!(general.mode, concord_common::TunnelMode::Global);
+        next.shutdown().await;
+        assert_eq!(
+            std::fs::read(home.path().join("accepted.json")).unwrap(),
+            saved
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_script_too_large_is_refused_with_no_apply_to_run_or_one_already_running() {
+        let refused = |result: Result<Vec<WarningView>, Failure>| {
+            let Err(err) = result else {
+                panic!("the script was let run");
+            };
+            assert!(err.to_string().contains("limit 16 MiB"), "{err}");
+        };
+        let home = home_with_scripts();
+        let engine = small_core_on(home.path()).await;
+        refused(compose(&engine, "large.js").await);
+        let recipe = home.path().join("recipe.yaml");
+        std::fs::write(
+            &recipe,
+            "compose:\n  source: {path: source.yaml}\n  script: large.js\n",
+        )
+        .unwrap();
+        let issue = crate::ops::validate_config(
+            concord_platform::CallerScope::Standalone,
+            recipe.to_str().unwrap().to_string(),
+            engine.load_context(),
+        );
+        let issue = issue.await.unwrap().unwrap();
+        assert!(issue.contains("limit 16 MiB"), "{issue}");
+        engine.shutdown().await;
+
+        let home = home_with_scripts();
+        let engine = small_core_on(home.path()).await;
+        compose(&engine, "fits.js").await.unwrap();
+        refused(compose(&engine, "large.js").await);
+        engine.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_script_too_large_for_the_extension_runs_there_once_the_app_has_run_it() {
+        let home = home_with_scripts();
+        let app = core_on(home.path(), None).await;
+        let recipe = serde_json::json!({"source": {"path": "source.yaml"}, "script": "large.js"});
+        let recipe = concord_config::compose::Recipe::from_value(recipe).unwrap();
+        app.preview(recipe, Vec::new(), false).await.unwrap();
+        let extension = small_core_on(home.path()).await;
+        let warnings = compose(&extension, "large.js").await.unwrap();
+        assert_eq!(over_memory(&warnings), 0, "{warnings:?}");
+        assert!(!extension.general().await.unwrap().fell_back);
+        extension.shutdown().await;
+        app.shutdown().await;
+    }
+}

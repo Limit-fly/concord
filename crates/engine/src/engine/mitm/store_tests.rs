@@ -152,6 +152,8 @@ impl Rig {
         };
         let store = ResourceStore::open(handles);
         let env = MitmEnv {
+            ceilings: None,
+            memory: None,
             home,
             trust: TrustStore::from_parts(Vec::new(), &[], Vec::new()),
             dialer: tunnel.upstream_dialer(),
@@ -196,6 +198,11 @@ impl Rig {
         let prepared = self.prepare(section, modules).await?;
         prepared.commit(None).finish().await;
         Ok(())
+    }
+
+    /// Reads the home as a first apply does, putting nothing in force.
+    async fn take_over(&self) {
+        drop(self.prepare(MitmDef::default(), Vec::new()).await.unwrap());
     }
 
     async fn apply_modules(&self, modules: Vec<AppliedModule>) {
@@ -248,6 +255,12 @@ impl Rig {
 
     fn resource_exists(&self, rel: &str) -> bool {
         self.dir.path().join(RESOURCES_DIR).join(rel).is_file()
+    }
+}
+
+impl ResourceStore {
+    pub(crate) fn stored(&self, url: &str) -> Option<String> {
+        stored_in(&self.index_to_read(), url)
     }
 }
 
@@ -328,6 +341,7 @@ async fn an_index_that_cannot_be_read_starts_empty_and_the_files_are_fetched_aga
             std::fs::write(&index, broken).unwrap();
         }
         let rig = Rig::at(dir);
+        rig.take_over().await;
         assert!(lock(&rig.store.state).index.urls.is_empty(), "{broken}");
         assert!(!rig.resource_exists(&managed_rel(&keep)), "{broken}");
         if broken == "a directory" {
@@ -351,6 +365,7 @@ async fn a_file_missing_or_of_another_length_is_fetched_again_and_a_damaged_one_
             None => std::fs::remove_file(&file).unwrap(),
         }
         let rig = Rig::at(dir);
+        rig.take_over().await;
         assert_eq!(rig.store.stored(URL), None, "{damaged:?}");
         assert!(!rig.resource_exists(&rel), "{damaged:?}");
         rig.fetched(URL, b"content").await;
@@ -411,7 +426,7 @@ async fn an_index_of_an_older_format_starts_empty_and_inline_stays_in_memory() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_replaced_file_stays_until_the_next_open_and_an_unwritten_index_installs_nothing() {
+async fn a_replaced_file_stays_until_the_next_run_and_an_unwritten_index_installs_nothing() {
     let rig = Rig::new();
     assert_eq!(
         rig.store.state_of_for_module("m", URL),
@@ -450,10 +465,37 @@ async fn a_replaced_file_stays_until_the_next_open_and_an_unwritten_index_instal
 
     let dir = rig.shutdown_into_dir().await;
     let reopened = Rig::at(dir);
+    reopened.take_over().await;
     assert!(!reopened.resource_exists(&first));
     assert!(!reopened.resource_exists(&managed_rel(&stored_name(URL, b"three"))));
     assert_eq!(reopened.store.stored(URL).as_deref(), Some(second.as_str()));
     drop(reopened.shutdown_into_dir().await);
+}
+
+#[tokio::test]
+async fn a_store_with_no_profile_reads_what_another_downloads_and_removes_nothing() {
+    let running = Rig::new();
+    let first = running.fetched(URL, b"one").await;
+    let store = &running.store;
+    let beside = ResourceStore::open(StoreHandles {
+        home: store.home.clone(),
+        fetcher: store.fetcher.clone(),
+        events: store.events.clone(),
+        table: store.table.clone(),
+        io_tasks: store.io_tasks.clone(),
+        gate: Arc::default(),
+    });
+    assert_eq!(beside.stored(URL), Some(first.clone()));
+
+    running.answers.set(URL, 200, b"two");
+    store.fill(running.mitm.clone(), Refetch::All).unwrap();
+    running.wait_idle().await;
+    assert_eq!(
+        beside.stored(URL),
+        Some(managed_rel(&stored_name(URL, b"two")))
+    );
+    assert!(running.resource_exists(&first));
+    drop(running.shutdown_into_dir().await);
 }
 
 #[tokio::test]
@@ -791,7 +833,7 @@ async fn a_broken_module_keeps_the_index_and_an_unwritten_index_only_warns() {
 }
 
 #[tokio::test]
-async fn an_open_keeps_a_file_the_index_names_in_another_case() {
+async fn the_first_apply_keeps_a_file_the_index_names_in_another_case() {
     let rig = Rig::new();
     let rel = rig.fetched(URL, b"content").await;
     let dir = rig.shutdown_into_dir().await;
@@ -799,6 +841,7 @@ async fn an_open_keeps_a_file_the_index_names_in_another_case() {
     std::fs::rename(&file, file.with_extension("JS")).unwrap();
     let volume_ignores_case = file.exists();
     let rig = Rig::at(dir);
+    rig.take_over().await;
     if volume_ignores_case {
         assert_eq!(rig.store.stored(URL), Some(rel.clone()));
         assert_eq!(rig.read_resource(&rel), b"content");
@@ -832,7 +875,7 @@ async fn the_index_is_its_owners_alone_when_created_and_when_replaced() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn an_open_removes_only_its_own_leftovers_and_follows_no_link() {
+async fn a_first_apply_removes_only_its_own_leftovers_and_follows_no_link() {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     use concord_config::mitm::modules::MITM_DIR;
@@ -880,6 +923,10 @@ async fn an_open_removes_only_its_own_leftovers_and_follows_no_link() {
 
     let rig = Rig::at(dir);
     for path in &removed {
+        assert!(path.exists(), "{}", path.display());
+    }
+    rig.take_over().await;
+    for path in &removed {
         assert!(!path.exists(), "{}", path.display());
     }
     for path in &left {
@@ -897,6 +944,7 @@ async fn an_open_removes_only_its_own_leftovers_and_follows_no_link() {
     symlink(&moved, &managed).unwrap();
     let stray = write(moved.join(&unreferenced));
     let rig = Rig::at(dir);
+    rig.take_over().await;
     assert!(stray.is_file());
     drop(rig.shutdown_into_dir().await);
 }

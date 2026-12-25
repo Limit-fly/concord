@@ -23,7 +23,7 @@ commit. xtask's
 ## References
 
 - mihomo Alpha `d46a8e8b` with `easytier-go v0.0.0-20261111015056-2abb1676b475` (`go.mod:9`), the EasyTier outbound
-  reference, and EasyTier `2abb1676`, the `easytier-core` revision Concord's EasyTier library links.
+  reference, and EasyTier `2abb1676`, the `easytier-core` revision Concord links.
 - mihomo `v1.19.33` (`3f27ef39`), the bench's Go client. Its protocol libraries are the versions pinned in its
   `go.mod`: `metacubex/sing v0.5.8`, `sing-shadowsocks2 v0.2.8`, `sing-vmess v0.2.5`, `sing-mux v0.3.12`,
   `smux 20260105030934`, `yamux 20250918083631`, `sing-quic 20260904234848`, `quic-go v0.61.1-0.20260727080200`,
@@ -70,7 +70,11 @@ commit. xtask's
   disables on `musl`): opt-in `linux-musl` allocator and `mallctl` purge bindings behind the default-off `jemalloc`
   feature. `tikv-jemalloc-ctl 0.7.0` is not used because it pulls unmaintained `paste 1.0.15` (`RUSTSEC-2024-0436`),
   has no typed wrapper for `arena.4096.purge`, and its `raw::write` passes a non-null `newp` that jemalloc's
-  `NEITHER_READ_NOR_WRITE()` guard (`jemalloc/src/ctl.c:1828-1835,2737`) rejects with `EPERM`.
+  `NEITHER_READ_NOR_WRITE()` guard (`jemalloc/src/ctl.c:1828-1835,2737`) rejects with `EPERM`. The iOS library (`bins/ios`)
+  always allocates with it, `narenas:2,dirty_decay_ms:0,muzzy_decay_ms:0`: pages the system allocator marks reusable
+  leave the extension's footprint and return to it when the system compresses the process. With decryption, scripts
+  and jq all busy on 256 KiB bodies the footprint with those pages peaked at 31 MiB against 38 at a 100 ms decay and
+  39 at 1 s, for no CPU that could be told from the noise in plain forwarding (Mac, iOS host profile).
 - A clean mihomo source archive and the sing-box build provenance are kept with the bench reference builds.
 
 ### Reference by area
@@ -117,7 +121,7 @@ something, read the reference's path for a host that supplies it.
 | External controller (Clash API) and host config updates | mihomo `d46a8e8b` `hub/route/` (`configs.go` `patchConfigs` at `:334`, `proxies.go`, `groups.go`, `rules.go`, `server.go`) for routes, status codes, deadlines and the PATCH contract; a host's Engine update entry follows the same `patchConfigs` contract | sing-box `experimental/clashapi` reimplements part of this API and is not the reference |
 | Engine lifecycle and config commit | Behaviour: mihomo `d46a8e8b` `hub/executor/executor.go` (`ApplyConfig` `:84-123`, `updateDNS` `:238` and its fake-IP carry-over at `:279`, `Shutdown` `:532-538`) and `hub/route/configs.go` (`patchConfigs` `:334`, `updateConfigs` `:405-454`). Architecture: sing-box `v1.15.0-alpha.13` `box.go` (`PreStart`/`Start` `:491-515` through the stages of `adapter/lifecycle.go:22-35`; `Close` `:656`). Host path: FlClash Go `core/common.go` `applyConfig` (`:409-440` at `2fa2f7f81^`) | mihomo's process-wide resolver and `OnSuspend` belong to its single-process model, not to a commit protocol. FlClash Go's fallback to the default config applies only to the host path and the first apply; a standalone core keeps the config in force. mihomo does register a core-originated DNS session it dials through a proxy: `tunnel/dns_dialer.go:117-126,186` and `component/proxydialer/proxydialer.go:63-68` wrap it in a tracker whose last argument only turns off traffic accounting, `tunnel/statistic/tracker.go:244` joins it to the table unconditionally, and closing all connections closes it. Concord's `MeteredSession` does not watch its record's cancel, so a DoQ or DoH3 pool keeps reusing such a session after a close-all; this is accepted, and the connection table is left as it is |
 | Protocol sniffing (HTTP, TLS, QUIC) | mihomo `d46a8e8b` `component/sniffer/` (`dispatcher.go`, `http_sniffer.go`, `tls_sniffer.go`, `quic_sniffer.go`) for verdict and config behaviour (`force-domain`, `skip-domain`, `override-destination`, `parse-pure-ip`); sing-box `v1.15.0-alpha.13` `common/sniff/` (`sniff.go`, `http.go`, `tls.go`, `quic.go`) for peek and dispatch I/O shape | Neither reference avoids full-prefix re-parsing on fragmented TCP reads; mihomo peeks one threshold at a time without draining to a geometric target, and sing-box rebuilds `io.MultiReader` on every read |
-| MITM and modules | Surge's manual and the other public documentation of the scripts and module format Concord ports; where it says nothing, Concord decides and writes the decision, with its reason, under `## Tunables` with basis O | mihomo and sing-box are not references for MITM or modules. Product decision (O): an iOS Packet Tunnel runs no MITM. Its extension is killed at 50 MiB and the core there works to the 44 MiB budget at `crates/engine/src/host.rs:65`; a MITM engine adds a CA store, a TLS interception path and, with scripts, a script runtime, none of which the first iOS release budgets for, and the iOS library is built without the script engine (`.agents/embedding.md`, In-Process (iOS)). The host profile therefore applies a profile's `mitm` section as off and reports `mitm: false` in `core.hello` and `core.capabilities`; the decision applies to the iOS host profile only and is lifted by changing `HostProfile::ios`, once the budget has room for it |
+| MITM and modules | Surge's manual and the other public documentation of the scripts and module format Concord ports; where it says nothing, Concord decides and writes the decision, with its reason, under `## Tunables` with basis O | mihomo and sing-box are not references for MITM or modules. Product decision (O): an iOS Packet Tunnel runs MITM and scripts under lower limits, since its extension is killed at 50 MiB and the core there works to the 44 MiB budget at `crates/engine/src/host.rs:66`. A limit a profile sets above the host's is lowered with a warning, and work that would take the process past 32 MiB is left undone and named (`docs/usage.md`, MITM In An iOS Packet Tunnel) |
 
 ## Measured Receive References
 

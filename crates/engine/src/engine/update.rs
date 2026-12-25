@@ -173,6 +173,7 @@ impl Engine {
                 &self.shared.tunnel,
                 self.shared.proxy_tasks.tasks(),
                 &self.pressure,
+                &self.shared.host.resources,
             )
             .await?;
         if let Some(hooks) = self.mitm.script_hooks() {

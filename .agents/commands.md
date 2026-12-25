@@ -54,8 +54,7 @@ package, with a file outside the workspace (`go`, `clang`, a path dependency kep
 listed by its absolute name; a directory outside it, such
 as a Go `replace` pointing elsewhere, fails the run, since its listing is not dist's to walk. `<dir>`
 belongs to one run at a time, and a run whose old manifest was removed leaves no `dist.json` unless it completes (the manifest is renamed into
-place last). `--easytier` also builds the EasyTier library (which needs `protoc`), pins the core to it and lists it in
-`dist.json` under the same checks; without it the core loads no EasyTier library. A file already in `<dir>` is kept, with its modification time, only if it is a regular file with the staged file's bytes and, on Unix, its permissions; otherwise it is replaced. It remaps the home, workspace, cargo, target
+place last). A file already in `<dir>` is kept, with its modification time, only if it is a regular file with the staged file's bytes and, on Unix, its permissions; otherwise it is replaced. It remaps the home, workspace, cargo, target
 (`cargo metadata`'s target and build directories, as `/target`) and toolchain paths out of the binaries (`--remap <dir>=<name>` adds the host's own), defines `NDEBUG` for the C
 dependencies, and links the file `--macos-info-plist` names into the macOS executable. It tells the two build
 scripts what it asks for through one variable, `CONCORD_DIST_RELEASE`: set (to the plist's absolute path, or empty for
@@ -76,15 +75,19 @@ drops `/EHsc`.
 
 ## Test Scope
 
-Size every run to the change; no review round runs the full gate.
+Size every run to the change; none of the steps below runs the full gate.
 
-- While editing, run `cargo test -p <crate>` for the crates you changed, narrowed with `--test <file>` or a test name
-  where that covers the change; never `--workspace`.
-- Before each review round, run `cargo fmt --check`, then clippy and `cargo test` with `-p` for every changed crate,
-  every crate that depends on one, and `xtask`, whose source checks hold every change. Add each `cargo xtask` check the
-  change touches: `schema --check` for config or the API, `check-layers` and `cargo deny check` for a `Cargo.toml`.
-  Every round also runs `cargo xtask check-commits <base>..HEAD` and `cargo xtask check-comments <base>...HEAD`; the
-  latter diffs `dev...HEAD` when given no range (`rules.md`, Comments And Docs).
+- While editing and for each review round, run `cargo fmt --check`, then `cargo check` and clippy with `-p` for the
+  crates you changed; never `--workspace`. Write no new test and run none, except one or two related ones
+  (`cargo test -p <crate>` with `--test <file>` or a test name) where reading the code cannot settle a question. Make
+  an existing test that the change stops from compiling compile again in the same round.
+- A migration, or any other change that rewrites data a user already has, is tested as it is written.
+- Write the tests once the review has accepted the change and it is on top of its target branch. Then run, once, on
+  the final commit, `cargo fmt --check`, then clippy and `cargo test` with `-p` for every changed crate, every crate
+  that depends on one, and `xtask`, whose source checks hold every change. Add each `cargo xtask` check the change
+  touches: `schema --check` for config or the API, `check-layers` and `cargo deny check` for a `Cargo.toml`. This run
+  also takes `cargo xtask check-commits <base>..HEAD` and `cargo xtask check-comments <base>...HEAD`; the latter diffs
+  `dev...HEAD` when given no range (`rules.md`, Comments And Docs).
   A changed crate with default features also runs both with `--no-default-features`: the workspace build turns
   those features on, so only a crate built alone shows what they gate. xtask's `default_features` test holds this
   loop to the members that have them:
@@ -95,25 +98,30 @@ Size every run to the change; no review round runs the full gate.
     cargo test -p "$crate" --no-default-features
   done
   ```
-- No review round runs the full gate, the last one included, not even for a change to a shared base: the root
-  `Cargo.toml` and `Cargo.lock`, `rust-toolchain.toml`, `vendor/`, `crates/common`, `crates/platform` and
-  `crates/test-support`. Most of the workspace depends on those three crates, so `-p` names it anyway.
+- When that run fails, a repair that touches only tests reruns those tests. One that touches product code goes back to
+  review, and once accepted reruns only the tests it affects.
+- A test holds behaviour a user would notice, or a severe outcome: traffic that bypasses the proxy or takes the wrong
+  node, lost or damaged data, a leak, a crash or a hang. One behaviour gets one test, not one for each input, and no
+  test holds an internal detail.
+- The final run is not the full gate, not even for a change to a shared base: the root `Cargo.toml` and `Cargo.lock`,
+  `rust-toolchain.toml`, `vendor/`, `crates/common`, `crates/platform` and `crates/test-support`. Most of the workspace
+  depends on those three crates, so `-p` names it anyway.
 - The full gate guards `main`: CI runs it on every push to `main` and on every pull request, and a failure is repaired
   by a further change.
-- Run a test that only runs on another platform (a `cfg(target_os = ...)` test, the Windows tests) on a machine of
-  that platform; on the host, run only that platform's clippy.
+- In the final run, run a test that only runs on another platform (a `cfg(target_os = ...)` test, the Windows tests) on
+  a machine of that platform; on the host, run only that platform's clippy.
 - When a Linux container or VM gets the tree as an archive made on macOS, create it with `COPYFILE_DISABLE=1 tar` and
   extract with `tar -xm`. Otherwise the AppleDouble `._*` files break the golden tests and old mtimes make cargo reuse
   stale artifacts.
 
 ## The Full Gate
 
-`main` takes a commit only when the jobs of `.github/workflows/ci.yaml` pass; Test Scope says what a review round
-runs. Those jobs are the gate's command list: each runs with `--locked` and fails if it changed a tracked file, and
-`cargo xtask <command>` runs locally what a job runs as `cargo run --locked -p xtask -- <command>`. The weekly
-workflows beside it run what is too slow or too noisy for every change, and each can be started by hand; a
-`toolchain-drift.yaml` failure means bump `rust-toolchain.toml`, and `bench-smoke.yaml`'s numbers are not read. Run
-the clippy of every platform whose code the change touches.
+`main` takes a commit only when the jobs of `.github/workflows/ci.yaml` pass; Test Scope says what a change runs before
+that. Those jobs are the gate's command list: each runs with `--locked` and fails if it changed a tracked file, and
+`cargo xtask <command>` runs locally what a job runs as `cargo run --locked -p xtask -- <command>`. The weekly workflows
+beside it run what is too slow or too noisy for every change, and each can be started by hand; a `toolchain-drift.yaml`
+failure means bump `rust-toolchain.toml`, and `bench-smoke.yaml`'s numbers are not read. Run the clippy of every
+platform whose code the change touches.
 
 - `cargo test --workspace` also runs xtask's source checks, which `rules.md` describes where each rule lives; a
   failure says what to do. After adding or changing a tunable,
@@ -234,7 +242,7 @@ Run nothing else on the machine while a bench measures, and a full run only on a
   already passes 10 GB.
 - Build only what the step needs: `-p` the packages it uses, and for a release measurement `-p concord-desktop` or the
   binary measured. Clippy for another platform (the Android ABIs, Windows) covers the crates the change touches and
-  runs once per head sent for review.
+  runs once, on the final commit.
 - Keep debug builds small: `CARGO_INCREMENTAL=0` and `CARGO_PROFILE_DEV_DEBUG=line-tables-only`.
 - Check `du -sh target` before and after a round. Cargo keeps each compiled unit whole in
   `target/debug/build/<package>/<hash>/`, and a round of tests leaves several hashes of the same package; keep the

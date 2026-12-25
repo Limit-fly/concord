@@ -42,8 +42,6 @@ ignored = [
     "proc-macro2",
     "prost-build",
     "quote",
-    "reqwest",
-    "zip",
     "auto_impl",
     "pbjson",
     "serde",
@@ -254,6 +252,9 @@ version = "0.16.4"
 
 [build-dependencies.prost-types]
 version = "0.14.4"
+
+[build-dependencies.protox]
+version = "0.10.0"
 
 [build-dependencies.quote]
 version = "1"

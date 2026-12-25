@@ -67,11 +67,21 @@ impl Stage {
 pub struct ComposeError {
     pub stage: Stage,
     pub error: ConfigError,
+    /// The script needs more memory than this host lets it take.
+    pub over_memory: bool,
 }
 
 impl ComposeError {
+    fn at_script(error: ConfigError) -> ComposeError {
+        ComposeError::at(Stage::Script)(error)
+    }
+
     pub(crate) fn at(stage: Stage) -> impl FnOnce(ConfigError) -> ComposeError {
-        move |error| ComposeError { stage, error }
+        move |error| ComposeError {
+            stage,
+            error,
+            over_memory: false,
+        }
     }
 }
 
@@ -114,16 +124,29 @@ pub(crate) struct Reads<'a> {
     pub(crate) scope: &'a CallerScope,
     #[cfg(feature = "script")]
     pub(crate) keep: Option<&'a HomeDir>,
+    /// The most a script's heap may take.
+    #[cfg(feature = "script")]
+    pub(crate) heap: Option<usize>,
 }
 
 /// What `make` does with the files a recipe names read as the engine reads a caller's file in
 /// `home`, relative paths from there, and a script's output kept there.
-pub(crate) fn in_home<T>(home: &Arc<HomeDir>, make: impl FnOnce(&Reads<'_>) -> T) -> T {
+pub(crate) fn in_home<T>(
+    home: &Arc<HomeDir>,
+    #[cfg_attr(
+        not(feature = "script"),
+        expect(unused_variables, reason = "it bounds only a script")
+    )]
+    host: &crate::HostProfile,
+    make: impl FnOnce(&Reads<'_>) -> T,
+) -> T {
     let scope = CallerScope::embedded(Some(Arc::clone(home)), false);
     make(&Reads {
         scope: &scope,
         #[cfg(feature = "script")]
         keep: Some(home),
+        #[cfg(feature = "script")]
+        heap: host.resources.profile_script_heap,
     })
 }
 
@@ -172,9 +195,10 @@ impl crate::Engine {
             .home()
             .ok_or_else(|| Failure::core("the engine is not initialized"))?;
         let recipe = recipe.relative_to(home.root());
+        let host = self.shared.host.clone();
         on_parse_stack(move || {
-            let made =
-                in_home(&home, |reads| compose(reads, &recipe, None)).map_err(Failure::Compose)?;
+            let made = in_home(&home, &host, |reads| compose(reads, &recipe, None))
+                .map_err(Failure::Compose)?;
             let projection = concord_config::compose::project(&made.document, &sections);
             let document = whole.then(|| preview_yaml(&made.document));
             let digest = match concord_config::RawConfig::from_document(made.document) {
@@ -244,8 +268,10 @@ pub(crate) fn compose(
     let mut report = ComposeReport::default();
     if let Some(script) = &recipe.script {
         let source = Sha256::digest(bytes);
-        document = scripted(reads, recipe, script, document, &source)
-            .map_err(|err| ComposeError::at(Stage::Script)(err.with_path("/script")))?;
+        document = scripted(reads, recipe, script, document, &source).map_err(|mut err| {
+            err.error = err.error.with_path("/script");
+            err
+        })?;
     }
     let losses = restrict_source(&mut document.root, &recipe.source, &mut report);
     if let Some(dir) = &recipe.providers {
@@ -266,10 +292,11 @@ fn scripted(
     script: &str,
     document: ParsedDocument,
     source: &[u8],
-) -> Result<ParsedDocument, ConfigError> {
+) -> Result<ParsedDocument, ComposeError> {
     use concord_config::compose::{script_input, script_output};
+    let failed = ComposeError::at_script;
     let code = HomeDir::read_scoped(reads.scope, script, PROFILE_FILE_LIMIT)
-        .map_err(|err| open(script, err))?;
+        .map_err(|err| failed(open(script, err)))?;
     let key = cache_key(source, &code);
     let slot = cache_slot(&recipe.source.path);
     let home = reads.keep;
@@ -279,14 +306,24 @@ fn scripted(
             None => Ok(document),
         };
     }
-    let input = script_input(&document)?;
-    let output = concord_mitm::run_profile_script(script, &code, &input)
-        .map_err(|err| ConfigError::new(err.0))?;
+    let input = script_input(&document).map_err(failed)?;
+    let output =
+        concord_mitm::run_profile_script(script, &code, &input, reads.heap).map_err(|err| {
+            ComposeError {
+                over_memory: reads.heap.is_some()
+                    && matches!(err, concord_mitm::ProfileScriptError::OutOfMemory(_)),
+                ..failed(ConfigError::new(err.to_string()))
+            }
+        })?;
     drop(input);
     if let Some(home) = home {
         store(home, &slot, &key, output.as_deref());
     }
-    let made = output.as_deref().map(script_output).transpose()?;
+    let made = output
+        .as_deref()
+        .map(script_output)
+        .transpose()
+        .map_err(failed)?;
     Ok(made.unwrap_or(document))
 }
 
@@ -297,8 +334,9 @@ fn scripted(
     _: &str,
     _: ParsedDocument,
     _: &[u8],
-) -> Result<ParsedDocument, ConfigError> {
-    Err(ConfigError::new("this build of the core runs no scripts"))
+) -> Result<ParsedDocument, ComposeError> {
+    let error = ConfigError::new("this build of the core runs no scripts");
+    Err(ComposeError::at_script(error))
 }
 
 pub(crate) fn hex(bytes: &[u8]) -> String {

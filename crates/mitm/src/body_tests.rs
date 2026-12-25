@@ -690,7 +690,10 @@ fn an_append_past_the_cap_changes_nothing() {
     let pool = BodyPool::new(64);
     let mut lease = BodyLease::empty(pool.clone());
     let mut buf = Vec::new();
-    assert!(!append(&mut buf, b"12345", 4, 0, &mut lease));
+    assert_eq!(
+        append(&mut buf, b"12345", 4, 0, &mut lease),
+        Err(Shortage::Size)
+    );
     assert_eq!((buf.capacity(), pool.used()), (0, 0));
 }
 
@@ -964,4 +967,14 @@ async fn a_second_read_replays_the_prefix_then_the_frame_it_has_no_room_for() {
     assert_eq!(pool.used(), 0, "released before the overflow frame");
     assert!(body.frame().await.is_none());
     assert_eq!(pool.used(), 0);
+}
+
+#[tokio::test]
+async fn a_body_left_open_says_whether_the_limit_or_the_pool_stopped_it() {
+    for (pool, limit, why) in [(64, 4, Shortage::Size), (4, 64, Shortage::Bodies)] {
+        let stream = full(Bytes::from_static(b"12345678"));
+        let mut body = ExchangeBody::open(stream, None, test_lease(pool));
+        body.read_whole(Coding::Identity, limit).await.unwrap();
+        assert_eq!(body.shortage(), why);
+    }
 }

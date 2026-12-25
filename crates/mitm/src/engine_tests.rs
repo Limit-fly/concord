@@ -1337,6 +1337,22 @@ async fn plain_http_to_an_unlisted_host_is_not_peeked_without_a_rule() {
 }
 
 #[tokio::test]
+async fn a_ca_another_process_wrote_is_used_once_the_host_asks_for_it() {
+    let (_server, mut rig) = rig(api_or_echo(), true, &["http/1.1"]).await;
+    rig.config(decrypting(json!({}))).await;
+    let old = rig.mitm.authority().current().unwrap();
+    let written = crate::ca::generate_ca(rig.mitm.authority().home()).unwrap();
+    assert!(Arc::ptr_eq(&old, &rig.mitm.authority().current().unwrap()));
+
+    let asked = rig.mitm.certificate().unwrap().unwrap();
+    assert_eq!(asked.fingerprint, written.fingerprint());
+    assert!(old.retired().is_cancelled());
+    let (_, pem) = x509_parser::pem::parse_x509_pem(asked.pem.as_bytes()).unwrap();
+    rig.root = rustls::pki_types::CertificateDer::from(pem.contents);
+    rig.client().await.get("/").await;
+}
+
+#[tokio::test]
 async fn the_certificate_cache_follows_the_limit() {
     let (_server, rig) = rig(api_or_echo(), true, &["http/1.1"]).await;
     rig.config(
@@ -1994,15 +2010,18 @@ async fn a_body_holding_budget_does_not_queue_for_more() {
     );
     let before = tokio::time::Instant::now();
     let refused = session
-        .top_up_body_lease(
-            &mut lease,
-            "example.test",
-            crate::body::Coding::Identity,
-            Some(64),
-            1024,
-        )
+        .top_up_body_lease(&mut lease, crate::body::Coding::Identity, Some(64), 1024)
         .await;
-    assert_eq!((refused, lease.accounted()), (false, 8));
+    assert_eq!(
+        (refused, lease.accounted()),
+        (Err(crate::shortage::Shortage::Bodies), 8)
+    );
+    let mut empty = lease.sibling();
+    let past_the_pool = i64::try_from(pool.limit()).unwrap() + 1;
+    let refused = session
+        .top_up_body_lease(&mut empty, crate::body::Coding::Gzip, None, past_the_pool)
+        .await;
+    assert_eq!(refused, Err(crate::shortage::Shortage::Size));
     assert_eq!(before.elapsed(), Duration::ZERO);
 }
 

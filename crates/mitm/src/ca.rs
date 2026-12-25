@@ -996,9 +996,12 @@ mod tests {
     #[test]
     fn the_authority_keeps_the_ca_it_reads_again_and_retires_a_replaced_one() {
         let (_dir, home) = home();
-        let authority = Authority::new(home);
+        let authority = Authority::new(home.clone());
         assert!(matches!(authority.current(), Err(CaError::Missing)));
-        let first = authority.renew().unwrap();
+        let written = generate_ca(&home).unwrap();
+        assert!(matches!(authority.current(), Err(CaError::Missing)));
+        let first = authority.reload().unwrap();
+        assert_eq!(first.fingerprint(), written.fingerprint());
         let again = authority.reload().unwrap();
         assert!(Arc::ptr_eq(&first, &again));
         assert!(!first.retired().is_cancelled());

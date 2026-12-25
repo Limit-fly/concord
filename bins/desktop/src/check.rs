@@ -55,6 +55,8 @@ pub async fn run(options: Options) -> ExitCode {
         } else {
             concord_engine::Platform::TARGET
         },
+        script_heap: None,
+        mitm: None,
     };
     let checked = match options.document {
         true => check_document(scope, options.config, context)

@@ -3026,6 +3026,8 @@ async fn mitm_starts_on_its_default_limits_and_rejects_invalid_ones() {
         })
     });
     let mitm = Mitm::new(MitmEnv {
+        ceilings: None,
+        memory: None,
         home: Arc::new(HomeDir::new(home.path())),
         trust: TrustStore::new(&[], Vec::new()),
         dialer: TestDialer::new(server.addr),
@@ -3073,6 +3075,7 @@ async fn mitm_starts_on_its_default_limits_and_rejects_invalid_ones() {
         script_memory: 480 << 20,
         capture_entries: 2000,
         capture_bytes: 64 << 20,
+        script_body: 80 << 20,
     };
     assert_eq!(mitm.engine().unwrap().core.config.limits, expected);
 
@@ -3232,6 +3235,8 @@ async fn committed_background_compile_queues_behind_busy_slot_and_installs_after
         tokio_util::sync::CancellationToken::new(),
     );
     let mitm = Arc::new(Mitm::new(MitmEnv {
+        ceilings: None,
+        memory: None,
         home,
         trust: TrustStore::new(&[], Vec::new()),
         dialer: TestDialer::new(server.addr),
@@ -3431,6 +3436,8 @@ async fn cancelled_compile_does_not_pollute_program_cache_or_overwrite_newer_gen
     let finished = Arc::new(tokio::sync::Notify::new());
     let initial_trust = TrustStore::new(&[], Vec::new());
     let mitm = Arc::new(Mitm::new(MitmEnv {
+        ceilings: None,
+        memory: None,
         home,
         trust: initial_trust.clone(),
         dialer: TestDialer::new(server.addr),
@@ -3807,6 +3814,8 @@ async fn wire_overflow_bypasses_noop_scripts_and_preserves_h1_h2_framing_trailer
     let dialer = TestDialer::new(h1_addr);
     dialer.route("h2origin.test", h2_server.addr);
     let mitm = Mitm::new(MitmEnv {
+        ceilings: None,
+        memory: None,
         home,
         trust: TrustStore::new(&[], Vec::new()),
         dialer,

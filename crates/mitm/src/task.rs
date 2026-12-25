@@ -15,6 +15,7 @@ use crate::engine::{Core, MitmEngine};
 use crate::script::{
     ScriptDial, ScriptError, ScriptEvent, ScriptInvocation, ScriptKind, ScriptResult,
 };
+use crate::shortage::Unrun;
 
 /// The schedule reads the wall clock at least this often, because timers run
 /// on the monotonic clock, which stops while the device sleeps.
@@ -234,7 +235,7 @@ async fn run_task(
     let registered = {
         let mut inner = lock(&tasks.inner);
         core.check_script_pressure(script.kind)
-            .map_err(|reason| ScriptError(reason.into()))?;
+            .map_err(|why| ScriptError::from(Unrun::Short(why)))?;
         inner.running.insert(index)
     };
     if !registered {
@@ -257,7 +258,8 @@ async fn run_task(
     let result = core
         .invoke(script, invocation)
         .await
-        .map(|(result, _)| result);
+        .map(|(result, _)| result)
+        .map_err(ScriptError::from);
     if let Err(err) = &result {
         tracing::warn!("[MITM] script {}: {err}", script.name);
     }

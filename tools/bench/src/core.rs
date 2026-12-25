@@ -126,15 +126,10 @@ impl CoreSpec {
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let binary = dir.join(name);
         std::fs::write(&binary, &bytes).map_err(|e| e.to_string())?;
-        for file in [
-            concord_tsnet::LIBRARY_NAME,
-            concord_easytier_host::LIBRARY_NAME,
-        ] {
-            let library = path.with_file_name(file);
-            if kind == Kind::Concord && library.exists() {
-                std::fs::copy(&library, dir.join(file))
-                    .map_err(|e| format!("{}: {e}", library.display()))?;
-            }
+        let library = path.with_file_name(concord_tsnet::LIBRARY_NAME);
+        if kind == Kind::Concord && library.exists() {
+            std::fs::copy(&library, dir.join(concord_tsnet::LIBRARY_NAME))
+                .map_err(|e| format!("{}: {e}", library.display()))?;
         }
         #[cfg(unix)]
         {

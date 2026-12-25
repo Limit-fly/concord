@@ -61,16 +61,17 @@ functions above, those of its `listen` feature (In Another Process Of The App) a
 
 | Function | Purpose |
 |---|---|
-| `concord_start(options)` | Build the core, once per process. `ConcordIosOptions` sets the runtime's worker threads (2 by default) and the memory watchdog's limit and safety margin (44 MiB and 6 MiB by default, under the 50 MiB at which iOS kills the extension); a zero field or a null pointer keeps the default |
+| `concord_start(options)` | Build the core, once per process. `ConcordIosOptions` sets the runtime's worker threads (2 by default) and the memory watchdog's limit and safety margin (44 MiB and 6 MiB by default, under the 50 MiB at which iOS kills the extension), and with `in_app` that the core runs in the app; a zero field or a null pointer keeps the default |
 | `concord_memory_pressure(level)` | Pass on the extension's memory pressure source, as `core.setPressure` takes it: 0 none, 2 warning, 3 critical |
 
 There is no `protect` callback: an extension's own sockets never enter its tunnel. The system resolver is the tunnel's
 while it is up, so the host sends the network's DNS servers with `network.update`. Lines that cannot reach a session's
 `log.watch` go to unified logging.
 
-The library is built without the script engine (`concord-engine`'s `script` feature), so the scripts of a profile do
-not run, and the iOS host profile applies a profile's `mitm` section as off. Build it on its own, `cargo build --release --target aarch64-apple-ios -p concord-ios`: Cargo
-unifies the features of one build, and another binary in the same build turns the engine back on.
+MITM and scripts run in the extension under the limits of the iOS host profile (`docs/usage.md`, MITM In An iOS Packet
+Tunnel). Build the library with `cargo build --release --target aarch64-apple-ios -p concord-ios`. It allocates with
+jemalloc, set to give freed pages back at once: those the system allocator keeps for reuse leave the extension's
+footprint, then count again when the system compresses its memory.
 
 ## Settings An Extension Cannot Carry Out
 
@@ -106,6 +107,16 @@ not wait for its old connection to die, and a session ending does not stop the c
 finished the handshake within `concord_ipc::HANDSHAKE_TIMEOUT` is closed. A core listens on one socket, once: stopping
 is part of ending the core, the next tunnel is a new extension process, and a `concord_listen` after
 `concord_listen_stop` is refused.
+
+An app that also runs a core of its own over the extension's home shares its MITM CA, under two rules:
+
+- Only one of the two cores generates it; no lock between them stops the other.
+- Once `mitm.generateCertificate` has returned, and not before, the host asks the other core for `mitm.certificate`,
+  which reads the files again. Asked while they are being written, that core drops the CA it had and decrypts nothing
+  until it is asked again.
+
+Besides that, a core reads the files when it first needs the CA and when a config names a CA fingerprint other than the
+one it holds. A config without a fingerprint never makes it read them again.
 
 ## Session
 
@@ -189,6 +200,11 @@ default when it has none. The result of an apply gives `compose`, what the recip
 dropped, and under a host `digest`, the SHA-256 of the profile it saved, the same for the same profile. A script's
 output is kept under `<home>/cache/compose/`, one file per source, and used again while the source, the script and
 the core's build are the same. Each apply enforces the current source permissions on that output.
+Where the host profile bounds the script's heap (iOS, 16 MiB), a `compose` apply whose script needs more is rejected,
+but one made while no config is in force runs the apply the home saved last as accepted, if there is one, as a `replay`
+would: it succeeds with the warning `compose_script`, answers no `digest`, and saves nothing. A core started in the app
+with `in_app` has no such bound: `profile.preview` of the recipe there, with the home, the paths and the build of the
+extension's core, keeps the output, and the extension's apply uses it without running the script.
 A build sets `CONCORD_BUILD_ID` to tell its builds of one version apart. `profile.preview` gives the `digest` an apply of the recipe would answer while its files stay as they are, and
 none while the profile it makes does not read; with `document: true` it also returns the whole profile as YAML, and
 refuses one that does not read with `reason` `compose_load`. The digest covers the profile's text only, not the recipe,

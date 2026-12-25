@@ -151,6 +151,8 @@ async fn per_exchange(body: usize, rules: serde_json::Value) -> Counts {
     let home = tempfile::tempdir().unwrap();
     let tasks = Tasks::current(Default::default(), Default::default());
     let mitm = Mitm::new(MitmEnv {
+        ceilings: None,
+        memory: None,
         home: Arc::new(HomeDir::new(home.path())),
         trust: TrustStore::new(&[], Vec::new()),
         dialer: Arc::new(Origin(response.into())),

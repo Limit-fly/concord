@@ -1,6 +1,6 @@
 //! A node's runs. The first use starts one, a run that ends is replaced after mihomo's backoff,
-//! and the outbound going away stops the last. A run is replaced only once the library has
-//! confirmed the previous one stopped.
+//! and the outbound going away stops the last. A run is replaced only once the previous one has
+//! stopped.
 
 use std::io;
 use std::net::Ipv4Addr;
@@ -10,11 +10,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use concord_common::{CoreError, DialCx, Tasks};
-use concord_easytier_host::Library;
 use concord_platform::HomeDir;
 use tokio::sync::{Notify, watch};
 use tokio::time::{sleep, timeout};
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
 use super::generation::{Generation, Phase};
 use super::underlay::Reach;
@@ -41,21 +41,19 @@ pub(super) struct Spec {
 
 impl Spec {
     /// mihomo keeps the instance id in `state-dir`, so peers see the same node after a restart.
-    fn load_id(&self) -> Option<[u8; 16]> {
+    pub(super) fn load_id(&self) -> Option<Uuid> {
         let (home, dir) = self.state.as_ref()?;
         let bytes = home.read_bounded(dir.join(INSTANCE_ID_FILE), 128).ok()?;
         let text = std::str::from_utf8(&bytes).ok()?;
-        uuid::Uuid::parse_str(text.trim())
-            .ok()
-            .map(uuid::Uuid::into_bytes)
+        Uuid::parse_str(text.trim()).ok()
     }
 
-    fn save_id(&self, id: [u8; 16]) -> io::Result<()> {
+    fn save_id(&self, id: Uuid) -> io::Result<()> {
         let Some((home, dir)) = &self.state else {
             return Ok(());
         };
         home.create_dir_all(dir)?;
-        let text = format!("{}\n", uuid::Uuid::from_bytes(id));
+        let text = format!("{id}\n");
         home.write_private(dir.join(INSTANCE_ID_FILE), text.as_bytes())
     }
 }
@@ -143,21 +141,6 @@ enum Outcome {
 }
 
 async fn run(shared: Arc<Shared>) {
-    let library = match shared.spec.tasks.spawn_blocking(Library::get).await {
-        Ok(Ok(library)) => library,
-        Ok(Err(err)) => {
-            shared
-                .state
-                .send_replace(State::Broken(Arc::from(err.to_string())));
-            return;
-        }
-        Err(err) => {
-            shared
-                .state
-                .send_replace(State::Broken(Arc::from(err.to_string())));
-            return;
-        }
-    };
     let spec = &shared.spec;
     let name = spec.egress.name().clone();
     let Some(env) = spec.underlay.env() else {
@@ -172,46 +155,17 @@ async fn run(shared: Arc<Shared>) {
     ));
     let mut backoff = MIN_BACKOFF;
     loop {
-        let unstarted = library.instance();
-        let (generation, from_stack) = Generation::new(
-            unstarted.notifier(),
-            reach.clone(),
-            spec.mtu,
-            spec.buffers,
-            spec.ipv4,
-            &spec.tasks,
-        );
-        let (toml, id, host) = (spec.toml.clone(), spec.load_id(), generation.clone());
-        let started = spec
-            .tasks
-            .spawn_blocking(move || unstarted.start(&toml, id, host))
-            .await;
-        let outcome = match started
-            .map_err(|err| err.to_string())
-            .and_then(|started| started.map_err(|err| err.to_string()))
-        {
-            Err(why) => {
-                generation.revoke();
-                tracing::warn!("[EasyTier]({name}) start failed: {why}");
-                shared.state.send_replace(State::Down(Arc::from(why)));
-                Outcome::Ended { ran: false }
-            }
-            Ok(instance) => {
-                generation.attach(from_stack);
-                let outcome = watch_run(&shared, &generation).await;
-                // easytier-core's stop talks to its peers and waits for its sockets to close, so
-                // the run keeps them until it returns, as mihomo closes its host second.
-                let stopped = spec.tasks.spawn_blocking(move || instance.stop()).await;
-                generation.revoke();
-                if !matches!(stopped, Ok(Ok(()))) {
-                    let why = "the EasyTier library could not stop this node; restart Concord to use it again";
-                    tracing::error!("[EasyTier]({name}) {why}");
-                    shared.state.send_replace(State::Broken(Arc::from(why)));
-                    return;
-                }
-                outcome
-            }
-        };
+        let generation = Generation::start(reach.clone(), spec);
+        let outcome = watch_run(&shared, &generation).await;
+        // As mihomo closes its host second.
+        let stopped = generation.stop().await;
+        generation.revoke();
+        if !stopped {
+            let why = "this EasyTier node could not be stopped; restart Concord to use it again";
+            tracing::error!("[EasyTier]({name}) {why}");
+            shared.state.send_replace(State::Broken(Arc::from(why)));
+            return;
+        }
         match outcome {
             Outcome::Closed => return,
             Outcome::Relink => {

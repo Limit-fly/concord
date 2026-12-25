@@ -681,9 +681,9 @@ async fn prepared_ca_does_not_revert_concurrent_certificate_rotation() {
     let outcome = rig.mitm.commit(prepared, tasks.clone());
     assert!(outcome.errors.is_empty());
 
-    let current_info = rig.mitm.certificate().unwrap().expect("CA B still active");
     assert_eq!(
-        current_info.fingerprint, ca_b.fingerprint,
+        rig.mitm.authority().current().unwrap().fingerprint(),
+        ca_b.fingerprint,
         "host certificate must stay B after committing stale PreparedCa"
     );
     assert!(
@@ -692,10 +692,6 @@ async fn prepared_ca_does_not_revert_concurrent_certificate_rotation() {
     );
     let issued_pem = rig.mitm.issue_certificate("example.test").unwrap();
     assert!(issued_pem.contains("BEGIN CERTIFICATE"));
-    assert_eq!(
-        rig.mitm.authority().current().unwrap().fingerprint(),
-        ca_b.fingerprint
-    );
 
     // Re-apply without pinned fingerprint and confirm MitmEngine::authority() serves CA B.
     let raw_unpinned: RawConfig = serde_json::from_value(json!({
@@ -761,7 +757,7 @@ async fn jq_slots_shared_across_production_reloads_and_enforces_tightened_limit(
     )
     .await
     .expect("the caller stops waiting at its budget");
-    assert!(timed.is_none());
+    assert_eq!(timed.err(), Some(crate::shortage::Shortage::Time));
     tokio::time::timeout(Duration::from_secs(10), entered)
         .await
         .expect("gen 1's jq thread reached its work")

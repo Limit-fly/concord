@@ -15,7 +15,7 @@ doctest = false
 [dependencies]
 concord-common = { workspace = true, features = ["io"] }
 concord-embed = { workspace = true }
-concord-engine = { workspace = true }
+concord-engine = { workspace = true, features = ["script"] }
 concord-ffi = { workspace = true }
 concord-platform = { workspace = true }
 async-trait = { workspace = true }
@@ -30,6 +30,7 @@ libc = { workspace = true }
 # into the other hosts' libraries in a workspace build.
 [target.'cfg(target_os = "ios")'.dependencies]
 concord-ffi = { workspace = true, features = ["listen"] }
+tikv-jemallocator = { workspace = true }
 
 [dev-dependencies]
 concord-common = { workspace = true, features = ["io", "testing"] }

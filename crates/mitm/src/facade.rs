@@ -20,10 +20,11 @@ use crate::config::{
 use crate::cron::LocalClock;
 use crate::engine::{MitmEngine, Shared};
 use crate::leave::{HostPin, Section};
-use crate::limits::{JQ_MEMORY, JqGate, Limits, Pressure, ScriptPool};
+use crate::limits::{HostCeilings, JQ_MEMORY, JqGate, Limits, Pressure, ScriptPool};
 use crate::module_view::{ModuleView, view_module};
 use crate::rules::{Pins, PreparedResources};
 use crate::script::{EVENT_ENGINE_STARTED, EVENT_PROFILE_RELOADED, ScriptHost, ScriptRuntime};
+use crate::shortage::Room;
 use crate::task::{ScriptOutput, ScriptRunError};
 
 /// Input to the single [`Mitm::prepare`] transition path. Construct via [`PrepareTarget::from_def`]
@@ -67,6 +68,9 @@ pub struct MitmEnv {
     pub dialer: Arc<dyn UpstreamDialer>,
     pub clock: Arc<dyn LocalClock>,
     pub runtime: Option<Arc<dyn ScriptRuntime>>,
+    pub ceilings: Option<HostCeilings>,
+    /// Scripts and body rewrites run only where what they need keeps the process below this.
+    pub memory: Option<u64>,
     /// Where scripts' notifications go.
     pub events: Arc<dyn EventSink>,
     /// Where the engines of the sections committed before the next `commit` run.
@@ -141,6 +145,7 @@ pub struct Mitm {
     #[cfg(feature = "script")]
     quickjs: Option<Arc<crate::quickjs::QuickJs>>,
     shared: Arc<Shared>,
+    ceilings: Option<HostCeilings>,
     state: Mutex<State>,
     current: Arc<ArcSwapOption<MitmEngine>>,
 }
@@ -251,6 +256,7 @@ impl Mitm {
 
     pub fn new(env: MitmEnv) -> Mitm {
         let trust = Arc::new(ArcSwap::new(env.trust));
+        let ceilings = env.ceilings;
         let defaults = Limits::defaults();
         let script_pool =
             ScriptPool::new(defaults.script_memory as usize, defaults.script_concurrency);
@@ -258,13 +264,18 @@ impl Mitm {
         let quickjs = env
             .runtime
             .is_none()
-            .then(|| crate::quickjs::QuickJs::new(env.home.clone(), trust.clone()));
+            .then(|| crate::quickjs::QuickJs::new(env.home.clone(), trust.clone(), ceilings));
         #[cfg(feature = "script")]
         let runtime = env
             .runtime
             .or_else(|| quickjs.clone().map(|js| js as Arc<dyn ScriptRuntime>));
         #[cfg(not(feature = "script"))]
         let runtime = env.runtime;
+        let room = Room::new(env.memory);
+        let jq = match ceilings {
+            Some(_) => JqGate::sharing(script_pool.slots(), JQ_MEMORY, room.clone()),
+            None => JqGate::new(defaults.script_concurrency, JQ_MEMORY),
+        };
         let pressure = Arc::new(Pressure::default());
         let shared = Arc::new(Shared {
             authority: Arc::new(Authority::new(env.home)),
@@ -276,7 +287,9 @@ impl Mitm {
             clock: env.clock,
             events: env.events,
             script_pool,
-            jq: JqGate::new(defaults.script_concurrency, JQ_MEMORY),
+            jq,
+            room,
+            upstream_windows: ceilings.map(|ceilings| ceilings.upstream_windows),
             bodies: crate::body_pool::BodyPool::new(
                 usize::try_from(defaults.body_buffer).unwrap_or(1),
             ),
@@ -285,6 +298,7 @@ impl Mitm {
             #[cfg(feature = "script")]
             quickjs,
             shared,
+            ceilings,
             state: Mutex::default(),
             current: Arc::new(ArcSwapOption::empty()),
         }
@@ -318,6 +332,7 @@ impl Mitm {
                 self.shared.authority.resources_dir(),
             ),
             scripts: self.shared.scripts.clone(),
+            ceilings: self.ceilings,
         }
     }
 
@@ -335,7 +350,7 @@ impl Mitm {
     }
 
     pub fn certificate(&self) -> Result<Option<CertificateInfo>, CaError> {
-        match self.shared.authority.current() {
+        match self.shared.authority.reload() {
             Ok(ca) => Ok(Some(ca.info())),
             Err(CaError::Missing) => Ok(None),
             Err(err) => Err(err),

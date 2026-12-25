@@ -38,6 +38,9 @@ mod script;
 mod script_tests;
 mod session;
 mod session_script;
+mod shortage;
+#[cfg(test)]
+mod shortage_tests;
 mod sources;
 mod target;
 mod task;
@@ -61,14 +64,14 @@ pub use facade::{
     PreparedMitm,
 };
 pub use limits::{
-    LimitError, Limits, PRESSURE_NO_BODIES, PRESSURE_NO_SCRIPTS, PRESSURE_NONE, PRESSURE_RELAY,
-    RawLimits, resolve_limits,
+    HostCeilings, LimitError, Limits, Lowered, PRESSURE_NO_BODIES, PRESSURE_NO_SCRIPTS,
+    PRESSURE_NONE, PRESSURE_RELAY, RawLimits, resolve_limits,
 };
 pub use module_view::{IgnoredView, ModuleView, RuleView};
 #[cfg(feature = "script")]
 pub use quickjs::QuickJs;
 #[cfg(feature = "script")]
-pub use quickjs::profile::run_profile_script;
+pub use quickjs::profile::{ProfileScriptError, run_profile_script};
 pub use rules::{PinKey, PinRead, Pins};
 pub use script::{
     CompileError, ConsoleSink, EVENT_ENGINE_STARTED, EVENT_NETWORK_CHANGED, EVENT_PROFILE_RELOADED,

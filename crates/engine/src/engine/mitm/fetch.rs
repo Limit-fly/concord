@@ -251,7 +251,7 @@ impl ResourceStore {
     /// Caller holds `gate`. An answer to a request older than the one already published for its
     /// URL is dropped. Content that brings an error the profile in force lacks changes
     /// neither the index nor the engine; its files keep their content names, no index entry
-    /// naming them, until the next open.
+    /// naming them, until the next run's first apply.
     async fn publish(
         self: &Arc<Self>,
         job: &RefreshJob,

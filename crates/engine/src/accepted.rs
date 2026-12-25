@@ -599,6 +599,14 @@ pub(crate) fn read_body(home: &Arc<HomeDir>, body: &BodyRef) -> Result<Loaded, U
     })
 }
 
+/// Whether `home` keeps an apply that was accepted, whole.
+pub(crate) fn holds_accepted(home: &Arc<HomeDir>) -> bool {
+    read_header(home).is_ok_and(|header| {
+        let body = header.body.as_ref();
+        header.outcome == Saved::Accepted && body.is_some_and(|body| read_body(home, body).is_ok())
+    })
+}
+
 /// The profile section of `body`, for a lookup that is not a replay.
 pub(crate) fn read_profile_section(home: &HomeDir, body: &BodyRef) -> Result<Vec<u8>, Failure> {
     let (mut file, relative) = open_body(home, body).map_err(Unreadable::failure)?;

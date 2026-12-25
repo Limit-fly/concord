@@ -243,7 +243,7 @@ async fn small_known_length_concurrent_growth_and_chained_overflow_and_timeout_l
     )
     .await
     .expect("the caller stops waiting at its budget");
-    assert!(timed.is_none());
+    assert_eq!(timed.err(), Some(Shortage::Time));
     tokio::time::timeout(Duration::from_secs(10), entered)
         .await
         .expect("the jq thread reached its work")
@@ -276,7 +276,7 @@ async fn small_known_length_concurrent_growth_and_chained_overflow_and_timeout_l
     )
     .await;
     assert!(
-        busy.is_none(),
+        busy.is_err(),
         "second jq rewrite must bypass when jq_slots are saturated"
     );
 
@@ -388,7 +388,7 @@ async fn an_overflow_frame_keeps_its_charge_after_eof() {
     )
     .await
     .unwrap();
-    assert!(!rewritten);
+    assert_eq!(rewritten, Rewrite::Undone(Shortage::Size));
     assert!(matches!(body.state, BodyState::Sealed(_)));
     assert_eq!(
         pool.used(),
@@ -455,7 +455,7 @@ async fn timeout_frame_keeps_its_charge() {
     .await
     .expect("the caller stops waiting at its budget")
     .unwrap();
-    assert!(!rewritten);
+    assert_eq!(rewritten, Rewrite::Undone(Shortage::Time));
     assert!(matches!(tbody.state, BodyState::Sealed(_)));
     assert_eq!(tracker.len(), 1, "the timed-out rewrite has yet to run");
     drop(release);
@@ -511,7 +511,7 @@ async fn an_unchanged_body_returns_its_charge_when_discarded() {
     )
     .await
     .unwrap();
-    assert!(!rewritten);
+    assert_eq!(rewritten, Rewrite::Kept);
     match &ubody.state {
         BodyState::Whole {
             content: Content::Plain(data),
@@ -645,7 +645,7 @@ async fn body_lease_accounting_and_multiframe_rewritten_without_precopy() {
     )
     .await
     .unwrap();
-    assert!(rewritten);
+    assert_eq!(rewritten, Rewrite::Changed);
     let BodyState::Whole {
         content: Content::Plain(data),
         ..
@@ -742,7 +742,7 @@ fn body_lease_rejects_cross_pool_permit() {
 async fn first_field(
     jq: &crate::limits::JqGate,
     budget: Duration,
-) -> Option<(RewriteOutcome, BodyLease)> {
+) -> Result<(RewriteOutcome, BodyLease), Shortage> {
     let tasks = concord_common::Tasks::current(
         tokio_util::task::TaskTracker::new(),
         tokio_util::sync::CancellationToken::new(),
@@ -763,8 +763,9 @@ async fn first_field(
 async fn a_jq_rewrite_waits_for_room_for_its_parse_tree() {
     let jq = crate::limits::JqGate::new(2, 1 << 20);
     let all = jq.memory.try_acquire(1 << 20).unwrap();
-    assert!(
-        first_field(&jq, Duration::from_millis(20)).await.is_none(),
+    assert_eq!(
+        first_field(&jq, Duration::from_millis(20)).await.err(),
+        Some(Shortage::Turn),
         "with no room the body goes on as it came"
     );
     assert_eq!(jq.slots.used(), 0, "giving up frees the slot");
@@ -776,14 +777,14 @@ async fn a_jq_rewrite_waits_for_room_for_its_parse_tree() {
     drop(all);
     assert!(matches!(
         waiting.await,
-        Some((RewriteOutcome::Rewritten(_), _))
+        Ok((RewriteOutcome::Rewritten(_), _))
     ));
 
     let smaller_than_the_tree = crate::limits::JqGate::new(2, 16);
     assert!(
         matches!(
             first_field(&smaller_than_the_tree, Duration::from_secs(10)).await,
-            Some((RewriteOutcome::Rewritten(_), _))
+            Ok((RewriteOutcome::Rewritten(_), _))
         ),
         "a tree larger than the whole quota runs alone"
     );
@@ -883,7 +884,7 @@ async fn an_overflow_of_a_joined_body_sends_the_allocation_it_was_read_into() {
     )
     .await
     .unwrap();
-    assert!(!rewritten);
+    assert_eq!(rewritten, Rewrite::Undone(Shortage::Size));
     assert!(matches!(body.state, BodyState::Sealed(_)));
     let mut sent = body.into_body(&HeaderMap::new());
     let frame = sent.frame().await.unwrap().unwrap().into_data().unwrap();

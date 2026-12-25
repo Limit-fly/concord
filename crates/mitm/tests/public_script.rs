@@ -38,7 +38,7 @@ fn invocation(body: usize) -> ScriptInvocation {
 async fn a_public_run_takes_a_body_within_one_script_slot_only() {
     let home = tempfile::tempdir().unwrap();
     let trust = Arc::new(ArcSwap::new(TrustStore::new(&[], Vec::new())));
-    let runtime = QuickJs::new(Arc::new(HomeDir::new(home.path())), trust);
+    let runtime = QuickJs::new(Arc::new(HomeDir::new(home.path())), trust, None);
     let program = runtime.compile("t", b"$done({})", 0).unwrap();
     program.run(invocation(3000)).await.unwrap();
     let limits = Limits::defaults();

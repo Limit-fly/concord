@@ -81,13 +81,13 @@ mod tests {
             reply["result"]["platform"]["capabilities"],
             json!(["tun.inherited"])
         );
-        assert_eq!(reply["result"]["features"]["mitm"], false);
+        assert_eq!(reply["result"]["features"]["mitm"], true);
         let capabilities = json!({"id": 2, "method": "core.capabilities", "params": {}});
         assert!(hub.send(session, capabilities.to_string().as_bytes()));
         let reply: Value =
             serde_json::from_slice(&inbox.recv_timeout(Duration::from_secs(10)).unwrap()).unwrap();
         assert_eq!(reply["id"], 2);
-        assert_eq!(reply["result"]["features"]["mitm"], false);
+        assert_eq!(reply["result"]["features"]["mitm"], true);
     }
 
     #[test]

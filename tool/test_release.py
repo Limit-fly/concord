@@ -43,7 +43,7 @@ class Release(unittest.TestCase):
         git("config", "user.email", "test@example.com")
         Path("tool").mkdir()
         shutil.copy(ROOT / "tool/release.sh", "tool")
-        for name in ("Cargo.toml", "Cargo.lock", "fuzz/Cargo.lock", "plugins/easytier/Cargo.lock"):
+        for name in ("Cargo.toml", "Cargo.lock", "fuzz/Cargo.lock"):
             Path(name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / name, name)
         for member in tomllib.loads(Path("Cargo.toml").read_text())["workspace"]["members"]:
@@ -132,7 +132,7 @@ class Release(unittest.TestCase):
         result = self.resolve(GITHUB_REF_NAME="v2.3.4+2")
         self.assertEqual(result.returncode, 0, result.stderr)
         versions = dict(line.split("=") for line in result.stdout.splitlines())
-        with patch.dict(os.environ, versions, TARGET=target, RUNNER_OS="Linux", EASYTIER="false"):
+        with patch.dict(os.environ, versions, TARGET=target, RUNNER_OS="Linux"):
             for version in ("0.1.1", "2.3.4"):
                 manifest.write_text(json.dumps(dict(version=version, core=dict(file="concord"),
                                                     tsnet=dict(file="lib.so"))))

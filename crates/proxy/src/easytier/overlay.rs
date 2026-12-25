@@ -1,30 +1,12 @@
 use std::net::Ipv4Addr;
-use std::sync::Arc;
 
 /// EasyTier's magic DNS zone when `tld-dns-zone` is unset.
 const DEFAULT_ZONE: &str = "et.net";
 
-/// One overlay node's name and address, from the instance's own snapshot or its route table.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct OverlayNode {
     pub(super) hostname: String,
     pub(super) ipv4: Option<Ipv4Addr>,
-}
-
-impl OverlayNode {
-    /// The nodes of a peers report: one `address hostname` line each.
-    pub(super) fn parse_all(report: &str) -> Arc<[OverlayNode]> {
-        report
-            .lines()
-            .filter_map(|line| {
-                let (address, hostname) = line.split_once(' ')?;
-                Some(OverlayNode {
-                    hostname: hostname.to_string(),
-                    ipv4: Some(address.parse().ok()?),
-                })
-            })
-            .collect()
-    }
 }
 
 fn normalize(name: &str) -> String {

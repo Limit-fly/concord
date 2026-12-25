@@ -24,7 +24,10 @@ fn made(
     recipe: &Recipe,
 ) -> Result<(ParsedDocument, ComposeReport), ComposeError> {
     let recipe = recipe.clone().relative_to(home.root());
-    in_home(home, |reads| compose(reads, &recipe, None)).map(|made| (made.document, made.report))
+    in_home(home, &crate::HostProfile::native(), |reads| {
+        compose(reads, &recipe, None)
+    })
+    .map(|made| (made.document, made.report))
 }
 
 const SOURCE: &str = "proxies:\n  - {name: a, type: ss, server: s, port: 1, cipher: none, password: p}\n\
@@ -184,8 +187,8 @@ async fn a_check_reads_a_recipe_file_from_its_directory_and_writes_nothing() {
     std::fs::write(dir.path().join("recipe.yaml"), recipe).unwrap();
     let path = dir.path().join("recipe.yaml").to_str().unwrap().to_string();
     let context = || crate::ops::LoadContext {
-        home: None,
         platform: crate::Platform::TARGET,
+        ..Default::default()
     };
     let refused = crate::ops::check_config(
         concord_platform::CallerScope::Standalone,

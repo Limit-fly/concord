@@ -37,12 +37,6 @@ const LAYERS: &[(&str, Opt, &[&str])] = &[
     ),
     ("concord-platform", Opt::Inherit, &["concord-common"]),
     ("concord-dylib", Opt::Inherit, &["concord-platform"]),
-    ("concord-easytier-abi", Opt::Inherit, &[]),
-    (
-        "concord-easytier-host",
-        Opt::Inherit,
-        &["concord-dylib", "concord-easytier-abi", "concord-platform"],
-    ),
     (
         "concord-tsnet",
         Opt::Inherit,
@@ -82,7 +76,6 @@ const LAYERS: &[(&str, Opt, &[&str])] = &[
         &[
             "concord-common",
             "concord-config",
-            "concord-easytier-host",
             "concord-net",
             "concord-tls",
             "concord-transport",

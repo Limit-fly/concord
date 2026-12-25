@@ -79,6 +79,7 @@ fn corpus_rules(resources: &Path) -> Rules {
     let env = ParseEnv {
         resources: crate::rules::ResourceDir::from_dir(resources),
         scripts: Arc::new(ScriptHost::default()),
+        ceilings: None,
     };
     let started = Instant::now();
     let config =

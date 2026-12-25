@@ -93,6 +93,12 @@ type Host<'a> = (
     &'a crate::accepted::ControllerPatch,
 );
 
+impl PeerAdmission {
+    fn host(&self) -> Host<'_> {
+        (&self.host_ports, &self.host_controller)
+    }
+}
+
 /// What a commit writes before its config is in force.
 pub(crate) enum Save {
     Nothing,
@@ -181,9 +187,9 @@ impl Engine {
         }
         let standalone = self.profile_controller.load(Ordering::Relaxed);
         let previous = state.as_ref();
+        let (requested, stood_in) = self.started_or_last(&home, requested, previous).await?;
         let replay = matches!(requested, Requested::Replay(_));
-        let host = (&admission.host_ports, &admission.host_controller);
-        let request = (requested, selected, &options, host);
+        let request = (requested, selected, &options, admission.host());
         let (mut plan, held) = self.plan_held(&home, standalone, request).await?;
         let controller = plan.settle(previous, standalone, loads);
         let selections = Arc::new(SelectionStore::new());
@@ -209,6 +215,7 @@ impl Engine {
                 previous,
             )
             .await?;
+        built.warnings.settled.extend(stood_in);
         (built.applied.recipe, built.applied.patch) = (plan.recipe.clone(), plan.patch);
         let accepted = fallback.is_none();
         // A replay replaces the loopback credential whatever it installs; a request's own

@@ -1,7 +1,7 @@
 # Vendored crates
 
-Each crate here is the crates.io release named below with the listed changes, wired in through `[patch.crates-io]` in
-the workspace `Cargo.toml`. Every source change carries a `Concord:` comment. To upgrade, unpack the new release, replay
+Each crate here is the crates.io release named below (`easytier-proto`: the git revision) with the listed changes,
+wired in through `[patch]` in the workspace `Cargo.toml`. Every source change carries a `Concord:` comment. To upgrade, unpack the new release, replay
 the changes below, and compare against the registry copy:
 
 ```sh
@@ -279,6 +279,18 @@ The package archive checksum is `5ca28b0ae3115b884660db4118d803791fd6756b6e88f39
 - `src/aarch64.rs`: on Windows, `new!` detects `aes`, `sha2` and `sha3` with `IsProcessorFeaturePresent` from
   `kernel32` and answers `false` for `dit` and `sm4`, which Windows does not report. Every other target expands as in
   the release. The Concord test holds the three answers to what `std::arch::is_aarch64_feature_detected!` says.
+
+## easytier-proto 2.7.0
+
+Git revision `2abb1676b475947e46c527b57acc5f296cb48482` of <https://github.com/EasyTier/EasyTier>, directory
+`easytier-proto`, wired in through `[patch."https://github.com/EasyTier/EasyTier"]`. EasyTier is not on crates.io, so
+`UPSTREAM.sha256` holds the files of the git checkout cargo makes.
+
+- `build/main.rs`: protox compiles the schema inside the build script. Upstream runs protoc and downloads a protoc
+  release on Windows with `reqwest` and `zip`, so every machine that builds Concord would need protoc.
+- `Cargo.toml`: as `cargo package` normalizes it, since the upstream manifest inherits from its workspace; `protox` in
+  place of the `reqwest` and `zip` build dependencies, which its `cargo-machete` list no longer names.
+- `LICENSE`: the repository's, which the upstream manifest names as `../LICENSE`.
 
 ## gotatun 0.10.2
 

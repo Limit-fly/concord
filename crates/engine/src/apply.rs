@@ -593,7 +593,7 @@ pub(crate) async fn build(
         rule_providers,
         deferred_geo,
         warnings,
-        mitm: shared.host.mitm_section(profile.mitm),
+        mitm: profile.mitm,
         modules: profile.modules,
         trust,
         globals,

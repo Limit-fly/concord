@@ -53,6 +53,70 @@ fn render_matches_mihomo_but_runs_in_tun_mode() {
 }
 
 #[test]
+fn no_value_of_a_profile_opens_a_table_of_its_own() {
+    use concord_config::proxy::EasyTierPeer;
+    use easytier_core::config::toml::{ConfigLoader as _, TomlConfig};
+
+    let hostile = "x\"\r\n[dns]\n\\\"\"\"\n[[dns]]\u{0}\u{1f}'";
+    let text = || hostile.to_string();
+    let mut opts = opts(json!({
+        "name": "et", "type": "easytier", "network-name": "n", "peers": ["tcp://127.0.0.1:1"],
+        "secure-mode": true,
+    }));
+    opts.hostname = text();
+    opts.network_name = text();
+    opts.network_secret = text();
+    opts.local_private_key = text();
+    opts.local_public_key = text();
+    opts.exit_nodes = vec![text()];
+    opts.mapped_listeners = vec![text()];
+    opts.proxy_networks = vec![text()];
+    opts.encryption_algorithm = text();
+    opts.tld_dns_zone = text();
+    opts.ipv4 = text();
+    opts.peers = vec![EasyTierPeer {
+        uri: text(),
+        public_key: text(),
+    }];
+    let rendered = render(&opts, hostile);
+    let table: toml_edit::DocumentMut = rendered.parse().unwrap();
+    let tables: Vec<&str> = table
+        .iter()
+        .filter(|(_, item)| item.is_table() || item.is_array_of_tables())
+        .map(|(name, _)| name)
+        .collect();
+    let known = [
+        "network_identity",
+        "secure_mode",
+        "peer",
+        "proxy_network",
+        "flags",
+    ];
+    assert_eq!(tables, known);
+    for value in [
+        &table["hostname"],
+        &table["ipv4"],
+        &table["network_identity"]["network_secret"],
+        &table["peer"][0]["uri"],
+        &table["proxy_network"][0]["cidr"],
+        &table["flags"]["tld_dns_zone"],
+    ] {
+        assert_eq!(value.as_str(), Some(hostile));
+    }
+
+    let mut valid = self::opts(json!({
+        "name": "et", "type": "easytier", "network-name": "n", "peers": ["tcp://127.0.0.1:1"],
+    }));
+    valid.network_secret = text();
+    let config = TomlConfig::new_from_str(&render(&valid, hostile)).unwrap();
+    assert!(config.get_dns().is_none());
+    assert_eq!(
+        config.get_network_identity().network_secret.as_deref(),
+        Some(hostile)
+    );
+}
+
+#[test]
 fn a_static_address_skips_dhcp() {
     let opts = opts(json!({
         "name": "et", "type": "easytier", "network-name": "net", "ipv4": "10.144.0.7/24",
@@ -67,7 +131,6 @@ fn a_static_address_skips_dhcp() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs a built EasyTier library, named by CONCORD_EASYTIER_LIB"]
 async fn two_nodes_exchange_routes_and_packets() {
     use std::sync::Arc;
     use std::time::Duration;
@@ -214,13 +277,13 @@ async fn a_node_without_a_dialer_proxy_stays_off_the_joined_network() {
     let err = reach.connect(held).await.err().unwrap();
     assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
     assert!(err.to_string().contains("dialer-proxy: TAILSCALE"), "{err}");
-    assert!(!reach.send_allowed(held));
+    assert!(reach.admits(held).is_err());
     assert_eq!(
         reach.local_addr_for(held).unwrap_err().kind(),
         std::io::ErrorKind::PermissionDenied
     );
     let free: std::net::SocketAddr = "127.0.0.1:11010".parse().unwrap();
-    assert!(reach.send_allowed(free));
+    assert!(reach.admits(free).is_ok());
     assert_eq!(reach.local_addr_for(free).unwrap().ip(), free.ip());
 }
 
@@ -339,7 +402,7 @@ async fn a_node_with_a_dialer_proxy_leaves_admission_to_the_proxy() {
     let reach = reach(json!({"dialer-proxy": "front"}));
     let held: std::net::SocketAddr = "127.0.0.2:11010".parse().unwrap();
     assert!(reach.via());
-    assert!(reach.send_allowed(held));
+    assert!(reach.admits(held).is_ok());
     assert!(reach.local_addr_for(held).unwrap().ip().is_unspecified());
 }
 
@@ -354,7 +417,6 @@ async fn a_udp_socket_knows_its_port_before_it_sends() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs a built EasyTier library, named by CONCORD_EASYTIER_LIB"]
 async fn a_link_change_replaces_a_running_node_with_the_same_id() {
     use std::sync::Arc;
     use std::time::Duration;
@@ -411,7 +473,7 @@ async fn a_link_change_replaces_a_running_node_with_the_same_id() {
     let super::generation::Phase::Running(running) = running else {
         panic!("{running:?}");
     };
-    assert_eq!(uuid::Uuid::from_bytes(running).to_string(), id.trim());
+    assert_eq!(running.to_string(), id.trim());
 
     drop(runs);
     assert!(
@@ -420,540 +482,7 @@ async fn a_link_change_replaces_a_running_node_with_the_same_id() {
     );
 }
 
-mod behind_a_proxy {
-    use std::io;
-    use std::net::SocketAddr;
-    use std::pin::Pin;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex};
-    use std::task::{Context, Poll, Waker};
-    use std::time::Duration;
-
-    use concord_common::sync::lock;
-    use concord_common::waiters::{Ticket, Waiters};
-    use concord_common::{
-        Address, BoxStream, DialCx, Initiator, NodeDialer, PacketBuf, PacketSession, Stream,
-    };
-    use concord_easytier_host::{Host, Io, Notifier, Open};
-    use futures_util::FutureExt;
-    use serde_json::json;
-    use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
-    use tokio::sync::{Notify, oneshot};
-    use tokio::time::{sleep, timeout};
-
-    use super::super::config::DEFAULT_MTU;
-    use super::super::generation::Generation;
-    use super::super::handles::{Handles, VIA_PATHS};
-    use super::super::underlay::Reach;
-    use super::node_def;
-    use crate::node::Egress;
-    use crate::testing::Tracked;
-
-    const PATIENCE: Duration = Duration::from_secs(5);
-
-    #[derive(Default)]
-    struct Front {
-        entered: Notify,
-        dial: Mutex<Option<oneshot::Receiver<BoxStream>>>,
-        session: Mutex<Option<Arc<dyn PacketSession>>>,
-        associations: AtomicUsize,
-    }
-
-    #[async_trait::async_trait]
-    impl NodeDialer for Front {
-        async fn dial_via(&self, _: &str, _: &DialCx<'_>, _: &Address) -> io::Result<BoxStream> {
-            let answer = lock(&self.dial)
-                .take()
-                .ok_or(io::ErrorKind::ConnectionRefused)?;
-            self.entered.notify_one();
-            answer
-                .await
-                .map_err(|_| io::ErrorKind::ConnectionAborted.into())
-        }
-
-        async fn associate_via(
-            &self,
-            _: &str,
-            _: &DialCx<'_>,
-            _: &Address,
-        ) -> io::Result<Arc<dyn PacketSession>> {
-            self.associations.fetch_add(1, Ordering::SeqCst);
-            lock(&self.session)
-                .clone()
-                .ok_or_else(|| io::ErrorKind::Unsupported.into())
-        }
-    }
-
-    fn reach(front: &Arc<Front>) -> Arc<Reach> {
-        let env = crate::testing::test_env_with(front.clone());
-        let def = node_def(json!({"dialer-proxy": "front"}));
-        Arc::new(Reach::new(Egress::new(&def.name, &def.common), &env, None))
-    }
-
-    /// A notifier, and what a send that was told to wait waits on.
-    fn observed() -> (Notifier, Arc<Notify>) {
-        let writable = Arc::new(Notify::new());
-        let woken = writable.clone();
-        let notifier = Notifier::observed(move |_, _, write| {
-            if write {
-                woken.notify_one();
-            }
-        });
-        (notifier, writable)
-    }
-
-    async fn woken(writable: &Notify) {
-        timeout(PATIENCE, writable.notified())
-            .await
-            .expect("the waiting send was never woken");
-    }
-
-    fn peer() -> SocketAddr {
-        "192.0.2.7:11010".parse().unwrap()
-    }
-
-    async fn answered<T>(mut ask: impl FnMut() -> Io<T>) -> Io<T> {
-        timeout(PATIENCE, async {
-            loop {
-                match ask() {
-                    Io::Again => sleep(Duration::from_millis(5)).await,
-                    answer => return answer,
-                }
-            }
-        })
-        .await
-        .expect("the operation never ended")
-    }
-
-    #[tokio::test]
-    async fn a_datagram_to_the_joined_network_is_refused_where_it_is_sent() {
-        let tracked = Tracked::new();
-        let reach = Arc::new(super::reach(json!({})));
-        let handles = Handles::new(Notifier::detached(), reach, tracked.tasks.clone());
-        let (socket, _) = handles.udp("0.0.0.0:0".parse().unwrap()).unwrap();
-        let receiver = crate::testing::test_env()
-            .sockets
-            .bind_udp_at("127.0.0.1:0".parse().unwrap(), &Default::default())
-            .unwrap();
-        let free = receiver.local_addr().unwrap();
-        let held = SocketAddr::new([127, 0, 0, 2].into(), free.port());
-        let send = |to| {
-            let handles = handles.clone();
-            answered(move || handles.write(socket, b"x", Some(to)))
-        };
-        assert_eq!(send(held).await, Io::Failed);
-        assert_eq!(send(free).await, Io::Done(1));
-        let received = timeout(PATIENCE, receiver.recv(&mut [0; 4])).await;
-        assert_eq!(received.unwrap().unwrap(), 1);
-    }
-
-    #[tokio::test]
-    async fn a_carrier_that_cannot_open_fails_the_send_that_waited_for_it() {
-        let front = Arc::new(Front::default());
-        let tracked = Tracked::new();
-        let (notifier, writable) = observed();
-        let handles = Handles::new(notifier, reach(&front), tracked.tasks.clone());
-        let (socket, _) = handles.udp("127.0.0.1:0".parse().unwrap()).unwrap();
-        let send = || handles.write(socket, b"x", Some(peer()));
-        assert_eq!(send(), Io::Again);
-        woken(&writable).await;
-        assert_eq!(send(), Io::Failed);
-        assert_eq!(front.associations.load(Ordering::SeqCst), 1);
-    }
-
-    #[derive(Default)]
-    struct Silent {
-        sends: AtomicUsize,
-        ended: AtomicBool,
-        reader: Mutex<Option<Waker>>,
-    }
-
-    impl PacketSession for Silent {
-        fn poll_send_with(
-            &self,
-            _: &mut Context<'_>,
-            _ticket: Option<&mut concord_common::waiters::Ticket>,
-            _: &mut PacketBuf,
-            _: &Address,
-        ) -> Poll<io::Result<()>> {
-            self.sends.fetch_add(1, Ordering::SeqCst);
-            Poll::Pending
-        }
-
-        fn poll_recv(&self, cx: &mut Context<'_>, _: &mut PacketBuf) -> Poll<io::Result<Address>> {
-            *lock(&self.reader) = Some(cx.waker().clone());
-            if self.ended.load(Ordering::SeqCst) {
-                return Poll::Ready(Err(io::ErrorKind::ConnectionReset.into()));
-            }
-            Poll::Pending
-        }
-    }
-
-    #[tokio::test]
-    async fn a_send_waiting_on_a_carrier_that_stops_receiving_fails() {
-        let front = Arc::new(Front::default());
-        let session = Arc::new(Silent::default());
-        *lock(&front.session) = Some(session.clone());
-        let tracked = Tracked::new();
-        let (notifier, writable) = observed();
-        let handles = Handles::new(notifier, reach(&front), tracked.tasks.clone());
-        let (socket, _) = handles.udp("127.0.0.1:0".parse().unwrap()).unwrap();
-        let send = || handles.write(socket, b"x", Some(peer()));
-        assert_eq!(send(), Io::Again);
-        woken(&writable).await;
-        assert_eq!(send(), Io::Again);
-        assert_eq!(session.sends.load(Ordering::SeqCst), 1);
-
-        session.ended.store(true, Ordering::SeqCst);
-        if let Some(reader) = lock(&session.reader).take() {
-            reader.wake();
-        }
-        woken(&writable).await;
-        assert_eq!(send(), Io::Failed);
-        assert_eq!(front.associations.load(Ordering::SeqCst), 1);
-    }
-
-    #[derive(Default)]
-    struct Full {
-        senders: Waiters,
-        broken: AtomicBool,
-    }
-
-    impl PacketSession for Full {
-        fn poll_send_with(
-            &self,
-            cx: &mut Context<'_>,
-            ticket: Option<&mut Ticket>,
-            _: &mut PacketBuf,
-            _: &Address,
-        ) -> Poll<io::Result<()>> {
-            if self.broken.load(Ordering::SeqCst) {
-                return Poll::Ready(Err(io::ErrorKind::ConnectionReset.into()));
-            }
-            self.senders.register(ticket, cx.waker());
-            Poll::Pending
-        }
-
-        fn poll_recv(&self, _: &mut Context<'_>, _: &mut PacketBuf) -> Poll<io::Result<Address>> {
-            Poll::Pending
-        }
-    }
-
-    /// `end` runs on a socket whose send to [`peer`] waits on its carrier. Returns how many still
-    /// wait there, and whether the node was told to send again.
-    async fn waiters_left_after(end: impl FnOnce(&Arc<Handles>, i64, &Full)) -> (usize, bool) {
-        let front = Arc::new(Front::default());
-        let session = Arc::new(Full::default());
-        *lock(&front.session) = Some(session.clone());
-        let tracked = Tracked::new();
-        let (notifier, writable) = observed();
-        let handles = Handles::new(notifier, reach(&front), tracked.tasks.clone());
-        let (socket, _) = handles.udp("127.0.0.1:0".parse().unwrap()).unwrap();
-        let send = || handles.write(socket, b"x", Some(peer()));
-        assert_eq!(send(), Io::Again);
-        woken(&writable).await;
-        assert_eq!(send(), Io::Again);
-        assert_eq!(session.senders.take().len(), 1, "the send did not wait");
-        assert_eq!(send(), Io::Again);
-        end(&handles, socket, &session);
-        let woken = writable.notified().now_or_never().is_some();
-        (session.senders.take().len(), woken)
-    }
-
-    /// Its send to port 1 returns only once a send to another port has begun.
-    struct Meeting {
-        entered: Notify,
-        other: std::sync::mpsc::Sender<()>,
-        others: Mutex<std::sync::mpsc::Receiver<()>>,
-    }
-
-    impl PacketSession for Meeting {
-        fn poll_send_with(
-            &self,
-            _: &mut Context<'_>,
-            _: Option<&mut Ticket>,
-            _: &mut PacketBuf,
-            to: &Address,
-        ) -> Poll<io::Result<()>> {
-            let met = if to.port() == 1 {
-                self.entered.notify_one();
-                lock(&self.others).recv_timeout(PATIENCE).is_ok()
-            } else {
-                self.other.send(()).is_ok()
-            };
-            Poll::Ready(met.then_some(()).ok_or(io::ErrorKind::TimedOut.into()))
-        }
-
-        fn poll_recv(&self, _: &mut Context<'_>, _: &mut PacketBuf) -> Poll<io::Result<Address>> {
-            Poll::Pending
-        }
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_send_to_one_destination_does_not_hold_up_another() {
-        let front = Arc::new(Front::default());
-        let (other, others) = std::sync::mpsc::channel();
-        let session = Arc::new(Meeting {
-            entered: Notify::new(),
-            other,
-            others: Mutex::new(others),
-        });
-        *lock(&front.session) = Some(session.clone());
-        let tracked = Tracked::new();
-        let (notifier, writable) = observed();
-        let handles = Handles::new(notifier, reach(&front), tracked.tasks.clone());
-        let (socket, _) = handles.udp("127.0.0.1:0".parse().unwrap()).unwrap();
-        let send = move |port: u16| {
-            let to = SocketAddr::new([192, 0, 2, 7].into(), port);
-            handles.write(socket, b"x", Some(to))
-        };
-        for port in [1, 2] {
-            assert_eq!(send(port), Io::Again);
-            woken(&writable).await;
-        }
-        let first = tokio::task::spawn_blocking({
-            let send = send.clone();
-            move || send(1)
-        });
-        woken(&session.entered).await;
-        let second = tokio::task::spawn_blocking(move || send(2));
-        assert_eq!(second.await.unwrap(), Io::Done(1));
-        assert_eq!(first.await.unwrap(), Io::Done(1));
-    }
-
-    #[tokio::test]
-    async fn a_released_socket_withdraws_its_waiting_send() {
-        let (left, _) = waiters_left_after(|handles, socket, _| handles.release(socket)).await;
-        assert_eq!(left, 0);
-    }
-
-    #[tokio::test]
-    async fn an_evicted_destination_withdraws_and_wakes_its_waiting_send() {
-        let after = waiters_left_after(|handles, socket, _| {
-            for port in (1..).take(VIA_PATHS) {
-                let to = SocketAddr::new([192, 0, 2, 8].into(), port);
-                assert_eq!(handles.write(socket, b"x", Some(to)), Io::Again);
-            }
-        })
-        .await;
-        assert_eq!(after, (0, true));
-    }
-
-    #[tokio::test]
-    async fn a_failed_send_wakes_another_waiting_on_the_same_destination() {
-        let after = waiters_left_after(|handles, socket, session| {
-            session.broken.store(true, Ordering::SeqCst);
-            assert_eq!(handles.write(socket, b"x", Some(peer())), Io::Failed);
-        })
-        .await;
-        assert_eq!(after, (0, true));
-    }
-
-    struct HalfClose(Arc<Mutex<Option<io::Result<()>>>>);
-
-    impl AsyncRead for HalfClose {
-        fn poll_read(
-            self: Pin<&mut Self>,
-            _: &mut Context<'_>,
-            _: &mut ReadBuf<'_>,
-        ) -> Poll<io::Result<()>> {
-            Poll::Pending
-        }
-    }
-
-    impl AsyncWrite for HalfClose {
-        fn poll_write(
-            self: Pin<&mut Self>,
-            _: &mut Context<'_>,
-            data: &[u8],
-        ) -> Poll<io::Result<usize>> {
-            Poll::Ready(Ok(data.len()))
-        }
-
-        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
-            Poll::Ready(Ok(()))
-        }
-
-        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
-            match lock(&self.0).take() {
-                Some(answer) => Poll::Ready(answer),
-                None => Poll::Pending,
-            }
-        }
-    }
-
-    impl Stream for HalfClose {}
-
-    #[tokio::test]
-    async fn a_half_close_ends_with_the_transports_answer() {
-        let front = Arc::new(Front::default());
-        let answer = Arc::new(Mutex::new(None));
-        let (give, dial) = oneshot::channel();
-        assert!(
-            give.send(Box::new(HalfClose(answer.clone())) as BoxStream)
-                .is_ok()
-        );
-        *lock(&front.dial) = Some(dial);
-        let tracked = Tracked::new();
-        let handles = Handles::new(Notifier::detached(), reach(&front), tracked.tasks.clone());
-        let (handle, _) = handles.connect(peer());
-        assert!(matches!(
-            answered(|| handles.connected(handle)).await,
-            Io::Done(_)
-        ));
-
-        assert_eq!(handles.shutdown(handle), Io::Again);
-        *lock(&answer) = Some(Err(io::ErrorKind::BrokenPipe.into()));
-        assert_eq!(handles.shutdown(handle), Io::Failed);
-        *lock(&answer) = Some(Ok(()));
-        assert_eq!(handles.shutdown(handle), Io::Done(()));
-    }
-
-    /// Closes every handle while it is polled, and reports whether it was dropped in a runtime.
-    struct ClosedInUse {
-        handles: Arc<Handles>,
-        dropped: std::sync::mpsc::Sender<bool>,
-    }
-
-    impl Drop for ClosedInUse {
-        fn drop(&mut self) {
-            let _ = self
-                .dropped
-                .send(tokio::runtime::Handle::try_current().is_ok());
-        }
-    }
-
-    impl AsyncRead for ClosedInUse {
-        fn poll_read(
-            self: Pin<&mut Self>,
-            _: &mut Context<'_>,
-            _: &mut ReadBuf<'_>,
-        ) -> Poll<io::Result<()>> {
-            self.handles.close_all();
-            Poll::Pending
-        }
-    }
-
-    impl AsyncWrite for ClosedInUse {
-        fn poll_write(
-            self: Pin<&mut Self>,
-            _: &mut Context<'_>,
-            _: &[u8],
-        ) -> Poll<io::Result<usize>> {
-            self.handles.close_all();
-            Poll::Pending
-        }
-
-        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
-            self.handles.close_all();
-            Poll::Pending
-        }
-
-        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
-            Poll::Pending
-        }
-    }
-
-    impl Stream for ClosedInUse {}
-
-    #[tokio::test]
-    async fn a_stream_closed_during_a_call_is_dropped_in_the_runtime() {
-        let calls: [fn(&Arc<Handles>, i64); 3] = [
-            |handles, handle| assert_eq!(handles.read(handle, &mut [0]), Io::Again),
-            |handles, handle| assert_eq!(handles.write(handle, b"x", None), Io::Again),
-            |handles, handle| assert_eq!(handles.flush(handle), Io::Again),
-        ];
-        for call in calls {
-            let front = Arc::new(Front::default());
-            let (give, dial) = oneshot::channel();
-            *lock(&front.dial) = Some(dial);
-            let tracked = Tracked::new();
-            let handles = Handles::new(Notifier::detached(), reach(&front), tracked.tasks.clone());
-            let (handle, _) = handles.connect(peer());
-            let (dropped, in_runtime) = std::sync::mpsc::channel();
-            let stream = ClosedInUse {
-                handles: handles.clone(),
-                dropped,
-            };
-            assert!(give.send(Box::new(stream) as BoxStream).is_ok());
-            assert!(matches!(
-                answered(|| handles.connected(handle)).await,
-                Io::Done(_)
-            ));
-            std::thread::spawn(move || call(&handles, handle))
-                .join()
-                .unwrap();
-            assert_eq!(in_runtime.try_recv(), Ok(true));
-        }
-    }
-
-    #[tokio::test]
-    async fn a_dial_waiting_for_an_address_ends_with_its_run() {
-        let tracked = Tracked::new();
-        let (node, _from_stack) = Generation::new(
-            Notifier::detached(),
-            reach(&Arc::default()),
-            DEFAULT_MTU,
-            Default::default(),
-            None,
-            &tracked.tasks,
-        );
-        let env = crate::testing::test_env();
-        let cx = DialCx::new(&env, Initiator::Proxy, None);
-        let mut waiting = std::pin::pin!(super::super::addressed(&node, &cx));
-        assert!(
-            timeout(Duration::from_millis(50), waiting.as_mut())
-                .await
-                .is_err()
-        );
-        node.revoke();
-        let err = timeout(PATIENCE, waiting)
-            .await
-            .expect("the dial outlived its run")
-            .unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::AddrNotAvailable);
-    }
-
-    #[tokio::test]
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "one half of a loopback connection"
-    )]
-    async fn a_dial_pending_when_its_run_ends_leaves_no_connection() {
-        let front = Arc::new(Front::default());
-        let (give, dial) = oneshot::channel();
-        *lock(&front.dial) = Some(dial);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let carried = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
-            .await
-            .unwrap();
-        let (mut far, _) = listener.accept().await.unwrap();
-
-        let tracked = Tracked::new();
-        let (node, _from_stack) = Generation::new(
-            Notifier::detached(),
-            reach(&front),
-            DEFAULT_MTU,
-            Default::default(),
-            None,
-            &tracked.tasks,
-        );
-        // A callback in flight holds the table like this, so revoking has to empty it.
-        let handles = node.handles().unwrap();
-        let (handle, _) = node.open(Open::Connect, peer()).unwrap();
-        timeout(PATIENCE, front.entered.notified())
-            .await
-            .expect("the dial never reached the dialer-proxy");
-
-        node.revoke();
-        drop(give.send(Box::new(carried)));
-        let read = timeout(PATIENCE, far.read(&mut [0; 1]))
-            .await
-            .expect("the connection outlived its run");
-        assert!(matches!(read, Ok(0) | Err(_)));
-        assert_eq!(handles.connected(handle), Io::Closed);
-    }
-}
+mod runs;
 
 #[tokio::test]
 async fn the_hosts_tcp_buffer_ceilings_reach_the_stack() {

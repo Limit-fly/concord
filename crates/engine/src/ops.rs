@@ -87,6 +87,8 @@ pub struct LoadContext {
     /// Where the MITM modules are read from; none before the engine has a home, or for `-t`.
     pub home: Option<Arc<HomeDir>>,
     pub platform: Platform,
+    pub script_heap: Option<usize>,
+    pub mitm: Option<crate::host::HostCeilings>,
 }
 
 /// Why applying the profile at `path` would refuse it, as far as loading goes; building the
@@ -101,7 +103,7 @@ pub async fn validate_config(
             Ok(bytes) => bytes,
             Err(failure) => return Some(failure.to_string()),
         };
-        match profile_raw(&scope, &path, &bytes, false) {
+        match profile_raw(&scope, &path, &bytes, false, context.script_heap) {
             Ok((raw, _)) => apply::load(raw, &context).err().map(|err| err.to_string()),
             Err(failure) => Some(failure.to_string()),
         }
@@ -150,7 +152,7 @@ async fn checked<T: Send + 'static>(
 ) -> Result<(Vec<WarningView>, T), Failure> {
     on_parse_stack(move || {
         let bytes = read_yaml(&scope, &path)?;
-        let (raw, composed) = profile_raw(&scope, &path, &bytes, staged)?;
+        let (raw, composed) = profile_raw(&scope, &path, &bytes, staged, context.script_heap)?;
         let kept = keep(&raw);
         let (profile, _) = apply::load(raw, &context).map_err(unloaded(staged && composed))?;
         Ok((crate::views::warning_views(&profile), kept))
@@ -164,6 +166,11 @@ fn profile_raw(
     path: &str,
     bytes: &[u8],
     staged: bool,
+    #[cfg_attr(
+        not(feature = "script"),
+        expect(unused_variables, reason = "it bounds only a script")
+    )]
+    heap: Option<usize>,
 ) -> Result<(concord_config::RawConfig, bool), Failure> {
     use crate::compose::{Document, Reads, document_of};
     let file = Path::new(path);
@@ -171,6 +178,8 @@ fn profile_raw(
         scope,
         #[cfg(feature = "script")]
         keep: None,
+        #[cfg(feature = "script")]
+        heap,
     };
     let dir = file.parent().unwrap_or(Path::new(""));
     let (document, composed) =
@@ -374,6 +383,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_check_names_the_limits_the_host_lowers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        std::fs::write(
+            &path,
+            "mitm: {enable: true, limits: {max-body-size: 8388608}}\n",
+        )
+        .unwrap();
+        let context = LoadContext {
+            mitm: crate::HostProfile::ios().resources.mitm,
+            ..Default::default()
+        };
+        let path = path.to_string_lossy().into_owned();
+        let warnings = check_config(CallerScope::Standalone, path, context)
+            .await
+            .unwrap();
+        let paths: Vec<_> = warnings.iter().map(|warning| warning.path()).collect();
+        assert_eq!(paths, ["mitm.limits.max-body-size"]);
+    }
+
+    #[tokio::test]
     async fn a_check_reports_the_load_and_the_engine_warnings() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.yaml");
@@ -409,6 +439,7 @@ mod tests {
             let context = LoadContext {
                 home: None,
                 platform,
+                ..Default::default()
             };
             let warnings = check_config(CallerScope::Standalone, path.clone(), context)
                 .await

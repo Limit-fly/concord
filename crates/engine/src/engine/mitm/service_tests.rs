@@ -82,7 +82,13 @@ async fn aggregated_module_fetch_over_64_mib_emits_failed_keeps_old_file_and_cle
         crate::oom::PressureArbiter::new(service.clone(), tasks.clone(), Default::default());
     service.set_running(true);
     service
-        .start(&home, &tunnel, tasks.clone(), &pressure)
+        .start(
+            &home,
+            &tunnel,
+            tasks.clone(),
+            &pressure,
+            &Default::default(),
+        )
         .await
         .unwrap();
 
