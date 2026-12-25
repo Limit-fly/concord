@@ -3,7 +3,7 @@ use std::time::Duration;
 use futures_util::stream::BoxStream;
 use futures_util::{FutureExt, StreamExt};
 use std::sync::Arc;
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::{Notify, Semaphore, mpsc};
 use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 
@@ -14,6 +14,7 @@ pub struct Pump {
     pub sub: u64,
     pub events: BoxStream<'static, Encoded>,
     pub credit: Arc<Semaphore>,
+    pub due: Arc<Notify>,
     pub batch_window: Duration,
     pub batch_bytes: usize,
     pub max_reply: usize,
@@ -101,6 +102,7 @@ impl Pump {
                     tokio::select! {
                         biased;
                         () = self.token.cancelled() => return,
+                        () = self.due.notified() => {}
                         () = sleep(self.batch_window) => {}
                     }
                 }

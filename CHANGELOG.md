@@ -66,6 +66,8 @@
   force stays. A core that checks it answers `features.checksProfileSha256` in `core.hello`.
 - Hosts can set `refuseEmpty` in `ruleSet.inspect` and `ruleSet.compile`. A stored file without rules is then refused
   with `rule_set_empty`, as a download is.
+- Hosts can give a `*.watch` a long `maxBatchMs` and still get what the core holds at once with a `$/credit` whose `n`
+  is 0. A `connection.watch` also sends once its queue is half full, before it would have to start over.
 - Android hosts can pass `systemProxy` to `engine.start`, the loopback address they gave the system as the VPN's HTTP
   proxy. Concord listens there until it stops and serves only apps inside the VPN.
 - When Windows cannot create the TUN adapter with the GUID of its name, Concord tries once more with one the system

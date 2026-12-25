@@ -79,6 +79,7 @@ pub fn connections(
     counters: bool,
 ) -> Subscription<ConnectionSnapshot, concord_proto::types::ConnectionDelta> {
     let live: ConnStream = bus.watch_connections(counters);
+    let due = live.due();
     let records = engine.connections();
     let mut known: Option<HashSet<u64>> = Some(records.iter().map(|record| record.seq).collect());
     let snapshot = snapshot_of(&records);
@@ -92,7 +93,10 @@ pub fn connections(
         };
         std::future::ready(keep.then_some(delivery))
     });
-    Subscription::new(Some(snapshot), events.boxed())
+    Subscription {
+        due,
+        ..Subscription::new(Some(snapshot), events.boxed())
+    }
 }
 
 pub(crate) async fn mesh(mesh: MeshBinding) -> Subscription<MeshStatus, MeshStatus> {

@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use concord_proto::types::{Limits, WatchOptions};
 use concord_proto::{ApiError, Exec};
 use futures_util::future::BoxFuture;
@@ -5,6 +7,7 @@ use futures_util::stream::BoxStream;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::value::RawValue;
+use tokio::sync::Notify;
 
 pub trait Service: Send + Sync + 'static {
     type Hello: Clone + Send + 'static;
@@ -35,6 +38,8 @@ pub struct StreamReply {
     pub options: WatchOptions,
     pub snapshot: Option<Vec<u8>>,
     pub events: BoxStream<'static, Encoded>,
+    /// Notified when a batch is to go out before its `maxBatchMs` is over.
+    pub due: Arc<Notify>,
 }
 
 /// Made when the stream is polled, so what nobody pulls is never encoded.

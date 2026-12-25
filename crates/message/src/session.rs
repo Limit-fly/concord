@@ -13,7 +13,7 @@ use futures_util::FutureExt;
 use serde_json::Value;
 use serde_json::value::RawValue;
 use tokio::sync::mpsc::error::TrySendError;
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::{Notify, Semaphore, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use crate::envelope::{Envelope, error_response, id_key, reply_within, result_room};
@@ -63,12 +63,17 @@ enum Refusal {
     Duplicate,
 }
 
+struct Pacing {
+    credit: Arc<Semaphore>,
+    due: Arc<Notify>,
+}
+
 pub struct Session<S: Service> {
     service: Arc<S>,
     limits: ServerConfig,
     outbox: mpsc::Sender<Vec<u8>>,
     admitted: Arc<Mutex<Admitted>>,
-    subs: Mutex<HashMap<u64, Arc<Semaphore>>>,
+    subs: Mutex<HashMap<u64, Pacing>>,
     next_sub: AtomicU64,
     hello: Mutex<Option<S::Hello>>,
     serial: mpsc::UnboundedSender<SerialJob>,
@@ -332,7 +337,10 @@ impl<S: Service> Session<S> {
             return;
         };
         let subs = lock(&self.subs);
-        if let Some(credit) = subs.get(&sub) {
+        if let Some(Pacing { credit, due }) = subs.get(&sub) {
+            if count == 0 {
+                due.notify_one();
+            }
             let room = Semaphore::MAX_PERMITS.saturating_sub(credit.available_permits());
             credit.add_permits(
                 usize::try_from(count)
@@ -373,6 +381,7 @@ impl<S: Service> Session<S> {
             options,
             snapshot,
             events,
+            due,
         } = reply;
         let sub = self.next_sub.fetch_add(1, Ordering::SeqCst);
         let credit = Arc::new(Semaphore::new(
@@ -380,7 +389,11 @@ impl<S: Service> Session<S> {
                 .unwrap_or(Semaphore::MAX_PERMITS)
                 .min(Semaphore::MAX_PERMITS),
         ));
-        lock(&self.subs).insert(sub, credit.clone());
+        let pacing = Pacing {
+            credit: credit.clone(),
+            due: due.clone(),
+        };
+        lock(&self.subs).insert(sub, pacing);
         // FlClash matches `proxy.watch`'s bytes up to the snapshot (lib/core/api/core_watch.dart).
         let mut body = format!("{{\"sub\":{sub}").into_bytes();
         if let Some(snapshot) = snapshot {
@@ -396,6 +409,7 @@ impl<S: Service> Session<S> {
             sub,
             events,
             credit,
+            due,
             batch_window: Duration::from_millis(u64::from(
                 options.max_batch_ms.unwrap_or(DEFAULT_BATCH_MS),
             )),

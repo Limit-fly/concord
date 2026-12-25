@@ -58,6 +58,7 @@ macro_rules! invoke_one {
                 options,
                 snapshot,
                 events: encode_events(subscription.events),
+                due: subscription.due,
             }))
         })
     };
