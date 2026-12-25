@@ -1314,6 +1314,34 @@ proxy-groups:
     }
 
     #[test]
+    fn rules_after_match_are_noted_only_when_neither_tcp_nor_udp_gets_to_them() {
+        let nodes = "proxies: [{name: a, type: http, server: h.test, port: 80}]\n\
+                     proxy-groups: [{name: g, type: select, proxies: [a, PASS]}]\n";
+        let noted = |list: &str| warned_paths(&format!("{nodes}{list}\n"));
+        for reached in [
+            "rules: ['MATCH,a', 'NETWORK,UDP,REJECT']",
+            "rules: ['MATCH,g', 'DOMAIN,b.test,DIRECT']",
+            "rules: ['MATCH,PASS', 'DOMAIN,b.test,DIRECT']",
+            "sub-rules: {s: ['MATCH,PASS-RULE', 'DOMAIN,b.test,DIRECT']}",
+        ] {
+            assert!(noted(reached).is_empty(), "{reached}");
+        }
+        for (path, dead) in [
+            ("rules", "rules: ['MATCH,a', 'NETWORK,TCP,DIRECT']"),
+            (
+                "rules",
+                "rules: ['MATCH,a', 'NETWORK,UDP,REJECT', 'DOMAIN,b.test,DIRECT']",
+            ),
+            (
+                "sub-rules[s]",
+                "sub-rules: {s: ['MATCH,a', 'NETWORK,UDP,REJECT']}",
+            ),
+        ] {
+            assert_eq!(noted(dead), [path], "{dead}");
+        }
+    }
+
+    #[test]
     fn a_node_option_the_core_reads_differently_is_noted_under_its_node() {
         let text = "proxies:\n  - {name: a, type: trojan, server: h.test, port: 443, password: p, client-fingerprint: chrome_pq}\n";
         let profile = load_text(text).unwrap();

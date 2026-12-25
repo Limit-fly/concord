@@ -441,9 +441,7 @@ impl ProxyProvider {
                 group.refresh_provider(self);
             }
         }
-        if self.check.period().is_some() {
-            self.check.kick();
-        }
+        self.check.nodes_loaded();
         self.shared.route.moved();
         self.shared.request_refresh();
     }
