@@ -40,7 +40,6 @@ pub(crate) struct ListenCtx {
     pub(crate) snapshot: Arc<Snapshot>,
     pub(crate) name: Arc<str>,
     pub(crate) special: Option<Arc<Special>>,
-    /// Shown in place of the address a client connected to.
     pub(crate) shown: Option<SocketAddr>,
 }
 
@@ -65,7 +64,7 @@ pub(crate) enum Auth {
     Global,
     Open,
     Own(Authenticator),
-    ByApp(Option<Arc<dyn Platform>>),
+    ByApp(Arc<dyn Platform>),
 }
 
 impl Auth {
@@ -97,8 +96,7 @@ impl Auth {
             dst: peer.local,
         };
         match self {
-            Self::ByApp(Some(platform)) => platform.find_owner(&flow).await.is_some(),
-            Self::ByApp(None) => false,
+            Self::ByApp(platform) => platform.find_owner(&flow).await.is_some(),
             Self::Global | Self::Open | Self::Own(_) => true,
         }
     }

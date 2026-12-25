@@ -17,6 +17,8 @@
   HarmonyOS also ignores `interface-name`. Each is reported with a warning, and the rest of the profile applies.
 - With no exit node set, a name that Tailscale resolves to addresses outside the tailnet now follows the mode and the
   rules, and is dialed at the address Tailscale answered. Such connections were refused before.
+- `external-controller: :9090`, with no address before the port, now listens on IPv6 as well as IPv4. Set a `secret` if
+  other machines can reach the port.
 
 ### Features
 

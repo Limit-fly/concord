@@ -304,7 +304,7 @@ impl HomeDir {
         Self::from_backend(root, |root| Backend::Unix(secure::Root::open(root, owner)))
     }
 
-    #[cfg(windows)]
+    #[cfg(all(windows, feature = "testing"))]
     pub fn with_windows_guard(
         root: impl Into<PathBuf>,
         owner_sid: Option<&str>,
@@ -318,7 +318,7 @@ impl HomeDir {
         Self::from_backend(root, |_| Backend::Plain)
     }
 
-    #[cfg(windows)]
+    #[cfg(all(windows, feature = "testing"))]
     pub fn current_windows_sid() -> io::Result<String> {
         win_secure::Guard::current_process_sid()
     }
@@ -677,6 +677,18 @@ impl HomeDir {
                 win_secure::create_temp_file(&base, &names, &temp, guard)
             }
         }
+    }
+
+    /// The file an unfinished atomic write named `temp` was going to be.
+    pub fn staged_for(temp: &str) -> Option<&str> {
+        let (rest, unique) = temp
+            .strip_prefix('.')?
+            .strip_suffix(".tmp")?
+            .rsplit_once('.')?;
+        let (file, pid) = rest.rsplit_once('.')?;
+        let digits =
+            |text: &str, radix: u32| !text.is_empty() && text.chars().all(|c| c.is_digit(radix));
+        (digits(pid, 10) && digits(unique, 16)).then_some(file)
     }
 
     fn temp_name(&self, name: &str) -> OsString {

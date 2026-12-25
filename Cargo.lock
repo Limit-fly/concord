@@ -1269,7 +1269,6 @@ dependencies = [
  "concord-common",
  "concord-engine",
  "concord-ffi",
- "concord-inbound",
  "concord-ipc",
  "concord-platform",
  "concord-rpc",
@@ -1477,6 +1476,7 @@ name = "concord-netstack"
 version = "0.1.1"
 dependencies = [
  "concord-common",
+ "concord-netstack",
  "concord-platform",
  "concord-test-support",
  "futures-util",
@@ -1509,6 +1509,7 @@ dependencies = [
  "async-trait",
  "bytes",
  "concord-common",
+ "concord-platform",
  "concord-test-support",
  "http",
  "libc",

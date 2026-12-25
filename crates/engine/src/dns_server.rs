@@ -85,7 +85,7 @@ impl DnsServer {
         let udp =
             UdpSocket::from_std(bound_socket(addr, Type::DGRAM, Protocol::UDP, mark)?.into())?;
         let stream = bound_socket(addr, Type::STREAM, Protocol::TCP, mark)?;
-        stream.listen(concord_inbound::LISTEN_BACKLOG)?;
+        stream.listen(concord_platform::LISTEN_BACKLOG)?;
         let tcp = TcpListener::from_std(stream.into())?;
 
         // A new runtime can already be looking names up while the old listener is serving.
@@ -180,22 +180,26 @@ async fn serve_tcp_with_quota(
     tasks: Tasks,
     quota: Arc<Quota>,
 ) {
-    concord_inbound::accept_loop(listener, stop, |stream, _| {
-        if config.load().platform.fd_pressure() {
-            drop(stream);
-            return;
-        }
-        let Some(permit) = quota.try_acquire_owned(1) else {
-            drop(stream);
-            return;
-        };
-        let config = config.clone();
-        tasks.spawn(async move {
-            let _permit = permit;
-            let _ = serve_stream(stream, &config).await;
-        });
-    })
-    .await;
+    let accept = concord_platform::accept_loop(
+        "dns.listen",
+        || listener.accept(),
+        |(stream, _)| {
+            if config.load().platform.fd_pressure() {
+                drop(stream);
+                return;
+            }
+            let Some(permit) = quota.try_acquire_owned(1) else {
+                drop(stream);
+                return;
+            };
+            let config = config.clone();
+            tasks.spawn(async move {
+                let _permit = permit;
+                let _ = serve_stream(stream, &config).await;
+            });
+        },
+    );
+    stop.run_until_cancelled(accept).await;
 }
 
 async fn read_tcp_frame_into<S>(

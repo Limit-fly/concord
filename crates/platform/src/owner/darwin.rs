@@ -1,4 +1,4 @@
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 use std::sync::atomic::{AtomicI32, Ordering};
 
@@ -25,9 +25,50 @@ const INSI: usize = 24 + 240;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Pcb {
-    pub local: SocketAddr,
-    pub v4: bool,
-    pub pid: u32,
+    local: Local,
+    pid: u32,
+}
+
+/// Where a socket is bound, as `xinpcb_n` and `in_sockinfo` both keep it: an IPv4 address sits in
+/// the last four bytes. A dual-stack socket has both families until it is connected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Local {
+    port: u16,
+    families: u8,
+    addr: [u8; 16],
+}
+
+impl Local {
+    fn read(port: &[u8], families: u8, addr: &[u8]) -> Option<Self> {
+        if families & (INP_IPV4 | INP_IPV6) == 0 {
+            return None;
+        }
+        Some(Self {
+            port: u16::from_be_bytes(port.try_into().ok()?),
+            families,
+            addr: addr.try_into().ok()?,
+        })
+    }
+
+    fn bound(self, network: Network, src: SocketAddr) -> Option<Bound> {
+        let ip = match src.ip() {
+            IpAddr::V4(_) if self.families & INP_IPV4 != 0 => {
+                let [.., a, b, c, d] = self.addr;
+                IpAddr::from([a, b, c, d])
+            }
+            IpAddr::V6(_) if self.families & INP_IPV6 != 0 => IpAddr::from(self.addr),
+            _ => return None,
+        };
+        if self.port != src.port() {
+            None
+        } else if ip == src.ip() {
+            Some(Bound::Exactly)
+        } else if network == Network::Udp && ip.is_unspecified() {
+            Some(Bound::Wildcard)
+        } else {
+            None
+        }
+    }
 }
 
 fn word(buf: &[u8], at: usize) -> Option<u32> {
@@ -49,10 +90,10 @@ fn parse_pcblist(buf: &[u8]) -> impl Iterator<Item = Pcb> {
                 pending = parse_inpcb(record);
             } else if kind == XSO_SOCKET
                 && len >= MIN_SOCKET
-                && let (Some((local, v4)), Some(pid)) = (pending.take(), word(record, 68))
+                && let (Some(local), Some(pid)) = (pending.take(), word(record, 68))
                 && has_descriptor(record)
             {
-                return Some(Pcb { local, v4, pid });
+                return Some(Pcb { local, pid });
             }
         }
     })
@@ -68,43 +109,12 @@ fn has_descriptor(socket: &[u8]) -> bool {
     state & SS_NOFDREF == 0 || flags & SOF_MP_SUBFLOW != 0
 }
 
-fn parse_inpcb(record: &[u8]) -> Option<(SocketAddr, bool)> {
-    let port = u16::from_be_bytes(record.get(18..20)?.try_into().ok()?);
-    local_addr(port, *record.get(44)?, record.get(64..80)?)
-}
-
-/// `flags` says which address `addr` holds; an IPv4 one sits in its last four bytes, as both
-/// `xinpcb_n` and `in_sockinfo` keep it.
-fn local_addr(port: u16, flags: u8, addr: &[u8]) -> Option<(SocketAddr, bool)> {
-    if flags & INP_IPV4 != 0 {
-        let octets: [u8; 4] = addr.get(12..16)?.try_into().ok()?;
-        Some((
-            SocketAddr::new(IpAddr::V4(Ipv4Addr::from(octets)), port),
-            true,
-        ))
-    } else if flags & INP_IPV6 != 0 {
-        let ip = Ipv6Addr::from(<[u8; 16]>::try_from(addr).ok()?);
-        let ip = ip.to_ipv4_mapped().map_or(IpAddr::V6(ip), IpAddr::V4);
-        Some((SocketAddr::new(ip, port), false))
-    } else {
-        None
-    }
-}
-
-fn bound(local: SocketAddr, v4: bool, network: Network, src: SocketAddr) -> Option<Bound> {
-    if local.port() != src.port() || v4 != src.is_ipv4() {
-        None
-    } else if local.ip() == src.ip() {
-        Some(Bound::Exactly)
-    } else if network == Network::Udp && local.ip().is_unspecified() {
-        Some(Bound::Wildcard)
-    } else {
-        None
-    }
+fn parse_inpcb(record: &[u8]) -> Option<Local> {
+    Local::read(record.get(18..20)?, *record.get(44)?, record.get(64..80)?)
 }
 
 fn select(sockets: impl Iterator<Item = Pcb>, network: Network, src: SocketAddr) -> Option<u32> {
-    closest_bind(sockets.filter_map(|pcb| Some((bound(pcb.local, pcb.v4, network, src)?, pcb.pid))))
+    closest_bind(sockets.filter_map(|pcb| Some((pcb.local.bound(network, src)?, pcb.pid))))
 }
 
 fn read_pcblist(network: Network) -> Option<Vec<u8>> {
@@ -257,10 +267,10 @@ impl DescriptorWalk {
             if i64::from(fd.proc_fdtype) != i64::from(libc::PROX_FDTYPE_SOCKET) {
                 continue;
             }
-            let Some((local, v4)) = socket(&mut self.info, self.network, pid, fd.proc_fd) else {
+            let Some(local) = socket(&mut self.info, self.network, pid, fd.proc_fd) else {
                 continue;
             };
-            match bound(local, v4, self.network, self.src) {
+            match local.bound(self.network, self.src) {
                 Some(Bound::Exactly) => return true,
                 Some(Bound::Wildcard) => {
                     self.wildcard.get_or_insert(pid);
@@ -273,7 +283,7 @@ impl DescriptorWalk {
 }
 
 /// The local address of an Internet socket of `network`, read into `info` as `struct socket_fdinfo`.
-fn socket(info: &mut [u8], network: Network, pid: i32, fd: i32) -> Option<(SocketAddr, bool)> {
+fn socket(info: &mut [u8], network: Network, pid: i32, fd: i32) -> Option<Local> {
     let size = libc::c_int::try_from(info.len()).ok()?;
     // SAFETY: `info` is writable for the `size` bytes passed.
     let written = unsafe {
@@ -291,7 +301,7 @@ fn socket(info: &mut [u8], network: Network, pid: i32, fd: i32) -> Option<(Socke
     parse_fdinfo(info, network)
 }
 
-fn parse_fdinfo(info: &[u8], network: Network) -> Option<(SocketAddr, bool)> {
+fn parse_fdinfo(info: &[u8], network: Network) -> Option<Local> {
     let kind = word(info, SOI_KIND)?;
     let ours = match network {
         Network::Tcp => kind == SOCKINFO_TCP,
@@ -305,8 +315,11 @@ fn parse_fdinfo(info: &[u8], network: Network) -> Option<(SocketAddr, bool)> {
     }
     // in_sockinfo: insi_lport at 4 keeps the port in network order, insi_vflag at 24 takes the
     // INP_IPV4/INP_IPV6 values, insi_laddr at 48.
-    let port = u16::from_be_bytes(info.get(INSI + 4..INSI + 6)?.try_into().ok()?);
-    local_addr(port, *info.get(INSI + 24)?, info.get(INSI + 48..INSI + 64)?)
+    Local::read(
+        info.get(INSI + 4..INSI + 6)?,
+        *info.get(INSI + 24)?,
+        info.get(INSI + 48..INSI + 64)?,
+    )
 }
 
 fn all_pids() -> Vec<i32> {
@@ -432,14 +445,7 @@ mod tests {
 
         let dump = [header, inpcb, socket, ignored, trailer].concat();
         let sockets: Vec<_> = parse_pcblist(&dump).collect();
-        assert_eq!(
-            sockets,
-            vec![Pcb {
-                local: "10.0.0.7:8080".parse().unwrap(),
-                v4: true,
-                pid: 4321
-            }]
-        );
+        assert_eq!(sockets, vec![pcb("10.0.0.7:8080", 4321)]);
         assert_eq!(
             select(
                 parse_pcblist(&dump),
@@ -471,11 +477,7 @@ mod tests {
             dump.extend(record(XSO_SOCKET, 120, &[(68, &pid.to_ne_bytes())]));
             complete.push((
                 dump.len(),
-                Pcb {
-                    local: SocketAddr::from((ip, 8080)),
-                    v4: true,
-                    pid,
-                },
+                pcb(&SocketAddr::from((ip, 8080)).to_string(), pid),
             ));
         }
         for end in 0..=dump.len() {
@@ -496,11 +498,22 @@ mod tests {
         }
     }
 
-    fn pcb(local: &str, pid: u32) -> Pcb {
-        let local: SocketAddr = local.parse().unwrap();
+    fn local(addr: &str) -> Local {
+        let addr: SocketAddr = addr.parse().unwrap();
+        let (families, bytes) = match addr.ip() {
+            IpAddr::V4(ip) => (INP_IPV4, ip.to_ipv6_compatible().octets()),
+            IpAddr::V6(ip) => (INP_IPV6, ip.octets()),
+        };
+        Local {
+            port: addr.port(),
+            families,
+            addr: bytes,
+        }
+    }
+
+    fn pcb(addr: &str, pid: u32) -> Pcb {
         Pcb {
-            local,
-            v4: local.is_ipv4(),
+            local: local(addr),
             pid,
         }
     }
@@ -544,7 +557,7 @@ mod tests {
             info[INSI + 60..INSI + 64].copy_from_slice(&[127, 0, 0, 1]);
             info
         };
-        let local = Some(("127.0.0.1:8080".parse().unwrap(), true));
+        let local = Some(local("127.0.0.1:8080"));
 
         let tcp = fdinfo(SOCKINFO_TCP, libc::IPPROTO_TCP);
         assert_eq!(parse_fdinfo(&tcp, Network::Tcp), local);
@@ -684,7 +697,7 @@ mod tests {
         let own = std::process::id();
         let listed = || {
             parse_pcblist(&read_pcblist(Network::Tcp).unwrap())
-                .filter(|pcb| pcb.local == src && pcb.pid == own)
+                .filter(|pcb| pcb.local.bound(Network::Tcp, src).is_some() && pcb.pid == own)
                 .count()
         };
         let mut seen = listed();
@@ -737,5 +750,20 @@ mod tests {
             any.local_addr().unwrap().port(),
         );
         assert_eq!(find_by_descriptors(Network::Udp, src), Some(own));
+    }
+
+    #[test]
+    fn a_dual_stack_udp_socket_owns_its_flows_of_either_family() {
+        let socket = Socket::new(Domain::IPV6, Type::DGRAM, None).unwrap();
+        socket.set_only_v6(false).unwrap();
+        let any: SocketAddr = "[::]:0".parse().unwrap();
+        socket.bind(&any.into()).unwrap();
+        let port = socket.local_addr().unwrap().as_socket().unwrap().port();
+        let own = std::env::current_exe().unwrap();
+        for ip in ["::1", "127.0.0.1"] {
+            let src = SocketAddr::new(ip.parse().unwrap(), port);
+            let owner = find(Network::Udp, src).unwrap();
+            assert_eq!(owner.path, own.to_str().unwrap(), "{src}");
+        }
     }
 }

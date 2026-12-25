@@ -15,7 +15,6 @@ pub struct NativePlatform {
     #[cfg(any(linux_host, target_os = "macos"))]
     tun_dns: RwLock<Vec<IpAddr>>,
     tables: netinfo::Cache,
-    #[cfg(windows)]
     owners: owner::Owners,
 }
 
@@ -44,15 +43,7 @@ impl Platform for NativePlatform {
     }
 
     async fn find_owner(&self, flow: &FlowKey) -> Option<ProcessInfo> {
-        #[cfg(windows)]
-        return self.owners.find(flow).await;
-        #[cfg(not(windows))]
-        {
-            let (network, src) = (flow.network, flow.src);
-            owner::blocking(move || owner::find_owner_blocking(network, src))
-                .await
-                .flatten()
-        }
+        self.owners.find(flow).await
     }
 
     fn default_interface(&self) -> Option<InterfaceInfo> {

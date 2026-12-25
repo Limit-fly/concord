@@ -131,23 +131,6 @@ impl Queued {
     }
 }
 
-pub(super) struct CloseEpoch {
-    pub(super) closes: u64,
-    pub(super) closing: CancellationToken,
-}
-
-impl CloseEpoch {
-    pub(super) fn capture(inner: &Inner) -> Self {
-        let closes = inner.table.closes();
-        let mut closing = inner.table.closing();
-        if inner.table.closes() != closes {
-            closing = CancellationToken::new();
-            closing.cancel();
-        }
-        CloseEpoch { closes, closing }
-    }
-}
-
 #[derive(Default)]
 enum SniffState {
     #[default]

@@ -313,7 +313,7 @@ proxy-groups: [{name: g, type: select, use: [p]}]",
         .map(|(name, _)| name.to_string())
         .collect();
     assert_eq!(names, ["between", "same"]);
-    assert!(matches!(rig.resolve("same"), Resolved::Route { .. }));
+    assert!(matches!(rig.resolve("same"), Resolved::Route(_)));
 }
 
 const LISTED: &str = "mesh:

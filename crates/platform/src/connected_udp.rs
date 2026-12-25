@@ -1,6 +1,6 @@
 use std::io;
 
-use crate::is_lost_connection;
+use crate::listen::is_lost_connection;
 
 /// Whether `err`, on a connected UDP socket, is an ICMP message about an earlier datagram.
 pub fn is_icmp_report(err: &io::Error) -> bool {

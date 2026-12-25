@@ -68,7 +68,9 @@ fn in_place(home: &HomeDir, file: &str, size: Option<u64>) -> bool {
 
 fn sweep(home: &HomeDir, index: &Index) {
     let _ = home.remove_dir_confined(home.join(staging_dir()));
-    remove_files(home, MITM_DIR, |name| temp_of(name) == Some(INDEX_FILE));
+    remove_files(home, MITM_DIR, |name| {
+        HomeDir::staged_for(name) == Some(INDEX_FILE)
+    });
     // A volume that ignores case lists a file under the spelling it was first written with.
     let used: HashSet<String> = index
         .urls
@@ -77,7 +79,7 @@ fn sweep(home: &HomeDir, index: &Index) {
         .map(str::to_ascii_lowercase)
         .collect();
     remove_files(home, MANAGED_DIR, |name| {
-        temp_of(name).is_some_and(is_managed_file_name)
+        HomeDir::staged_for(name).is_some_and(is_managed_file_name)
             || (is_managed_file_name(name) && !used.contains(&name.to_ascii_lowercase()))
     });
 }
@@ -97,16 +99,4 @@ fn remove_files(home: &HomeDir, dir: &str, unwanted: impl Fn(&str) -> bool) {
             let _ = home.remove_file(&path);
         }
     }
-}
-
-/// The file a leftover of `HomeDir`'s atomic writes was going to be: `.<file>.<pid>.<hex>.tmp`.
-fn temp_of(name: &str) -> Option<&str> {
-    let (rest, unique) = name
-        .strip_prefix('.')?
-        .strip_suffix(".tmp")?
-        .rsplit_once('.')?;
-    let (file, pid) = rest.rsplit_once('.')?;
-    let digits =
-        |text: &str, radix: u32| !text.is_empty() && text.chars().all(|c| c.is_digit(radix));
-    (digits(pid, 10) && digits(unique, 16)).then_some(file)
 }

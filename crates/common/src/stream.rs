@@ -385,6 +385,7 @@ impl Stream for tokio::net::TcpStream {
 
 impl Stream for tokio::io::DuplexStream {}
 
+#[cfg(feature = "testing")]
 impl<T: AsyncRead + AsyncWrite + Send + Unpin + 'static> Stream for tokio::io::BufStream<T> {}
 
 impl<S: Stream + ?Sized> Stream for Box<S> {

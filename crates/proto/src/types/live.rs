@@ -1,7 +1,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{ChangeOrigin, LogLevel, Network, RouteStamp, StateChangeKind, WatchOptions};
+use super::{ChangeOrigin, LogLevel, Network, StateChangeKind, WatchOptions};
 
 dto! {
     #[derive(Default)]
@@ -583,5 +583,3 @@ pub enum DelayRunEvent {
     },
     Done,
 }
-
-pub type RouteSnapshot = RouteStamp;

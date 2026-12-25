@@ -326,11 +326,6 @@ pub fn process_memory_footprint() -> Option<u64> {
     None
 }
 
-#[cfg(any(target_os = "ios", test))]
-fn apple_available_from(value: usize) -> Option<u64> {
-    Some(value as u64)
-}
-
 #[cfg(target_os = "ios")]
 fn resolve_os_proc_available_memory() -> Option<unsafe extern "C" fn() -> libc::size_t> {
     // SAFETY: `dlsym` is given a NUL-terminated symbol name; `os_proc_available_memory` takes
@@ -385,7 +380,7 @@ pub fn available_memory() -> Option<u64> {
     let func = resolve_os_proc_available_memory()?;
     // SAFETY: `os_proc_available_memory` takes no arguments and returns available bytes (`0` is
     // a valid exhausted-memory reading on iOS).
-    apple_available_from(unsafe { func() })
+    Some(unsafe { func() } as u64)
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "ios", windows)))]
@@ -540,8 +535,6 @@ mod tests {
         std::fs::remove_file(cg.join("memory.current")).unwrap();
         assert_eq!(available_memory_in(&cg, &meminfo), Some(0));
 
-        assert_eq!(apple_available_from(0), Some(0));
-        assert_eq!(apple_available_from(4096), Some(4096));
         assert_eq!(parse_meminfo_available("MemTotal: 100 kB\n"), None);
     }
 

@@ -42,25 +42,7 @@ fn cache_key(name: &str) -> Option<&str> {
         ))
         .unwrap()
     });
-    // HomeDir::replace_atomic stages .<key>.<pid>.<subsec nanos and counter in hex>.tmp.
-    static STAGED: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(concat!(
-            r"^\.(.+)\.([1-9][0-9]*)\.",
-            r"(0|[1-9a-f][0-9a-f]{0,6}|[1-3][0-9a-f]{7})(0|[1-9a-f][0-9a-f]{0,15})\.tmp$"
-        ))
-        .unwrap()
-    });
-    let key = if name.starts_with('.') {
-        let parts = STAGED.captures(name)?;
-        parts[2].parse::<u32>().ok()?;
-        // The shorter alternative matches first when the counter allows either split.
-        if u32::from_str_radix(&parts[3], 16).ok()? >= 1_000_000_000 {
-            return None;
-        }
-        parts.get(1)?.as_str()
-    } else {
-        name
-    };
+    let key = HomeDir::staged_for(name).unwrap_or(name);
     KEY.captures(key)?[3].parse::<u32>().ok()?;
     Some(key)
 }
@@ -455,11 +437,7 @@ mod tests {
             "note".into(),
             "local.mrs".into(),
             "foreign.tmp".into(),
-            format!(".{b}.1.2.tmp"),
             format!(".{b}.x.ab.tmp"),
-            format!(".{b}.1.AB.tmp"),
-            format!(".{b}.1.3b9aca001111111111111111.tmp"),
-            format!(".{b}.1.3fffffff1111111111111111.tmp"),
             b.replace("domain-set", "unknown"),
             b.replace("auto", "other"),
             b[1..].to_owned(),
@@ -468,8 +446,6 @@ mod tests {
         ];
         let unused = [
             format!(".{b}.1.20.tmp"),
-            format!(".{b}.1.3b9ac9ff1111111111111111.tmp"),
-            format!(".{b}.1.3b9aca0011111111.tmp"),
             b.replace(&format!("-{REVISION}.mrs"), "-42.mrs"),
             b,
         ];

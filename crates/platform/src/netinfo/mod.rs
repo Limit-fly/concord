@@ -1,3 +1,4 @@
+#[cfg(any(unix, test))]
 mod resolv;
 #[cfg(any(linux_host, test))]
 mod resolved;
@@ -24,7 +25,8 @@ use std::net::{IpAddr, SocketAddr};
 
 use crate::InterfaceInfo;
 
-pub use resolv::parse_resolv_conf;
+#[cfg(unix)]
+pub(crate) use resolv::parse_resolv_conf;
 pub use tables::{Cache, Tables};
 
 /// Every address on the host's interfaces, as Go's `net.InterfaceAddrs`.

@@ -654,6 +654,7 @@ impl Guard {
         Some(Self::new(id.user_sid, id.default_owner_sid, owner_sid))
     }
 
+    #[cfg(any(test, feature = "testing"))]
     pub(super) fn for_testing(owner_sid: Option<&str>) -> io::Result<Self> {
         let id = query_process_identity()?;
         let owner_sid = match owner_sid {
@@ -672,6 +673,7 @@ impl Guard {
         PrivateDescriptor::new(std::iter::once(self.process_user.as_str()).chain(served))
     }
 
+    #[cfg(feature = "testing")]
     pub(super) fn current_process_sid() -> io::Result<String> {
         Ok(query_process_identity()?.user_sid)
     }

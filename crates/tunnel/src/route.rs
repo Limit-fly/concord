@@ -14,7 +14,7 @@ use concord_common::{
     Address, ConnStep, CoreError, FindProcessMode, Initiator, IpVersion, LookupIps, MeshName,
     Network, Outbound, OutboundKind, RouteState, TunnelMode, Underlay,
 };
-use concord_group::{Outbounds, Resolved, Touch};
+use concord_group::{Outbounds, Resolved, Route, Touch};
 use concord_rules::{MatchCtx, RouteProgram, RuleRef, Run, Step};
 use rand::seq::IndexedRandom;
 use tokio::time::timeout;
@@ -74,7 +74,7 @@ pub(crate) struct MatchedRule {
 
 /// What the joined network took the flow for.
 pub(crate) enum MeshClaim {
-    /// The address dialed and reported.
+    /// The address routing fixed for the dial, which the connection is reported with.
     Addr(IpAddr),
     /// The name, which only the network may answer.
     Name(Arc<str>, Option<LookupIps>),
@@ -146,50 +146,35 @@ impl Decision {
         rule: Option<MatchedRule>,
     ) -> io::Result<Self> {
         match resolved {
-            Resolved::Route {
-                leaf,
-                chain,
-                provider_chain,
-                exit_group,
-                ..
-            } => Ok(Decision {
+            Resolved::Route(route) | Resolved::Rematch(route) => Ok(Decision {
                 target: target.to_string(),
-                smart: outbounds.has_smart(&chain),
+                smart: outbounds.has_smart(&route.chain),
                 rematched: false,
-                direct: outbounds.counts_direct(leaf.as_ref()),
+                direct: outbounds.counts_direct(route.leaf.as_ref()),
                 carried: OnceLock::new(),
-                leaf,
-                chain,
-                provider_chain,
-                exit_group,
+                leaf: route.leaf,
+                chain: route.chain,
+                provider_chain: route.provider_chain,
+                exit_group: route.exit_group,
                 rule,
                 http_pending: false,
                 claim: None,
             }),
-            Resolved::Rematch(leaf) => {
-                let info = leaf.info();
-                let provider = info.provider.clone().unwrap_or_else(|| Arc::from(""));
-                let chain: Box<[Arc<str>]> = Box::new([info.name.clone()]);
-                Ok(Decision {
-                    target: target.to_string(),
-                    provider_chain: Box::new([provider]),
-                    direct: outbounds.counts_direct(leaf.as_ref()),
-                    carried: OnceLock::new(),
-                    leaf,
-                    chain,
-                    exit_group: None,
-                    rule,
-                    http_pending: false,
-                    smart: false,
-                    rematched: false,
-                    claim: None,
-                })
-            }
             Resolved::Rejected(reason) => Err(CoreError::Rejected(reason.to_string()).into()),
             Resolved::Pass | Resolved::PassRule | Resolved::Unknown => {
                 Err(CoreError::UnknownNode(target.to_string()).into())
             }
         }
+    }
+
+    /// Moves the decision to the route a smart group takes next.
+    pub(crate) fn reroute(&mut self, outbounds: &Outbounds, route: Route) {
+        self.direct = outbounds.counts_direct(route.leaf.as_ref());
+        self.carried = OnceLock::new();
+        self.leaf = route.leaf;
+        self.chain = route.chain;
+        self.provider_chain = route.provider_chain;
+        self.exit_group = route.exit_group;
     }
 
     /// What a later walk of the same target must give again for an outbound IP answer to
@@ -331,7 +316,7 @@ async fn decide(
         if let Some(host) = flow.rule_host()
             && let Some(owner) = route_mesh_name(host, mesh).await?
         {
-            match crate::target::place_name(flow, mesh, &owner, deadline).await {
+            match place_name(flow, mesh, &owner, deadline).await {
                 Ok(ip) => outside = Some(ip),
                 Err(claim) => {
                     let mut decision = mesh_decision(flow, runtime, host_key, touch, owner)?;
@@ -353,6 +338,34 @@ async fn decide(
         decision.claim = Some(MeshClaim::Addr(ip));
     }
     Ok(decision)
+}
+
+/// The address to dial by rule when the network answers `owner` but does not carry it.
+async fn place_name(
+    flow: &mut FlowState,
+    mesh: &dyn MeshClaims,
+    owner: &Arc<str>,
+    deadline: tokio::time::Instant,
+) -> Result<IpAddr, MeshClaim> {
+    let name = |answer| MeshClaim::Name(owner.clone(), answer);
+    let Some(host) = flow.host.clone() else {
+        let outside = flow.dst_ip.filter(|ip| mesh.outside(*ip));
+        return outside.ok_or_else(|| name(None));
+    };
+    if flow.cached_only || !same_name(&host, owner) {
+        return Err(name(None));
+    }
+    flow.timing.mark(ConnStep::DnsStart);
+    let placed = mesh.place(&host, deadline).await;
+    flow.timing.mark(ConnStep::DnsEnd);
+    let placed = placed.ok_or_else(|| name(None))?;
+    let Some(ip) = pick_ip(&placed.ips).filter(|_| placed.outside) else {
+        return Err(name(Some(placed.ips)));
+    };
+    flow.dst_ip = Some(ip);
+    flow.ip_resolved = true;
+    flow.resolved = every(&placed.ips).collect();
+    Ok(ip)
 }
 
 async fn route_mesh_name(host: &str, mesh: &dyn MeshClaims) -> io::Result<Option<Arc<str>>> {
@@ -499,17 +512,17 @@ async fn walk_rules<'a>(
                         .resolve(name, &flow.meta, host_key, Touch::No),
                 };
                 let (target, candidate) = match look(target) {
-                    Resolved::Rematch(leaf) => {
-                        if rematch(flow, &mut state, leaf.as_ref(), rematch_chain) {
+                    Resolved::Rematch(route) => {
+                        if rematch(flow, &mut state, route.leaf.as_ref(), rematch_chain) {
                             run.restart(state.special_rules.as_deref());
                             continue;
                         }
-                        let name = leaf.info().name.clone();
+                        let name = route.leaf.info().name.clone();
                         let matched = matched_rule(&runtime.program, rule);
                         return Decision::of(
                             &runtime.outbounds,
                             &name,
-                            Resolved::Rematch(leaf),
+                            Resolved::Rematch(route),
                             Some(matched),
                         );
                     }
@@ -522,14 +535,15 @@ async fn walk_rules<'a>(
                         continue;
                     }
                     Resolved::PassRule => ("REJECT", look("REJECT")),
-                    Resolved::Route { udp: false, .. } if flow.meta.network == Network::Udp => {
+                    Resolved::Route(Route { udp: false, .. })
+                        if flow.meta.network == Network::Udp =>
+                    {
                         run.skip();
                         continue;
                     }
                     candidate => (target, candidate),
                 };
-                let resolved = if touch == Touch::Yes && matches!(candidate, Resolved::Route { .. })
-                {
+                let resolved = if touch == Touch::Yes && matches!(candidate, Resolved::Route(_)) {
                     runtime
                         .outbounds
                         .resolve(target, &flow.meta, host_key, touch)
@@ -578,12 +592,12 @@ fn rematch(
     }
 }
 
-pub(crate) fn pick_ip(ips: &LookupIps) -> Option<IpAddr> {
+fn pick_ip(ips: &LookupIps) -> Option<IpAddr> {
     let pool = if ips.v4.is_empty() { &ips.v6 } else { &ips.v4 };
     pool.choose(&mut rand::rng()).copied()
 }
 
-pub(crate) fn every(ips: &LookupIps) -> impl Iterator<Item = IpAddr> + '_ {
+fn every(ips: &LookupIps) -> impl Iterator<Item = IpAddr> + '_ {
     ips.v4.iter().chain(&ips.v6).copied()
 }
 

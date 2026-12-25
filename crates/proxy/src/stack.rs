@@ -492,7 +492,7 @@ impl Stack {
         inner.live()?;
         let ip = inner.local_for(remote.ip())?;
         let mut local = SocketAddr::new(ip, inner.port());
-        while inner.tcp.is_bound(local, remote) {
+        while inner.tcp.owns(local, remote) {
             local.set_port(inner.port());
         }
         let stream = inner.tcp.connect(local, remote, congestion)?;

@@ -83,7 +83,7 @@ fn bind(path: &Path) -> Result<(UnixListener, SocketFile), ListenError> {
     let file = SocketFile(path.to_owned());
     // Before `listen`: nobody can connect while the file still has the mode the umask gave it.
     fs::set_permissions(path, Permissions::from_mode(0o600))?;
-    let listener = socket.listen(concord_inbound::LISTEN_BACKLOG.unsigned_abs())?;
+    let listener = socket.listen(concord_platform::LISTEN_BACKLOG.unsigned_abs())?;
     Ok((listener, file))
 }
 
@@ -123,10 +123,10 @@ impl Listener {
         let cancel = stop.clone();
         let (runtime, server, ids) = (handle.clone(), server.clone(), ids.clone());
         handle.spawn(async move {
-            concord_inbound::accept_loop_with(
+            let accept = concord_platform::accept_loop(
+                "host sessions",
                 || listener.accept(),
-                cancel.clone(),
-                |stream, _| {
+                |(stream, _)| {
                     let id = next_id(&ids);
                     runtime.spawn(session(
                         server.clone(),
@@ -136,8 +136,8 @@ impl Listener {
                         cancel.clone(),
                     ));
                 },
-            )
-            .await;
+            );
+            cancel.run_until_cancelled(accept).await;
         });
         *slot = Slot::Listening {
             _cancel_on_drop: stop.drop_guard(),

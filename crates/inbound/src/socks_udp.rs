@@ -12,13 +12,13 @@ use concord_common::{
     Address, InboundInfo, InboundKind, PacketBuf, UdpAssoc, UdpFlow, UdpPayload, UdpReply,
     next_conn, open_udp_assoc,
 };
+use futures_util::FutureExt;
 use tokio::io::AsyncReadExt;
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::task::coop::consume_budget;
 use tokio::time::Instant;
 
-use crate::accept::next_backoff;
 use crate::bind::{bind_udp_ephemeral, ephemeral_addr};
 use crate::ctx::{LanCheck, ListenCtx, Peer, Slot};
 use crate::listener::Service;
@@ -27,7 +27,7 @@ use crate::socks5::{
     REP_NOT_ALLOWED, UdpBindTarget, Writer, addr_len, decode_udp, write_addr,
 };
 use crate::spec::{Authenticated, Policy};
-use crate::udp::{DRAIN_BATCH, poll_try_send};
+use crate::udp::{poll_try_send, receive, recv_from};
 
 pub(crate) const ASSOC_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 pub(crate) const MAX_ASSOCS: usize = 16_384;
@@ -351,34 +351,6 @@ impl SocksAssoc {
         out.tunnel_assoc
             .handle(flow, UdpPayload::Owned(packet), reply);
     }
-
-    async fn receive(&mut self, socket: &UdpSocket, out: &Arc<RelayOut>) {
-        let mut delay = Duration::ZERO;
-        loop {
-            let batch: io::Result<()> = async {
-                socket.readable().await?;
-                for _ in 0..DRAIN_BATCH {
-                    consume_budget().await;
-                    let mut packet = PacketBuf::take();
-                    match socket.try_recv_from(packet.spare_mut()) {
-                        Ok((len, from)) => {
-                            delay = Duration::ZERO;
-                            packet.advance(len);
-                            self.admit(packet, from, out);
-                        }
-                        Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
-                        Err(err) => return Err(err),
-                    }
-                }
-                Ok(())
-            }
-            .await;
-            if batch.is_err() {
-                delay = next_backoff(delay);
-                tokio::time::sleep(delay).await;
-            }
-        }
-    }
 }
 
 async fn watch_control_until_closed(control: &mut TcpStream) {
@@ -479,10 +451,12 @@ impl DedicatedRelay {
                 out.drive_writable(&self.socket).await;
                 Ok(())
             },
-            async {
-                self.assoc.receive(&self.socket, out).await;
-                Ok(())
-            },
+            receive(
+                &self.socket,
+                |packet| recv_from(&self.socket, packet),
+                |packet, from| self.assoc.admit(packet, from, out),
+            )
+            .map(|never| -> Result<(), ()> { never }),
         );
         drop(guard);
     }
@@ -656,7 +630,7 @@ mod tests {
         let mut task = tokio::spawn(relay.run(server));
         udp.send_to(UPLINK, addr).await.unwrap();
         let reply = capture_reply(&capture).await;
-        for _ in 0..DRAIN_BATCH {
+        for _ in 0..crate::udp::DRAIN_BATCH {
             control.write_all(&[1; 64]).await.unwrap();
             udp.send_to(UPLINK, addr).await.unwrap();
         }

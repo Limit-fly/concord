@@ -2,7 +2,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use concord_common::{FlowHandler, Tasks};
-use concord_inbound::{ListenSpec, Listeners, NamedListener, TlsDialer};
+use concord_inbound::{ListenSpec, Listeners, NamedListener, PlatformTransparent, TlsDialer};
 use concord_platform::Platform;
 use concord_tunnel::Runtime;
 
@@ -25,7 +25,7 @@ impl ListenerSet {
         Self {
             status,
             tasks,
-            open: Listeners::native(platform),
+            open: Listeners::new(platform, Arc::new(PlatformTransparent)),
             credential: None,
             system_proxy: None,
         }

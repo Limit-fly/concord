@@ -37,7 +37,7 @@ use serde_json::{Map, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::{
-    BuildFailure, Built, Builtin, GroupDeps, NodeFactory, Outbounds, Resolved, RouteMoved,
+    BuildFailure, Built, Builtin, GroupDeps, NodeFactory, Outbounds, Resolved, Route, RouteMoved,
     SelectionStore, TestDefaults, Touch,
 };
 
@@ -695,7 +695,7 @@ impl Rig {
 
     pub fn leaf_at(&self, name: &str, host: &str) -> String {
         match self.out.resolve(name, &Rig::flow(host), None, Touch::Yes) {
-            Resolved::Route { leaf, .. } | Resolved::Rematch(leaf) => leaf.info().name.to_string(),
+            Resolved::Route(route) | Resolved::Rematch(route) => route.leaf.info().name.to_string(),
             Resolved::Pass => "<pass>".into(),
             Resolved::PassRule => "<pass-rule>".into(),
             Resolved::Rejected(_) => "<rejected>".into(),
@@ -705,7 +705,9 @@ impl Rig {
 
     pub fn chain(&self, name: &str) -> Vec<String> {
         match self.resolve(name) {
-            Resolved::Route { chain, .. } => chain.iter().map(|name| name.to_string()).collect(),
+            Resolved::Route(Route { chain, .. }) => {
+                chain.iter().map(|name| name.to_string()).collect()
+            }
             _ => Vec::new(),
         }
     }

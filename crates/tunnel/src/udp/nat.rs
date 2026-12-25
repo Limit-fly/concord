@@ -23,7 +23,7 @@ pub(super) struct FlowInit {
     pub(super) id: FlowId,
     pub(super) state: FlowState,
     pub(super) reply: Arc<dyn UdpReply>,
-    pub(super) epoch: CloseEpoch,
+    pub(super) closing: CancellationToken,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -281,11 +281,11 @@ pub(super) fn handle_scoped(
             match found {
                 Some(known) => (id, known),
                 None => {
-                    if let Some(runtime) = inner.runtime_for(flow.inbound.kind) {
+                    if let Some(entered) = inner.enter(flow.inbound.kind) {
                         let scope = scope.cloned();
                         start_flow(
                             inner,
-                            runtime,
+                            entered,
                             scope,
                             id,
                             flow.meta(),
@@ -352,7 +352,7 @@ fn spawn_established(inner: &Arc<Inner>, init: FlowInit) {
 
 fn start_flow(
     inner: &Arc<Inner>,
-    runtime: Arc<Runtime>,
+    (runtime, closing): (Arc<Runtime>, CancellationToken),
     scope: Option<Arc<AssocScope>>,
     id: FlowId,
     meta: FlowMeta,
@@ -362,7 +362,6 @@ fn start_flow(
     let Some((state, plan)) = prepare_flow_state(&runtime, meta) else {
         return;
     };
-    let epoch = CloseEpoch::capture(inner);
     let idle = idle_for(id.dst.port(), payload.as_slice());
     let slot = inner
         .nat
@@ -382,14 +381,14 @@ fn start_flow(
                 id,
                 state,
                 reply,
-                epoch,
+                closing,
             },
         );
     }
 }
 
 pub(super) async fn establish(inner: Arc<Inner>, mut init: FlowInit) {
-    let closing = init.epoch.closing.clone();
+    let closing = init.closing.clone();
     let scope = init.scope.clone();
     let flow = init.flow.clone();
     let set_up = async {
@@ -513,7 +512,7 @@ pub(super) async fn connect(inner: &Arc<Inner>, init: &mut FlowInit) -> io::Resu
         scope: init.scope.as_ref(),
         target,
         via,
-        closes: init.epoch.closes,
+        closing: &init.closing,
         deadline,
     };
     connect_and_flush(inner, &init.runtime, &init.flow, &init.id, &spec).await

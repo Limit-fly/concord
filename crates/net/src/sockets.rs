@@ -25,8 +25,6 @@ use crate::held::Held;
 const ANY_GLOBAL_V4: IpAddr = IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1));
 const ANY_GLOBAL_V6: IpAddr = IpAddr::V6(Ipv6Addr::new(0x2606, 0x4700, 0, 0, 0, 0, 0, 0x1111));
 
-const LISTEN_BACKLOG: i32 = i32::MAX;
-
 /// A socket with no one peer is routed as for a global address of its family, unless the address
 /// it binds already says otherwise.
 fn route_as(local: SocketAddr) -> IpAddr {
@@ -422,7 +420,7 @@ impl SocketFactory for Sockets {
             socket.set_reuse_address(true)?;
         }
         bind_within_family(&socket, local)?;
-        socket.listen(LISTEN_BACKLOG)?;
+        socket.listen(concord_platform::LISTEN_BACKLOG)?;
         socket.set_nonblocking(true)?;
         TcpListener::from_std(socket.into())
     }

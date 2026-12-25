@@ -1,4 +1,4 @@
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
 use concord_common::serve::{OnUdp, Protocol, UdpEndpointService};
@@ -28,6 +28,8 @@ pub struct NamedListener {
     pub binds: Vec<SocketAddr>,
     pub routing_mark: u32,
     pub special: Option<Arc<Special>>,
+    /// The address a flow is shown to have come in on, when not the one its client connected to.
+    pub shown: Option<SocketAddr>,
     pub service: Service,
 }
 
@@ -40,7 +42,8 @@ impl NamedListener {
             binds: vec![addr],
             routing_mark: 0,
             special: None,
-            service: Service::Http(ProxyAuth::ByApp { mixed_port }),
+            shown: (mixed_port != 0).then(|| (Ipv4Addr::LOCALHOST, mixed_port).into()),
+            service: Service::Http(ProxyAuth::ByApp),
         }
     }
 }
@@ -55,9 +58,7 @@ pub enum ProxyAuth {
     Own(Vec<(String, String)>),
     /// Nobody, but it serves only a client whose app the platform names: on Android, one inside
     /// this VPN.
-    ByApp {
-        mixed_port: u16,
-    },
+    ByApp,
 }
 
 #[derive(Clone)]
@@ -126,12 +127,6 @@ pub(crate) enum Udp {
     Transparent,
     /// Handed whole to a protocol; its running owner decides on reload whether the socket stays.
     Endpoint,
-}
-
-impl Sockets {
-    pub(crate) fn needs_transparent(self) -> bool {
-        matches!(self.tcp, Tcp::Redirect | Tcp::TProxy) || self.udp == Udp::Transparent
-    }
 }
 
 impl Service {

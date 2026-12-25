@@ -463,13 +463,6 @@ fn recorded<'a>(start: &str, key: &str) -> Vec<&'a str> {
         .collect()
 }
 
-fn hex(text: &str) -> Vec<u8> {
-    (0..text.len())
-        .step_by(2)
-        .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap())
-        .collect()
-}
-
 fn number(text: &str) -> u64 {
     match text.strip_prefix("0x") {
         Some(hex) => u64::from_str_radix(hex, 16).unwrap(),
@@ -595,7 +588,7 @@ async fn quic_tunnels_open_and_end_as_naiveproxy_does() {
     ids.sort_unstable();
     assert_eq!(ids, [0, 4]);
     let updates = recorded("control frame type=0xf0700", "raw=");
-    let mut value = &hex(updates[0])[..];
+    let mut value = &hex::decode(updates[0]).unwrap()[..];
     varint(&mut value);
     for ((kind, payload), id) in kinds[2..].iter().zip(&payloads[2..]).zip(&ids) {
         assert_eq!(*kind, 0xf0700);
@@ -607,7 +600,7 @@ async fn quic_tunnels_open_and_end_as_naiveproxy_does() {
     let ends = recorded("end ", "code=");
     let code = number(ends[0]);
     assert!(ends.iter().all(|end| number(end) == code));
-    let start = &hex(recorded("req ", "block=")[0])[..3];
+    let start = &hex::decode(recorded("req ", "block=")[0]).unwrap()[..3];
     for (_, bytes, reset) in requests.iter() {
         assert_eq!(*reset, Some(code));
         let frames = frames(bytes);

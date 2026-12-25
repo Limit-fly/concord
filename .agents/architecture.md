@@ -232,4 +232,4 @@ above the inner stream can see once the halves split. Merging them needs a `Stre
 phase, a decision in every `stream_policy!`.
 
 The tunnel first-byte window and sniff waits, h2io ping timeout and xhttp keepalive period are registered in
-`reference-choices.md`. `tunnel::tcp::MeteredStream` forwards both owned reads and writes and meters their bytes.
+`reference-choices.md`. `tunnel::metered::Metered` forwards both owned reads and writes and meters their bytes.

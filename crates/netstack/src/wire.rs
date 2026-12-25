@@ -185,6 +185,7 @@ pub fn parse_packet(packet: &[u8]) -> Result<Parsed<'_>, DropReason> {
 }
 
 /// Like `parse_packet` but treats every fragment as a drop.
+#[cfg(any(test, feature = "testing"))]
 pub fn parse_ip(packet: &[u8]) -> Result<IpView<'_>, DropReason> {
     match parse_packet(packet)? {
         Parsed::Packet(view) => Ok(view),
@@ -403,17 +404,24 @@ const FRAG_MORE: u16 = 0x2000;
 pub const IPV6_FRAG_HEADER: usize = 8;
 
 fn fragment_layout(packet: &[u8], mtu: usize) -> Option<(usize, usize, usize)> {
-    let (base, header) = match packet.first()? >> 4 {
-        4 => (IPV4_HEADER, IPV4_HEADER),
-        6 => (IPV6_HEADER, IPV6_HEADER + IPV6_FRAG_HEADER),
+    let (v4, base) = match packet.first()? >> 4 {
+        4 => (true, IPV4_HEADER),
+        6 => (false, IPV6_HEADER),
         _ => return None,
     };
+    let (header, step) = fragment_step(v4, mtu)?;
+    Some((header, step, packet.len().checked_sub(base)?))
+}
+
+/// The header each fragment carries, and how much of the payload.
+fn fragment_step(v4: bool, mtu: usize) -> Option<(usize, usize)> {
+    let header = if v4 {
+        IPV4_HEADER
+    } else {
+        IPV6_HEADER + IPV6_FRAG_HEADER
+    };
     let step = mtu.checked_sub(header)? & !7;
-    if step == 0 {
-        return None;
-    }
-    let l4 = packet.len().checked_sub(base)?;
-    Some((header, step, l4))
+    (step != 0).then_some((header, step))
 }
 
 /// How many fragments `packet` needs to fit `mtu`, or `None` when it cannot be cut.
@@ -424,13 +432,8 @@ pub fn fragment_count(packet: &[u8], mtu: usize) -> Option<usize> {
 
 /// [`fragment_count`] for a packet of either family carrying `l4` bytes after its fixed header.
 pub fn fragments_for(v4: bool, l4: usize, mtu: usize) -> Option<usize> {
-    let header = if v4 {
-        IPV4_HEADER
-    } else {
-        IPV6_HEADER + IPV6_FRAG_HEADER
-    };
-    let step = mtu.checked_sub(header)? & !7;
-    (step != 0).then(|| l4.div_ceil(step))
+    let (_, step) = fragment_step(v4, mtu)?;
+    Some(l4.div_ceil(step))
 }
 
 /// Writes fragment `index` of a whole IP packet to `out`, as sing-tun cuts a reply datagram that

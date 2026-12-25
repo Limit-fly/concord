@@ -21,10 +21,7 @@ pub mod procnet;
 mod windows;
 
 #[cfg(not(windows))]
-use std::net::SocketAddr;
-
-#[cfg(not(windows))]
-use concord_common::{Network, ProcessInfo};
+use concord_common::{FlowKey, ProcessInfo};
 
 #[cfg(windows)]
 pub(crate) use windows::Owners;
@@ -48,6 +45,7 @@ fn closest_bind<T>(sockets: impl IntoIterator<Item = (Bound, T)>) -> Option<T> {
     wildcard
 }
 
+#[cfg(any(windows, target_os = "macos", linux_host, test))]
 pub(crate) async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Option<T> {
@@ -65,17 +63,28 @@ pub(crate) fn next_capacity(prev: usize, needed: usize, max: usize) -> Option<us
     (next > prev).then_some(next)
 }
 
-/// Blocking table scan, and `None` on Android where only the embedding app can answer.
 #[cfg(not(windows))]
-pub fn find_owner_blocking(network: Network, src: SocketAddr) -> Option<ProcessInfo> {
-    #[cfg(target_os = "macos")]
-    return darwin::find(network, src);
-    #[cfg(linux_host)]
-    return linux::find(network, src);
-    #[cfg(not(any(target_os = "macos", linux_host)))]
-    {
-        let _ = (network, src);
-        None
+#[derive(Default)]
+pub(crate) struct Owners;
+
+#[cfg(not(windows))]
+impl Owners {
+    /// `None` on Android, where only the embedding app can answer.
+    pub(crate) async fn find(&self, flow: &FlowKey) -> Option<ProcessInfo> {
+        #[cfg(target_os = "macos")]
+        use darwin::find;
+        #[cfg(linux_host)]
+        use linux::find;
+        #[cfg(any(target_os = "macos", linux_host))]
+        {
+            let (network, src) = (flow.network, flow.src);
+            blocking(move || find(network, src)).await.flatten()
+        }
+        #[cfg(not(any(target_os = "macos", linux_host)))]
+        {
+            let _ = flow;
+            None
+        }
     }
 }
 

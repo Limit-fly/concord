@@ -54,6 +54,7 @@ pub(crate) fn build(defs: &InboundDefs, env: &mut InboundEnv<'_>) -> Inbounds {
                 binds: def.binds.addrs(),
                 routing_mark: def.routing_mark,
                 special: special(def.proxy.as_deref(), def.rule.as_deref()),
+                shown: None,
                 service,
             }),
             Err(reason) => {
@@ -78,6 +79,7 @@ pub(crate) fn build(defs: &InboundDefs, env: &mut InboundEnv<'_>) -> Inbounds {
             binds: vec![tunnel.address],
             routing_mark: 0,
             special: special(tunnel.proxy.as_deref(), None),
+            shown: None,
             service: Service::Tunnel {
                 tcp: tunnel.networks.tcp,
                 udp: tunnel.networks.udp,
