@@ -19,6 +19,10 @@
   rules, and is dialed at the address Tailscale answered. Such connections were refused before.
 - `external-controller: :9090`, with no address before the port, now listens on IPv6 as well as IPv4. Set a `secret` if
   other machines can reach the port.
+- XHTTP nodes and listeners with an unknown placement value are left out, with a warning that names the key. They loaded
+  before, and what the key places was missing from every request. Set `session-placement` and `seq-placement` to `path`,
+  `query`, `header` or `cookie`, `uplink-data-placement` to `body`, `auto`, `header` or `cookie`, and
+  `x-padding-placement` to `queryInHeader`, `header`, `cookie` or `query`, or remove the key to use its default.
 
 ### Features
 

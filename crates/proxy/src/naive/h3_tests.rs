@@ -133,6 +133,14 @@ fn quic_node(port: u16) -> Arc<dyn Outbound> {
 }
 
 fn quic_node_with(port: u16, extra: serde_json::Value) -> Arc<dyn Outbound> {
+    quic_node_in(
+        port,
+        extra,
+        &BuildCtx::new(TrustStore::new(b"", vec![]), crate::testing::test_tasks()),
+    )
+}
+
+fn quic_node_in(port: u16, extra: serde_json::Value, ctx: &BuildCtx) -> Arc<dyn Outbound> {
     let mut raw = json!({
         "name": "naive", "type": "naive", "server": "127.0.0.1", "port": port, "quic": true,
         "username": "user", "password": "pass", "sni": "localhost", "skip-cert-verify": true,
@@ -147,12 +155,27 @@ fn quic_node_with(port: u16, extra: serde_json::Value) -> Arc<dyn Outbound> {
     let concord_config::proxy::ProxyKind::Naive(opts) = &def.kind else {
         unreachable!()
     };
-    build(
-        &def,
-        opts,
-        &BuildCtx::new(TrustStore::new(b"", vec![]), crate::testing::test_tasks()),
-    )
-    .unwrap()
+    build(&def, opts, ctx).unwrap()
+}
+
+#[tokio::test]
+async fn a_connection_the_server_closed_frees_its_socket_and_keeps_the_reason() {
+    let (_seen, port, endpoint) = h3_server(None).await;
+    let tracked = crate::testing::Tracked::new();
+    let node = quic_node_in(port, json!({}), &tracked.ctx());
+    let env = test_env();
+    let cx = DialCx::new(&env, Initiator::Direct, None);
+    let dst = Address::Domain("example.com".into(), 443);
+    let mut stream = node.connect(&cx, &dst).await.unwrap();
+    let mut got = [0; 5];
+    stream.write_all(b"hello").await.unwrap();
+    stream.flush().await.unwrap();
+    stream.read_exact(&mut got).await.unwrap();
+    let internal_error = ::h3::error::Code::H3_INTERNAL_ERROR.value();
+    endpoint.close(internal_error.try_into().unwrap(), b"");
+    assert!(tracked.ended_within(Duration::from_secs(5)).await);
+    let read = stream.read(&mut got).await;
+    assert_eq!(read.unwrap_err().kind(), io::ErrorKind::ConnectionReset);
 }
 
 #[tokio::test]

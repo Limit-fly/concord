@@ -473,6 +473,17 @@ async fn a_node_dropped_or_a_server_gone_leaves_no_task() {
     }
 }
 
+#[tokio::test]
+async fn an_idle_node_frees_the_socket_of_a_quic_connection_its_server_closed() {
+    let server = Server::start(&[b"h2"]).await;
+    let tracked = Tracked::new();
+    let node = server.node(&tracked, json!({ "quic": true }));
+    tunnel(&node, "a.example.com", b"hello").await.unwrap();
+    server.stop();
+    assert!(tracked.ended_within(PATIENCE).await);
+    drop(node);
+}
+
 /// A tunnel over a connection whose server has since sent GOAWAY.
 async fn told_to_go(node: &TrustTunnel) -> BoxStream {
     let mut held = connect(node, "goaway.example.com").await.unwrap();

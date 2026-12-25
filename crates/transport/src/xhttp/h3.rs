@@ -51,13 +51,8 @@ impl H3Transport {
             .build(h3_quinn::Connection::new(conn.clone()))
             .await
             .map_err(error)?;
-        let ended = conn.clone();
-        // An idle node asks for no other connection, which is what would drop this one.
-        drop(self.tasks.spawn(async move {
-            ended.closed().await;
-            drop(guard);
-        }));
-        Ok(Arc::new(Session(H3Conn::spawn(conn, made, &self.tasks))))
+        let h3 = H3Conn::spawn(conn, made, guard, &self.tasks);
+        Ok(Arc::new(Session(h3)))
     }
 
     /// The connection a request goes out on, and how sending it there went.

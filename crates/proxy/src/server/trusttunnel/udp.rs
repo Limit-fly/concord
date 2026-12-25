@@ -16,7 +16,8 @@ use concord_common::{
 use tokio::io::AsyncReadExt;
 
 use crate::dgram::{INITIAL_READ_BUFFER, StreamOutbox};
-use crate::trusttunnel::wire::{ENDPOINT, Upload, read_upload, write_reply};
+use crate::trusttunnel::wire::ENDPOINT;
+use crate::trusttunnel::wire::server::{Upload, read_upload, write_reply};
 
 type Source = [u8; ENDPOINT];
 

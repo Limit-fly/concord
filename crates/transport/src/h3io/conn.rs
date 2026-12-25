@@ -25,12 +25,15 @@ impl Drop for H3Conn {
 }
 
 impl H3Conn {
+    /// `guard` is dropped once the connection ends, though an idle node still holds this.
     pub fn spawn(
         conn: quinn::Connection,
         (mut driver, requests): (Driver, Requests),
+        guard: impl Send + 'static,
         tasks: &Tasks,
     ) -> Self {
         let driver = tasks.spawn(async move {
+            let _guard = guard;
             let _ = driver.wait_idle().await;
         });
         H3Conn {

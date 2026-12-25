@@ -72,6 +72,17 @@ fn bound_socket(addr: SocketAddr, ty: Type, protocol: Protocol, mark: u32) -> io
     Ok(socket)
 }
 
+fn first_bound<T>(
+    addr: SocketAddr,
+    mut bind: impl FnMut(SocketAddr) -> io::Result<T>,
+) -> io::Result<T> {
+    if addr.ip() == IpAddr::V6(Ipv6Addr::UNSPECIFIED) {
+        concord_platform::bind_wildcard(addr.port(), bind)
+    } else {
+        bind(addr)
+    }
+}
+
 impl DnsServer {
     pub fn start(
         address: &str,
@@ -82,11 +93,16 @@ impl DnsServer {
     ) -> io::Result<Self> {
         let addr = listen_address(address).ok_or(io::ErrorKind::InvalidInput)?;
         let _runtime = tasks.enter();
-        let udp =
-            UdpSocket::from_std(bound_socket(addr, Type::DGRAM, Protocol::UDP, mark)?.into())?;
-        let stream = bound_socket(addr, Type::STREAM, Protocol::TCP, mark)?;
-        stream.listen(concord_platform::LISTEN_BACKLOG)?;
-        let tcp = TcpListener::from_std(stream.into())?;
+        let (addr, udp, tcp) = first_bound(addr, |addr| {
+            let udp = bound_socket(addr, Type::DGRAM, Protocol::UDP, mark)?;
+            let tcp = bound_socket(addr, Type::STREAM, Protocol::TCP, mark)?;
+            tcp.listen(concord_platform::LISTEN_BACKLOG)?;
+            Ok((
+                addr,
+                UdpSocket::from_std(udp.into())?,
+                TcpListener::from_std(tcp.into())?,
+            ))
+        })?;
 
         // A new runtime can already be looking names up while the old listener is serving.
         endpoint.0.store((addr.port() != 0).then(|| Arc::new(addr)));
@@ -288,6 +304,65 @@ mod tests {
             Ok(socket) => assert_eq!(socket.mark().unwrap(), 0x1234),
             Err(err) => assert_eq!(err.kind(), io::ErrorKind::PermissionDenied),
         }
+    }
+
+    #[test]
+    fn only_the_wildcard_falls_back_to_ipv4() {
+        let without_ipv6 = |addr: SocketAddr| match addr {
+            SocketAddr::V4(_) => Ok(addr.to_string()),
+            SocketAddr::V6(_) => Err(io::Error::from(io::ErrorKind::Unsupported)),
+        };
+        let bound = |text| first_bound(listen_address(text).unwrap(), without_ipv6);
+        assert_eq!(bound(":1053").unwrap(), "0.0.0.0:1053");
+        assert_eq!(bound("[::]:1053").unwrap(), "0.0.0.0:1053");
+        assert_eq!(bound("127.0.0.1:1053").unwrap(), "127.0.0.1:1053");
+        assert!(bound("[::1]:1053").is_err());
+    }
+
+    #[tokio::test]
+    #[expect(clippy::disallowed_methods, reason = "loopback test clients")]
+    async fn a_bare_port_answers_both_families() {
+        let yaml = "dns:\n  enable: true\n  use-hosts: true\nhosts:\n  ok.test: 10.0.49.3\n";
+        let pressure = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (engine, config, _home) = test_runtime(yaml, pressure).await;
+        let tasks = Tasks::new(
+            tokio_util::task::TaskTracker::new(),
+            CancellationToken::new(),
+            tokio::runtime::Handle::current(),
+        );
+        let port = concord_test_support::port_to_bind_later();
+        let endpoint = Endpoint::default();
+        let server = DnsServer::start(
+            &format!(":{port}"),
+            0,
+            config.load_full(),
+            &tasks,
+            endpoint.clone(),
+        )
+        .unwrap();
+        let mut hosts = vec![IpAddr::from(Ipv4Addr::LOCALHOST)];
+        if endpoint.get().unwrap().is_ipv6() {
+            hosts.push(Ipv6Addr::LOCALHOST.into());
+        }
+        for host in hosts {
+            let client = UdpSocket::bind((host, 0)).await.unwrap();
+            let query = simple_query(7, "ok");
+            client.send_to(&query, (host, port)).await.unwrap();
+            let mut buf = [0u8; 512];
+            let answer = tokio::time::timeout(Duration::from_secs(2), client.recv_from(&mut buf));
+            answer.await.expect("a UDP answer").unwrap();
+            assert_eq!(&buf[..2], &7u16.to_be_bytes());
+
+            let mut stream = TcpStream::connect((host, port)).await.unwrap();
+            stream.write_all(&framed(&query)).await.unwrap();
+            let mut reply = Vec::new();
+            read_tcp_frame_into(&mut stream, Duration::from_secs(2), &mut reply)
+                .await
+                .unwrap();
+            assert_eq!(&reply[..2], &7u16.to_be_bytes());
+        }
+        server.stop().await;
+        engine.shutdown().await;
     }
 
     struct NoEvents;

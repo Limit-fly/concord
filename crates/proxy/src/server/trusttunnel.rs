@@ -29,7 +29,8 @@ use super::mux::Mux;
 use super::{ServerEnv, ServerError, TlsSetup, flows, quic, user};
 use crate::quic::controller;
 use crate::trusttunnel::QUIC_IDLE;
-use crate::trusttunnel::wire::{CHECK_HOST, ICMP_HOST, UDP_HOST};
+use crate::trusttunnel::wire::server::ICMP_HOST;
+use crate::trusttunnel::wire::{CHECK_HOST, UDP_HOST};
 
 const IDLE: Duration = Duration::from_secs(30);
 const CHALLENGE: HeaderValue = HeaderValue::from_static("Basic realm=Authorization Required");

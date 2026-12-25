@@ -23,10 +23,7 @@ const MAX_FIELD_SECTION: u64 = 10 << 20;
 
 enum Carrier {
     H2(H2Conn),
-    H3 {
-        h3: Box<H3Conn>,
-        _quic: Box<QuicConn>,
-    },
+    H3(Box<H3Conn>),
 }
 
 /// One HTTP/2 or HTTP/3 connection to the server.
@@ -94,11 +91,8 @@ impl Session {
             .build(h3_quinn::Connection::new(quic.conn.clone()))
             .await
             .map_err(h3_io_error)?;
-        let carrier = Carrier::H3 {
-            h3: Box::new(H3Conn::spawn(quic.conn.clone(), made, tasks)),
-            _quic: Box::new(quic),
-        };
-        Ok(Session::new(carrier, tasks, streams))
+        let h3 = H3Conn::spawn(quic.conn.clone(), made, quic, tasks);
+        Ok(Session::new(Carrier::H3(Box::new(h3)), tasks, streams))
     }
 
     fn new(carrier: Carrier, tasks: &Tasks, streams: Arc<AtomicUsize>) -> Session {
@@ -117,7 +111,7 @@ impl Session {
             Carrier::H2(h2) => {
                 !h2.activity().reset_unanswered() && h2.has_room(self.streams().saturating_add(1))
             }
-            Carrier::H3 { h3, .. } => h3.takes_streams(),
+            Carrier::H3(h3) => h3.takes_streams(),
         }
     }
 
@@ -144,7 +138,7 @@ impl Session {
                     _counted: counted,
                 })))
             }
-            Carrier::H3 { h3, .. } => {
+            Carrier::H3(h3) => {
                 let (send, recv) = h3.send(request).await.map_err(h3_io_error)?.split();
                 let keep = Arc::new(Lease {
                     session: self,
@@ -164,7 +158,7 @@ impl Session {
                 let (response, _) = requests.send_request(request, true).map_err(h2_io_error)?;
                 response.await.map_err(h2_io_error)?.status()
             }
-            Carrier::H3 { h3, .. } => {
+            Carrier::H3(h3) => {
                 let mut stream = h3.send(request).await.map_err(h3_io_error)?;
                 stream.finish().await.map_err(h3_io_error)?;
                 stream.recv_response().await.map_err(h3_io_error)?.status()
@@ -224,14 +218,14 @@ impl Pooled for Session {
     fn is_closed(&self) -> bool {
         match &self.carrier {
             Carrier::H2(h2) => h2.is_closed(),
-            Carrier::H3 { h3, .. } => h3.is_closed(),
+            Carrier::H3(h3) => h3.is_closed(),
         }
     }
 
     fn close(&self) {
         match &self.carrier {
             Carrier::H2(h2) => h2.close(),
-            Carrier::H3 { h3, .. } => h3.close(),
+            Carrier::H3(h3) => h3.close(),
         }
         self.wake_tending();
     }

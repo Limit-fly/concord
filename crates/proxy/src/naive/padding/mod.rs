@@ -33,6 +33,7 @@ impl PaddingType {
         }
     }
 
+    #[cfg(feature = "server")]
     pub(super) fn name(self) -> &'static str {
         match self {
             PaddingType::None => "0",
@@ -44,6 +45,7 @@ impl PaddingType {
         self.wrap_as(Side::Client, stream)
     }
 
+    #[cfg(feature = "server")]
     pub(crate) fn wrap_server(self, stream: BoxStream) -> BoxStream {
         self.wrap_as(Side::Server, stream)
     }
@@ -183,6 +185,7 @@ impl Chunking {
 enum Side {
     #[default]
     Client,
+    #[cfg(any(test, feature = "server"))]
     Server,
 }
 

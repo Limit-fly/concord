@@ -44,7 +44,7 @@ impl Client {
             }
         }
         let tasks = config.link.tasks.clone();
-        let h3 = H3Conn::spawn(quic.conn.clone(), (driver, requests), &tasks);
+        let h3 = H3Conn::spawn(quic.conn.clone(), (driver, requests), (), &tasks);
         Ok(Arc::new(Self { quic, h3, tasks }))
     }
 

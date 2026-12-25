@@ -5,7 +5,7 @@ use std::time::Duration;
 use ::h3::error::{Code, StreamError};
 use concord_common::{BoxStream, DialCx};
 use concord_config::proxy::NaiveOpts;
-use concord_quic::{BbrProfile, ObfsSpec, QuicConn, Transport, bbr_factory, bbr_window};
+use concord_quic::{BbrProfile, ObfsSpec, Transport, bbr_factory, bbr_window};
 use concord_transport::h2io::ResponseCheck;
 use concord_transport::h3io::{
     H3Body, H3Conn, H3Response, H3Writer, RecvStream, SendStream, h3_io_error,
@@ -81,7 +81,6 @@ fn transport(
 
 pub(super) struct Session {
     h3: H3Conn,
-    _quic: QuicConn,
 }
 
 pub(super) struct Opened {
@@ -115,8 +114,7 @@ impl Session {
             .await
             .map_err(h3_io_error)?;
         Ok(Arc::new(Session {
-            h3: H3Conn::spawn(quic.conn.clone(), made, &link.tasks),
-            _quic: quic,
+            h3: H3Conn::spawn(quic.conn.clone(), made, quic, &link.tasks),
         }))
     }
 
