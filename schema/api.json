@@ -2584,6 +2584,12 @@
     "ConfigPatchParams": {
       "type": "object",
       "properties": {
+        "idlePaused": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "tun": {
           "anyOf": [
             {

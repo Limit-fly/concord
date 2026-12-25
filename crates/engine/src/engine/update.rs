@@ -14,6 +14,7 @@ use crate::error::Failure;
 
 #[derive(Default)]
 pub struct UpdateRequest {
+    pub idle_paused: Option<bool>,
     pub general: GeneralPatch,
     /// `user:pass`; empty clears it.
     pub host_credential: Option<String>,
@@ -383,6 +384,9 @@ impl Engine {
             live.mode = general.mode;
         }
         self.shared.tunnel.set_live(live);
+        if let Some(paused) = request.idle_paused {
+            self.shared.tunnel.set_paused(paused && self.is_running());
+        }
         if request.general.unified_delay.is_some() {
             self.shared
                 .options

@@ -306,6 +306,7 @@ impl Control {
         patchable(&params)?;
         self.require_configured()?;
         let request = UpdateRequest {
+            idle_paused: params.idle_paused,
             general: GeneralPatch {
                 tun: params.tun.map(|tun| EngineTunPatch {
                     enable: tun.enable,

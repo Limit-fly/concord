@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::io;
 use std::num::NonZeroUsize;
 use std::pin::pin;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -42,6 +42,7 @@ pub struct Runtime {
     pub dns: Arc<Resolver>,
     pub sniffer: Arc<Dispatcher>,
     pub geo: Arc<GeoStore>,
+    pub(crate) google: Option<Arc<concord_rules::geo::SiteSlot>>,
     pub platform: Arc<dyn Platform>,
     pub scripts: Arc<dyn ScriptHooks>,
     pub mesh: Option<Arc<dyn MeshClaims>>,
@@ -89,6 +90,7 @@ impl Runtime {
             own_dns: mesh.as_ref().map(|_| parts.dns.outside_mesh()),
             dns: parts.dns,
             sniffer: parts.sniffer,
+            google: parts.geo.site_slot("google").ok(),
             geo: parts.geo,
             platform: parts.platform,
             scripts: parts.scripts,
@@ -274,6 +276,7 @@ pub(crate) struct Inner {
     pub tasks: Tasks,
     pub interceptor: ArcSwapOption<InterceptorSlot>,
     runtime: ArcSwapOption<Runtime>,
+    paused: AtomicBool,
     status: AtomicU8,
     status_changed: Notify,
 }
@@ -303,6 +306,9 @@ impl Inner {
     }
 
     pub(crate) fn handles(&self, kind: InboundKind) -> bool {
+        if kind != InboundKind::Inner && self.paused.load(Ordering::Acquire) {
+            return false;
+        }
         let status = self.status.load(Ordering::Acquire);
         status == TunnelStatus::Running as u8
             || (status == TunnelStatus::Inner as u8 && kind == InboundKind::Inner)
@@ -346,6 +352,7 @@ impl Tunnel {
                 tasks,
                 interceptor: ArcSwapOption::empty(),
                 runtime: ArcSwapOption::empty(),
+                paused: AtomicBool::new(false),
                 status: AtomicU8::new(TunnelStatus::Suspended as u8),
                 status_changed: Notify::new(),
             }),
@@ -386,6 +393,13 @@ impl Tunnel {
     /// What a config's resolver dials its upstreams through, for the runtime built of it.
     pub fn dns_upstreams(&self) -> DnsUpstreams {
         DnsUpstreams::new(&self.inner)
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        self.inner.paused.store(paused, Ordering::Release);
+        if paused {
+            self.inner.table.close_all();
+        }
     }
 
     pub fn set_status(&self, status: TunnelStatus) {

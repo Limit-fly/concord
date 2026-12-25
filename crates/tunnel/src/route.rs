@@ -263,6 +263,83 @@ impl Decision {
     }
 }
 
+fn google_target(flow: &FlowState, runtime: &Runtime) -> bool {
+    let matches = |host: &str| {
+        crate::google::matches(host)
+            || runtime
+                .google
+                .as_ref()
+                .is_some_and(|site| site.matches(host))
+    };
+    flow.host.as_deref().is_some_and(matches)
+        || flow.sniff_host.as_deref().is_some_and(matches)
+        || match &flow.meta.dst {
+            Address::Domain(host, _) => flow.host.as_ref() != Some(host) && matches(host),
+            Address::Socket(addr) => crate::google::service_ip(addr.ip()),
+        }
+}
+
+fn google_route(
+    flow: &FlowState,
+    runtime: &Runtime,
+    touch: Touch,
+    mut decision: Decision,
+) -> io::Result<Decision> {
+    let usable = |d: &Decision| {
+        !d.direct
+            && !d.leaf.dials_here(flow.meta.network)
+            && !matches!(
+                d.leaf.info().kind,
+                OutboundKind::Direct
+                    | OutboundKind::Compatible
+                    | OutboundKind::Reject
+                    | OutboundKind::RejectDrop
+                    | OutboundKind::Dns
+                    | OutboundKind::Pass
+                    | OutboundKind::PassRule
+                    | OutboundKind::Rematch
+            )
+    };
+    if matches!(
+        decision.leaf.info().kind,
+        OutboundKind::Reject | OutboundKind::RejectDrop
+    ) {
+        return Ok(decision);
+    }
+    if !usable(&decision) {
+        let host = flow.rule_host().map(|name| &**name);
+        let mut names = [
+            "Google",
+            "GOOGLE",
+            "谷歌",
+            "PROXY",
+            "Proxy",
+            "代理",
+            "节点选择",
+            "🚀 节点选择",
+            "GLOBAL",
+        ]
+        .into_iter();
+        decision = names
+            .find_map(|name| {
+                resolve_named(runtime, flow, host, touch, name)
+                    .ok()
+                    .filter(usable)
+            })
+            .ok_or_else(|| {
+                io::Error::from(CoreError::Rejected("Google requires a proxy".to_owned()))
+            })?;
+    }
+    // A smart group's retry can otherwise replace the checked leaf with DIRECT.
+    decision.smart = false;
+    decision.rule = Some(MatchedRule {
+        type_name: Arc::from("GoogleProxy"),
+        payload: Arc::from("google"),
+        index: None,
+    });
+    Ok(decision)
+}
+
 pub(crate) async fn lookup_process(flow: &mut FlowState, runtime: &Runtime) {
     if flow.process_looked_up {
         return;
@@ -285,7 +362,16 @@ pub(crate) async fn route(
     live: &LiveOptions,
     touch: Touch,
 ) -> io::Result<Decision> {
-    let decided = decide(flow, runtime, live, touch).await;
+    let protected = google_target(flow, runtime);
+    let decided = decide(flow, runtime, live, touch)
+        .await
+        .and_then(|decision| {
+            if protected {
+                google_route(flow, runtime, touch, decision)
+            } else {
+                Ok(decision)
+            }
+        });
     if decided.is_ok() {
         flow.timing.mark(ConnStep::Routed);
     }
@@ -609,6 +695,83 @@ async fn resolve_rule_ip(flow: &mut FlowState, runtime: &Runtime) -> io::Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn google_uses_a_proxy_even_in_direct_mode() {
+        use crate::udp::tests::{
+            inner,
+            lifecycle::{GateOutbound, named_state, profile_of, test_runtime_with_profile},
+        };
+        let (tunnel, inner) = inner();
+        let profile = profile_of(
+            "proxies: [{name: PROXY, type: socks5, server: 127.0.0.1, port: 1080}]\nrules: ['MATCH,DIRECT']",
+        );
+        let runtime = test_runtime_with_profile(
+            &tunnel,
+            &inner,
+            GateOutbound::direct(true),
+            crate::sniff::Dispatcher::new(Default::default()),
+            profile,
+        );
+        let mut flow = named_state();
+        flow.host = Some(concord_common::Host::const_new("gemini.google.com"));
+        let live = LiveOptions {
+            mode: TunnelMode::Direct,
+            ..runtime.live()
+        };
+        let decision = route(&mut flow, &runtime, &live, Touch::No).await.unwrap();
+        assert_eq!(decision.leaf.info().kind, OutboundKind::Socks5);
+        assert!(!decision.direct);
+        assert_eq!(decision.rule.unwrap().type_name.as_ref(), "GoogleProxy");
+    }
+
+    #[tokio::test]
+    async fn google_never_uses_direct() {
+        use crate::udp::tests::{
+            inner,
+            lifecycle::{joined_runtime, named_state},
+        };
+        let (tunnel, inner) = inner();
+        let runtime = joined_runtime(&tunnel, &inner, false, "rules: ['MATCH,DIRECT']");
+        let mut flow = named_state();
+        flow.mesh_use = crate::flow::MeshUse::Barred;
+        flow.host = Some(concord_common::Host::const_new("mail.google.com"));
+        for mode in [TunnelMode::Direct, TunnelMode::Rule, TunnelMode::Global] {
+            let live = LiveOptions {
+                mode,
+                ..runtime.live()
+            };
+            assert!(route(&mut flow, &runtime, &live, Touch::No).await.is_err());
+        }
+        flow.special_proxy = Some(Arc::from("DIRECT"));
+        flow.host = None;
+        flow.sniff_host = Some(concord_common::Host::const_new("youtube.com"));
+        assert!(
+            route(&mut flow, &runtime, &runtime.live(), Touch::No)
+                .await
+                .is_err()
+        );
+        flow.sniff_host = None;
+        assert!(
+            route(&mut flow, &runtime, &runtime.live(), Touch::No)
+                .await
+                .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn idle_pause_keeps_the_listener_but_refuses_inbound_flows() {
+        use crate::runtime::TunnelStatus;
+        use crate::udp::tests::inner;
+        use concord_common::InboundKind;
+        let (tunnel, inner) = inner();
+        tunnel.set_status(TunnelStatus::Running);
+        tunnel.set_paused(true);
+        assert!(!inner.handles(InboundKind::Socks5));
+        assert!(inner.handles(InboundKind::Inner));
+        tunnel.set_paused(false);
+        assert!(inner.handles(InboundKind::Socks5));
+    }
 
     #[tokio::test]
     async fn forwarded_udp_rule_lookup_preserves_a_subnet_claim() {

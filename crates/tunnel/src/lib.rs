@@ -4,6 +4,7 @@
 mod dns_upstream;
 mod fixed;
 mod flow;
+mod google;
 mod route;
 mod runtime;
 mod smart;

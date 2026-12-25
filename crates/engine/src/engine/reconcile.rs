@@ -231,6 +231,7 @@ impl Engine {
             self.tun.lock().await.close().await;
             self.faults.set_tun(None);
         }
+        self.shared.tunnel.set_paused(false);
         self.reset_resolver_connections();
         self.route.reset(self.is_running());
         self.shared.mesh.drained().await;

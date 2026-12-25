@@ -1,0 +1,3 @@
+Domain suffixes from [v2fly/domain-list-community](https://github.com/v2fly/domain-list-community/tree/b5a7d40b2d852bd5021a053bd6149c6c6a0db18c/data/google) (MIT, see LICENSE). Expand includes recursively, retain all regions, extend full names to their subdomains and cover both video regexes by their parent suffix. Additional Google service suffixes cover Cloud, Firebase, regional and CDN endpoints. The runtime also consults the installed Google GeoSite list.
+
+The IP snapshot (2026-12-24) follows [Google's method](https://docs.cloud.google.com/appengine/docs/standard/outbound-ip-addresses). Run python update_ranges.py to subtract cloud.json from goog.json and refresh ranges.txt. Review shared services and range changes before release.
