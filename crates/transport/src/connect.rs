@@ -1,6 +1,8 @@
 //! The accepting end of proxies that carry a flow per CONNECT request. It owns the connection
 //! and its limits; the protocol judges each request and says when a client is authenticated.
 
+mod h1;
+
 use std::future::Future;
 use std::io;
 use std::sync::Arc;
@@ -13,11 +15,10 @@ use h2::server::SendResponse;
 use h3::error::Code;
 use http::{HeaderMap, HeaderValue, Request, Response, StatusCode, header};
 use quinn::VarInt;
+use tokio::io::AsyncWriteExt;
 use tokio::sync::watch;
 use tokio::time::{Instant, timeout};
 use tokio_util::sync::CancellationToken;
-
-pub use crate::http1::canonical_key;
 
 use crate::h2io::{H2Body, Incoming, h2_io_error};
 use crate::h3io::{H3Body, H3Response, H3Upload, H3Writer, Keep, Receive, ServerRecv, ServerSend};
@@ -66,46 +67,49 @@ impl Authenticated {
 }
 
 enum Exchange {
-    H2(SendResponse<Bytes>, h2::RecvStream),
-    H3(Box<(H3Upload<ServerSend>, ServerRecv)>),
+    H1(BoxStream),
+    H2(SendResponse<Bytes>, h2::RecvStream, Counted),
+    H3(Box<(H3Upload<ServerSend>, ServerRecv)>, Counted),
 }
 
-pub struct Responder {
-    exchange: Exchange,
-    open: Counted,
-}
+pub struct Responder(Exchange);
 
 impl Responder {
     pub async fn accept(self, headers: HeaderMap) -> io::Result<BoxStream> {
-        let response = response(StatusCode::OK, headers);
-        match self.exchange {
-            Exchange::H2(mut respond, body) => {
-                let send = respond
-                    .send_response(response, false)
-                    .map_err(h2_io_error)?;
-                let tunnel = H2Body::new(send, Incoming::Body(body)).holding(self.open);
-                Ok(Box::new(tunnel))
+        match self.0 {
+            Exchange::H1(mut stream) => {
+                h1::accept(&mut stream, headers).await?;
+                Ok(stream)
             }
-            Exchange::H3(halves) => {
+            Exchange::H2(mut respond, body, open) => {
+                let send = respond
+                    .send_response(response(StatusCode::OK, headers), false)
+                    .map_err(h2_io_error)?;
+                Ok(Box::new(
+                    H2Body::new(send, Incoming::Body(body)).holding(open),
+                ))
+            }
+            Exchange::H3(halves, open) => {
                 let (mut send, recv) = *halves;
-                send.respond(response).await?;
-                let open: Keep = Arc::new(self.open);
+                send.respond(response(StatusCode::OK, headers)).await?;
+                let open: Keep = Arc::new(open);
                 let read = H3Response::answered(recv, open.clone());
                 Ok(Box::new(H3Body::new(read, H3Writer::over(send, open))))
             }
         }
     }
 
-    /// The answer goes out whole before a client still sending its body is asked to stop.
+    /// Over HTTP/1.1 it only ends the connection, as sing-box does.
     pub async fn refuse(self, status: StatusCode, mut headers: HeaderMap) -> io::Result<()> {
         headers.insert(header::CONTENT_LENGTH, HeaderValue::from_static("0"));
         let response = response(status, headers);
-        match self.exchange {
-            Exchange::H2(mut respond, _body) => {
+        match self.0 {
+            Exchange::H1(mut stream) => stream.shutdown().await,
+            Exchange::H2(mut respond, _body, _open) => {
                 let sent = respond.send_response(response, true);
                 sent.map(drop).map_err(h2_io_error)
             }
-            Exchange::H3(halves) => {
+            Exchange::H3(halves, _open) => {
                 let (mut send, mut recv) = *halves;
                 send.respond(response).await?;
                 send.finish().await?;
@@ -126,7 +130,7 @@ fn response(status: StatusCode, mut headers: HeaderMap) -> Response<()> {
 
 pub enum Opening {
     H2(BoxStream),
-    H1 { head: Vec<u8>, stream: BoxStream },
+    H1(Box<Request<()>>, Responder),
 }
 
 /// The caller bounds the wait.
@@ -138,8 +142,15 @@ pub async fn open(mut stream: BoxStream, max_head: u32) -> io::Result<Opening> {
     let limit = usize::try_from(max_head).unwrap_or(usize::MAX);
     let mut reader = HeadReader::with_limit(limit).with_initial(read);
     let head = reader.read_head(&mut stream).await?;
-    let stream = Box::new(PeekedStream::new(reader.into_rest(), stream));
-    Ok(Opening::H1 { head, stream })
+    let mut stream: BoxStream = Box::new(PeekedStream::new(reader.into_rest(), stream));
+    let Some(request) = h1::parse(&head) else {
+        stream.shutdown().await?;
+        return Err(io::ErrorKind::InvalidData.into());
+    };
+    Ok(Opening::H1(
+        Box::new(request),
+        Responder(Exchange::H1(stream)),
+    ))
 }
 
 /// `on_request` has [`HANDSHAKE_TIMEOUT`] to answer, so a tunnel it accepts needs its own task.
@@ -158,10 +169,7 @@ where
         limits.idle,
         |request, respond, count| {
             let (head, body) = request.into_parts();
-            let responder = Responder {
-                exchange: Exchange::H2(respond, body),
-                open: count_stream(count),
-            };
+            let responder = Responder(Exchange::H2(respond, body, count_stream(count)));
             let answer = on_request(Request::from_parts(head, ()), responder);
             tasks.spawn(async move {
                 let _ = timeout(HANDSHAKE_TIMEOUT, answer).await;
@@ -211,8 +219,8 @@ pub async fn serve_h3<F, A>(
                 return;
             };
             let (send, recv) = stream.split();
-            let exchange = Exchange::H3(Box::new((H3Upload::new(send), ServerRecv(recv))));
-            on_request(request, Responder { exchange, open }).await;
+            let halves = Box::new((H3Upload::new(send), ServerRecv(recv)));
+            on_request(request, Responder(Exchange::H3(halves, open))).await;
         });
         if widened {
             tasks.spawn(async move {

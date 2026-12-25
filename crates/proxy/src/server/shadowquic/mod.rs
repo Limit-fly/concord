@@ -34,13 +34,14 @@ use super::mux::Mux;
 use super::quic::{self, BoundSocket, QuicServer};
 use super::{ServerError, bounded, flows, packets};
 use crate::addr_codec::SOCKS;
+use crate::quic::controller;
+use crate::shadowquic::read_uni;
 use crate::shadowquic::udp::{ShadowPackets, Shared};
 use crate::shadowquic::wire::{
     ASSOCIATE_DATAGRAM, ASSOCIATE_STREAM, CONNECT, EXTENSION, EXTENSION_CONN_GET_STATS,
     EXTENSION_ERR_NOT_AVAILABLE, OPCODE_BRUTAL, OPCODE_CONN, OPCODE_USER, brutal_response,
     conn_stats_response, extension_error, read_brutal_response,
 };
-use crate::shadowquic::{controller, read_uni};
 use crate::util::parse_bps;
 
 /// `listener/shadowquic/server.go:88-95`: default 30 s idle timeout, 1400 B datagram frame, 32 cwnd.
@@ -126,11 +127,7 @@ impl ShadowQuic {
     }
 
     fn initial_controller(&self) -> Arc<dyn ControllerFactory + Send + Sync> {
-        controller(
-            &self.congestion,
-            bbr_window(self.cwnd),
-            BbrProfile::parse(&self.bbr_profile),
-        )
+        controller(&self.congestion, &self.bbr_profile, self.cwnd)
     }
 
     fn build_server_config(

@@ -4,7 +4,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll, ready};
 
-use concord_common::layered::{HeadRead, ReadLayer};
+use concord_common::layered::HeadRead;
 use concord_common::{Address, BoxRead, BoxWrite, Stream};
 use concord_tls::{TlsConn, TlsRead, TlsWrite};
 use concord_transport::Outgoing;
@@ -14,6 +14,9 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use super::vision_io::{VisionRead, VisionWrite};
 use crate::addr_codec::VMESS;
 use crate::lazy::HeadFirst;
+#[cfg(feature = "server")]
+use crate::reply_head::no_reply;
+use crate::reply_head::{ReplyHead, skip_reply};
 
 pub(crate) const FLOW_VISION: &str = "xtls-rprx-vision";
 pub(crate) const CMD_TCP: u8 = 1;
@@ -44,89 +47,19 @@ pub(crate) fn request_header(
     Ok(out)
 }
 
-enum Response {
-    Head { buf: [u8; 2], have: usize },
-    Skip(usize),
-    Done,
-}
-
-/// Reads and drops the `[version][addons length][addons]` that a VLESS server
-/// sends before the first payload byte.
-pub(crate) struct ResponseHead {
-    state: Response,
-}
-
-impl ResponseHead {
-    /// A server's request header was read before the stream was wrapped.
-    #[cfg(feature = "server")]
-    fn passed() -> Self {
-        ResponseHead {
-            state: Response::Done,
-        }
-    }
-}
+/// The `[version][addons length][addons]` a VLESS server sends before the first payload byte.
+type ResponseHead = ReplyHead<2>;
 
 pub(crate) fn response_skip<S>(inner: S) -> HeadRead<S, ResponseHead> {
-    HeadRead::new(
-        inner,
-        ResponseHead {
-            state: Response::Head {
-                buf: [0; 2],
-                have: 0,
-            },
-        },
-    )
-}
-
-impl ReadLayer for ResponseHead {
-    fn poll_read<R: AsyncRead + Unpin + ?Sized>(
-        &mut self,
-        inner: &mut R,
-        cx: &mut Context<'_>,
-        out: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        loop {
-            match &mut self.state {
-                Response::Head { buf, have } => {
-                    let tail = buf.get_mut(*have..).unwrap_or_default();
-                    let mut read = ReadBuf::new(tail);
-                    ready!(Pin::new(&mut *inner).poll_read(cx, &mut read))?;
-                    let n = read.filled().len();
-                    if n == 0 {
-                        return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
-                    }
-                    *have += n;
-                    if *have == 2 {
-                        let [version, addons] = *buf;
-                        if version != 0 {
-                            return Poll::Ready(Err(io::Error::new(
-                                io::ErrorKind::InvalidData,
-                                "unexpected response version",
-                            )));
-                        }
-                        self.state = if addons == 0 {
-                            Response::Done
-                        } else {
-                            Response::Skip(usize::from(addons))
-                        };
-                    }
-                }
-                Response::Skip(left) => {
-                    let mut scratch = [0u8; 256];
-                    let take = (*left).min(scratch.len());
-                    let mut read = ReadBuf::new(scratch.get_mut(..take).unwrap_or_default());
-                    ready!(Pin::new(&mut *inner).poll_read(cx, &mut read))?;
-                    let n = read.filled().len();
-                    if n == 0 || n >= *left {
-                        self.state = Response::Done;
-                    } else {
-                        *left -= n;
-                    }
-                }
-                Response::Done => return Pin::new(&mut *inner).poll_read(cx, out),
-            }
+    skip_reply(inner, |[version, addons]| {
+        if version != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unexpected response version",
+            ));
         }
-    }
+        Ok(usize::from(addons))
+    })
 }
 
 const TLS13_SUPPORTED_VERSIONS: [u8; 6] = [0x00, 0x2b, 0x00, 0x02, 0x03, 0x04];
@@ -349,7 +282,7 @@ impl Vision {
     pub(crate) fn serve(tls: TlsConn, response: Vec<u8>, user: [u8; 16]) -> io::Result<Self> {
         let (read, write) = halves(tls)?;
         Ok(Self::over(
-            HeadRead::new(read, ResponseHead::passed()),
+            no_reply(read),
             HeadFirst::new(write, response),
             user,
         ))
@@ -362,11 +295,7 @@ impl Vision {
         user: [u8; 16],
     ) -> Vision<super::encryption::EncryptedRead, super::encryption::EncryptedWrite> {
         let (read, write) = encrypted.into_halves();
-        Vision::over(
-            HeadRead::new(read, ResponseHead::passed()),
-            HeadFirst::new(write, response),
-            user,
-        )
+        Vision::over(no_reply(read), HeadFirst::new(write, response), user)
     }
 }
 

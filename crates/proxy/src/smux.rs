@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use concord_common::dial::MUX_DIALS;
 use concord_common::{
     Address, BoxStream, CoreError, DialCx, Network, Outbound, OutboundInfo, PacketSession, Tasks,
+    UdpIp,
 };
 use concord_config::proxy::SmuxOpts;
 use concord_transport::{
@@ -62,6 +63,14 @@ impl Outbound for Muxed {
             hint.clone(),
             &self.tasks,
         )))
+    }
+
+    async fn resolve_udp(&self, cx: &DialCx<'_>, host: &str) -> Option<io::Result<UdpIp>> {
+        self.inner.resolve_udp(cx, host).await
+    }
+
+    async fn exchange_dns(&self, cx: &DialCx<'_>, query: &[u8]) -> Option<io::Result<Vec<u8>>> {
+        self.inner.exchange_dns(cx, query).await
     }
 
     fn multi_destination_udp(&self) -> bool {
@@ -174,9 +183,33 @@ mod tests {
             self.closed.associate(cx, hint).await
         }
 
+        async fn resolve_udp(&self, _: &DialCx<'_>, host: &str) -> Option<io::Result<UdpIp>> {
+            Some(Err(io::Error::other(host.to_owned())))
+        }
+
+        async fn exchange_dns(&self, _: &DialCx<'_>, query: &[u8]) -> Option<io::Result<Vec<u8>>> {
+            Some(Ok(query.to_vec()))
+        }
+
         fn link_changed(&self) {
             self.links.fetch_add(1, Ordering::SeqCst);
         }
+    }
+
+    #[tokio::test]
+    async fn what_a_node_resolves_itself_is_put_to_the_node_under_the_mux() {
+        let tracked = crate::testing::Tracked::new();
+        let inner = Arc::new(Heard {
+            closed: Reject::new("inner", OutboundKind::Reject),
+            links: AtomicUsize::new(0),
+        });
+        let muxed = wrap(inner, &SmuxOpts::default(), &tracked.tasks, None).unwrap();
+        let env = crate::testing::test_env();
+        let cx = DialCx::new(&env, Initiator::Direct, None);
+        let answer = muxed.resolve_udp(&cx, "inside.test").await;
+        assert_eq!(answer.unwrap().unwrap_err().to_string(), "inside.test");
+        let reply = muxed.exchange_dns(&cx, b"query").await;
+        assert_eq!(reply.unwrap().unwrap(), b"query");
     }
 
     #[tokio::test]

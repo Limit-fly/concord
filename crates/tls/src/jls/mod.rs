@@ -38,7 +38,7 @@ const DEFAULT_GROUPS: [u16; 7] = [
 ];
 
 pub(crate) static NATIVE: FingerprintSpec = FingerprintSpec {
-    name: "native",
+    user_agent: None,
     grease: false,
     permute_extensions: false,
     tls13: true,

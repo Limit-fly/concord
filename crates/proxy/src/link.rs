@@ -11,7 +11,7 @@ use concord_tls::TlsConnector;
 use concord_transport::{
     DialFn, GrpcOptions, GunClient, H2Options, HttpOptions, Layer, ShadowTlsClient,
     ShadowTlsOptions, TransportStack, WS_ALPN, WsOptions, XhttpClient, XhttpDial, XhttpDownload,
-    XhttpOptions, current_dial_scope, shadow_tls_dial, tls_dial,
+    XhttpOptions, XhttpSide, current_dial_scope, shadow_tls_dial, tls_dial,
 };
 
 mod xhttp_quic;
@@ -208,11 +208,7 @@ fn check_security(tls: &TlsOpts, tls_on: bool, download: bool) -> Result<(), Bui
     if tls.jls.is_some() {
         modes.push("JLS");
     }
-    if tls
-        .reality
-        .as_ref()
-        .is_some_and(|r| !r.public_key.is_empty())
-    {
+    if tls.is_reality() {
         modes.push("REALITY");
     }
     let side = if download {
@@ -320,12 +316,8 @@ pub(crate) fn build_link(spec: LinkSpec<'_>, ctx: &BuildCtx) -> Result<Link, Bui
     let server_addr = Address::new(server, port);
     check_security(tls, tls_on, false)?;
 
-    let reality = tls
-        .reality
-        .as_ref()
-        .is_some_and(|r| !r.public_key.is_empty());
     let mut node_tls;
-    let tls = if reality && matches!(transport, Transport::Ws(_)) {
+    let tls = if tls.is_reality() && matches!(transport, Transport::Ws(_)) {
         node_tls = tls.clone();
         node_tls.reality = None;
         &node_tls
@@ -333,11 +325,7 @@ pub(crate) fn build_link(spec: LinkSpec<'_>, ctx: &BuildCtx) -> Result<Link, Bui
         tls
     };
 
-    let plain_sni = if tls.server_name.is_empty() {
-        server.to_string()
-    } else {
-        tls.server_name.clone()
-    };
+    let plain_sni = tls.server_name_or(server).to_string();
     let (sni, alpn, transport_host) = transport_names(transport, tls, server, &plain_sni, trojan);
 
     let secure_for = |alpn: Vec<String>, sni: &str| -> Result<Option<Secure>, BuildError> {
@@ -369,7 +357,7 @@ pub(crate) fn build_link(spec: LinkSpec<'_>, ctx: &BuildCtx) -> Result<Link, Bui
             } else {
                 plain_sni.clone()
             };
-            let alpn_req = (!reality).then_some("h2");
+            let alpn_req = (!tls.is_reality()).then_some("h2");
             let layer = grpc_layer(grpc, authority, secure, &sni, alpn_req, target);
             Some(layer)
         }
@@ -404,11 +392,7 @@ pub(crate) fn simple_link(
     tls: &TlsOpts,
     ctx: &BuildCtx,
 ) -> Result<Link, BuildError> {
-    let sni = if tls.server_name.is_empty() {
-        server.to_string()
-    } else {
-        tls.server_name.clone()
-    };
+    let sni = tls.server_name_or(server).to_string();
     check_security(tls, tls.enabled, false)?;
     let secured = if tls.enabled {
         let spec = TlsSpec {
@@ -527,11 +511,7 @@ fn xhttp_dial(
     if !tls.enabled {
         return Ok((XhttpDial::Tcp(raw), http1));
     }
-    let sni = if tls.server_name.is_empty() {
-        server.to_string()
-    } else {
-        tls.server_name.clone()
-    };
+    let sni = tls.server_name_or(server).to_string();
     let wire = if http1 { "http/1.1" } else { "h2" };
     let spec = TlsSpec {
         sni: sni.clone(),
@@ -542,16 +522,12 @@ fn xhttp_dial(
         return Ok((XhttpDial::Tcp(shadow_tls_dial(raw, client, sni)), http1));
     }
     let connector = Arc::new(connector(tls, spec, ctx, true)?);
-    let reality = tls
-        .reality
-        .as_ref()
-        .is_some_and(|r| !r.public_key.is_empty());
     Ok((
         XhttpDial::Tcp(tls_dial(
             raw,
             connector,
             sni,
-            (!http1 && !reality).then_some("h2"),
+            (!http1 && !tls.is_reality()).then_some("h2"),
         )),
         http1,
     ))
@@ -621,10 +597,7 @@ fn xhttp_layer(
         ctx,
         reuse_keep_alive(&opts.reuse),
     )?;
-    let has_reality = tls
-        .reality
-        .as_ref()
-        .is_some_and(|reality| !reality.public_key.is_empty());
+    let has_reality = tls.is_reality();
     let download = opts
         .download
         .as_deref()
@@ -641,7 +614,7 @@ fn xhttp_layer(
                 reuse_keep_alive(&reuse),
             )?;
             let explicit = ds.host.as_deref().unwrap_or(&opts.host);
-            Ok::<_, BuildError>(XhttpDownload {
+            let side = XhttpSide {
                 host: request_host(explicit, &side.server_name, host),
                 path: ds.path.clone().unwrap_or_else(|| opts.path.clone()),
                 headers: headers(ds.headers.as_ref().unwrap_or(&opts.headers)),
@@ -651,38 +624,40 @@ fn xhttp_layer(
                     .unwrap_or(opts.max_receive_buffer_per_stream),
                 reuse: reuse.as_ref().map(xhttp_reuse),
                 http1,
-                dial,
-            })
+            };
+            Ok::<_, BuildError>(XhttpDownload { side, dial })
         })
         .transpose()?;
     let options = XhttpOptions {
-        host: request_host(&opts.host, &tls.server_name, server),
-        path: opts.path.clone(),
+        side: XhttpSide {
+            host: request_host(&opts.host, &tls.server_name, server),
+            path: opts.path.clone(),
+            headers: headers(&opts.headers),
+            reuse: opts.reuse.as_ref().map(xhttp_reuse),
+            keep_alive_period: reuse_keep_alive(&opts.reuse),
+            stream_window: opts.max_receive_buffer_per_stream,
+            http1,
+        },
         mode: opts.mode.clone(),
-        headers: headers(&opts.headers),
         no_grpc_header: opts.no_grpc_header,
         x_padding_bytes: opts.x_padding_bytes.clone(),
         x_padding_obfs_mode: opts.x_padding_obfs_mode,
         x_padding_key: opts.x_padding_key.clone(),
         x_padding_header: opts.x_padding_header.clone(),
-        x_padding_placement: opts.x_padding_placement.clone(),
+        x_padding_placement: opts.x_padding_placement,
         x_padding_method: opts.x_padding_method.clone(),
         uplink_http_method: opts.uplink_http_method.clone(),
-        session_placement: opts.session_placement.clone(),
+        session_placement: opts.session_placement,
         session_key: opts.session_key.clone(),
         session_table: opts.session_table.clone(),
         session_length: opts.session_length.clone(),
-        seq_placement: opts.seq_placement.clone(),
+        seq_placement: opts.seq_placement,
         seq_key: opts.seq_key.clone(),
-        uplink_data_placement: opts.uplink_data_placement.clone(),
+        uplink_data_placement: opts.uplink_data_placement,
         uplink_data_key: opts.uplink_data_key.clone(),
         uplink_chunk_size: opts.uplink_chunk_size.clone(),
         sc_max_each_post_bytes: opts.sc_max_each_post_bytes.clone(),
         sc_min_posts_interval_ms: opts.sc_min_posts_interval_ms.clone(),
-        reuse: opts.reuse.as_ref().map(xhttp_reuse),
-        keep_alive_period: reuse_keep_alive(&opts.reuse),
-        stream_window: opts.max_receive_buffer_per_stream,
-        http1,
         has_reality,
     };
     let client =

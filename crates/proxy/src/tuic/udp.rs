@@ -44,56 +44,47 @@ pub(crate) struct Sender {
     closed: CancellationToken,
 }
 
-/// What a [`Sender`]'s writer does with its queue once closed.
-pub(crate) enum OnClose {
-    /// Ends at once: a peer that grants no credit could otherwise pile up writers.
-    #[cfg(feature = "server")]
-    Discard,
-    /// Writes it, then `farewell`, for as long as the connection and the owner's tasks last.
-    Drain { farewell: Vec<u8> },
-}
-
 impl Sender {
     pub(crate) fn new(assoc: u32, relay: Relay, conn: &quinn::Connection, tasks: &Tasks) -> Self {
-        let on_close = OnClose::Drain {
-            farewell: wire::dissociate(relay.version, assoc),
-        };
-        Self::with_on_sent(assoc, relay, conn, tasks, || {}, on_close)
+        let conn = conn.clone();
+        Self::start(relay, tasks, |jobs, closed| async move {
+            let written = write_queue(jobs, &conn, assoc, relay, &closed, || {}).await;
+            if written.is_ok()
+                && let Ok(mut stream) = conn.open_uni().await
+                && stream
+                    .write_all(&wire::dissociate(relay.version, assoc))
+                    .await
+                    .is_ok()
+            {
+                let _ = stream.finish();
+            }
+        })
     }
 
-    pub(crate) fn with_on_sent<F: Fn() + Send + 'static>(
+    /// Closed, it ends at once: a peer that grants no credit could otherwise pile up writers.
+    #[cfg(feature = "server")]
+    pub(crate) fn server(
         assoc: u32,
         relay: Relay,
         conn: &quinn::Connection,
         tasks: &Tasks,
-        on_sent: F,
-        on_close: OnClose,
+        on_sent: impl Fn() + Send + 'static,
+    ) -> Self {
+        let conn = conn.clone();
+        Self::start(relay, tasks, |jobs, closed| async move {
+            let write = write_queue(jobs, &conn, assoc, relay, &closed, on_sent);
+            let _ = closed.run_until_cancelled(write).await;
+        })
+    }
+
+    fn start<F: Future<Output = ()> + Send + 'static>(
+        relay: Relay,
+        tasks: &Tasks,
+        writer: impl FnOnce(mpsc::Receiver<Outbound>, CancellationToken) -> F,
     ) -> Self {
         let (queue, jobs) = mpsc::channel::<Outbound>(WRITER_QUEUE);
-        let conn = conn.clone();
         let closed = CancellationToken::new();
-        let closing = closed.clone();
-        tasks.spawn(async move {
-            let write = write_queue(jobs, &conn, assoc, relay, &closing, on_sent);
-            match on_close {
-                #[cfg(feature = "server")]
-                OnClose::Discard => {
-                    tokio::select! {
-                        biased;
-                        () = closing.cancelled() => {}
-                        _ = write => {}
-                    }
-                }
-                OnClose::Drain { farewell } => {
-                    if write.await.is_ok()
-                        && let Ok(mut stream) = conn.open_uni().await
-                        && stream.write_all(&farewell).await.is_ok()
-                    {
-                        let _ = stream.finish();
-                    }
-                }
-            }
-        });
+        tasks.spawn(writer(jobs, closed.clone()));
         Sender {
             relay,
             queue,
@@ -366,9 +357,9 @@ impl PacketSession for TuicPackets {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::disallowed_methods, reason = "unit tests")]
 pub(crate) fn test_packets(quic: concord_quic::QuicConn, relay: Relay) -> Arc<dyn PacketSession> {
-    let slot = super::conn::Slot::new(true);
+    let count = super::conn::Pool::new(true, 1).pick();
     let live = Arc::new(Live::from_quic(quic));
-    Arc::new(TuicPackets::new(live, relay, slot.count()).unwrap())
+    Arc::new(TuicPackets::new(live, relay, count).unwrap())
 }
 
 #[cfg(test)]

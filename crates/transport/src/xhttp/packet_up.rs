@@ -246,7 +246,7 @@ mod tests {
     use super::*;
     use crate::DialFn;
     use crate::xhttp::browser::Browser;
-    use crate::xhttp::config::{Settings, XhttpOptions};
+    use crate::xhttp::config::{Settings, XhttpOptions, XhttpSide};
     use crate::xhttp::transport::Transport;
 
     fn test_packet_up(interval_ms: usize) -> PacketUp {
@@ -258,8 +258,11 @@ mod tests {
 
     fn dialing(interval_ms: usize, dial: DialFn) -> PacketUp {
         let opts = XhttpOptions {
-            host: "cdn.example.com".into(),
-            path: "/xh".into(),
+            side: XhttpSide {
+                host: "cdn.example.com".into(),
+                path: "/xh".into(),
+                ..XhttpSide::default()
+            },
             mode: "packet-up".into(),
             ..XhttpOptions::default()
         };

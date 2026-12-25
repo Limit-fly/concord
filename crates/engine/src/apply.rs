@@ -696,7 +696,6 @@ async fn build_outbounds(
         .with_clock(Arc::new(move || clock.now()));
     ctx.loopback = env.loopback.clone();
     ctx.quic_windows = env.host.resources.quic_windows;
-    ctx.naive_h2_windows = env.host.resources.naive_h2_windows;
     ctx.h2_windows = env.host.resources.h2_windows;
     ctx.tcp_buffers = env.host.resources.tcp_buffers;
     let extra_builtins: Vec<_> = mesh_outbound.into_iter().collect();

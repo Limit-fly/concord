@@ -24,6 +24,7 @@ use super::MuxSession;
 use super::inbox::Inbox;
 use crate::h2io::{StreamGuard, reserve_stream};
 use crate::http1::invalid;
+use crate::session_pool::Pooled;
 
 const VERSION: u8 = 1;
 const FIRST_STREAM_ID: u32 = 3;
@@ -360,11 +361,28 @@ impl Drop for SmuxSession {
     }
 }
 
-impl MuxSession for SmuxSession {
+impl Pooled for SmuxSession {
     fn reserve(&self) -> StreamGuard {
         reserve_stream(&self.reserved)
     }
 
+    fn streams(&self) -> usize {
+        lock(&self.core.live).as_ref().map_or(0, |live| {
+            live.streams.len() + self.reserved.load(Ordering::Relaxed)
+        })
+    }
+
+    fn is_closed(&self) -> bool {
+        self.core.is_closed()
+    }
+
+    fn close(&self) {
+        self.core.close();
+        self.task.iter().for_each(JoinHandle::abort);
+    }
+}
+
+impl MuxSession for SmuxSession {
     fn open_reserved(&self, guard: StreamGuard) -> BoxFuture<'_, io::Result<BoxStream>> {
         Box::pin(async move {
             if self.core.is_closed() {
@@ -399,21 +417,6 @@ impl MuxSession for SmuxSession {
             stream.write.port.queued();
             Ok(Box::new(stream) as BoxStream)
         })
-    }
-
-    fn streams(&self) -> usize {
-        lock(&self.core.live).as_ref().map_or(0, |live| {
-            live.streams.len() + self.reserved.load(Ordering::Relaxed)
-        })
-    }
-
-    fn is_closed(&self) -> bool {
-        self.core.is_closed()
-    }
-
-    fn close(&self) {
-        self.core.close();
-        self.task.iter().for_each(JoinHandle::abort);
     }
 
     fn can_take_new_request(&self) -> bool {

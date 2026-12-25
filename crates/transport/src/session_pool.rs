@@ -3,11 +3,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use concord_common::dial::{bounded, inherit};
+use concord_common::resets::{Resets, Ticket, overtaken};
 use concord_common::shared;
 use concord_common::sync::lock;
 use futures_util::FutureExt as _;
 use futures_util::future::{BoxFuture, Shared, WeakShared};
-use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::h2io::{StreamGuard, reserve_stream};
 
@@ -42,13 +43,13 @@ struct Dialing<S: ?Sized> {
     id: u64,
     dial: WeakShared<Dial<S>>,
     reserved: Arc<AtomicUsize>,
-    _cancel: DropGuard,
 }
 
 pub struct SessionPool<S: ?Sized> {
     pub(crate) sessions: Vec<Arc<S>>,
     dialing: Vec<Dialing<S>>,
     pub(crate) dials: u64,
+    resets: Resets,
 }
 
 impl<S: ?Sized> Default for SessionPool<S> {
@@ -57,12 +58,9 @@ impl<S: ?Sized> Default for SessionPool<S> {
             sessions: Vec::new(),
             dialing: Vec::new(),
             dials: 0,
+            resets: Resets::default(),
         }
     }
-}
-
-fn reset_during_dial() -> io::Error {
-    io::Error::new(io::ErrorKind::ConnectionReset, "session reset during dial")
 }
 
 enum Pick<'a, S: ?Sized> {
@@ -98,6 +96,7 @@ impl<S: Pooled + ?Sized> SessionPool<S> {
     pub fn reset(pool: &Mutex<Self>) {
         let evicted = {
             let mut held = lock(pool);
+            held.resets.bump();
             held.dialing.clear();
             std::mem::take(&mut held.sessions)
         };
@@ -155,37 +154,26 @@ impl<S: Pooled + ?Sized> SessionPool<S> {
         let reserved = Arc::default();
         let guard = reserve_stream(&reserved);
         let streams = reserved.clone();
-        let cancel = CancellationToken::new();
-        let cancelled = cancel.clone();
-        let dial = concord_common::dial::inherit(async move {
-            let session = tokio::time::timeout(timeout, DIALING.scope((), dial(streams)));
-            let made = match cancelled.run_until_cancelled(session).await {
-                Some(Ok(made)) => made,
-                Some(Err(_)) => Err(io::ErrorKind::TimedOut.into()),
-                None => Err(reset_during_dial()),
-            };
-            lock(&pool).settle(id, made)
+        let ticket = self.resets.ticket();
+        let dial = inherit(async move {
+            let session = bounded(Some(timeout), DIALING.scope((), dial(streams)));
+            let made = ticket.dial(session).await;
+            lock(&pool).settle(id, &ticket, made)
         })
         .boxed()
         .shared();
-        let cancel = cancel.drop_guard();
-        self.dialing.extend(dial.downgrade().map(|dial| Dialing {
-            id,
-            dial,
-            reserved,
-            _cancel: cancel,
-        }));
+        self.dialing
+            .extend(dial.downgrade().map(|dial| Dialing { id, dial, reserved }));
         (dial, guard)
     }
 
-    fn settle(&mut self, id: u64, made: io::Result<Arc<S>>) -> Dialed<S> {
-        let at = self.dialing.iter().position(|dialing| dialing.id == id);
-        let ours = at.map(|at| self.dialing.remove(at));
+    fn settle(&mut self, id: u64, ticket: &Ticket, made: io::Result<Arc<S>>) -> Dialed<S> {
+        self.dialing.retain(|dialing| dialing.id != id);
         let session = made.map_err(Arc::new)?;
-        // A reset on another thread can take the entry while the dial is being finished.
-        if ours.is_none() {
+        // A reset on another thread can run while the dial is being finished.
+        if !ticket.current() {
             session.close();
-            return Err(Arc::new(reset_during_dial()));
+            return Err(Arc::new(overtaken()));
         }
         self.sessions.push(session.clone());
         Ok(session)

@@ -742,7 +742,7 @@ async fn boring_accept_records_hands_off_to_record_layer() {
     let (mut tcp, conn) = c.into_inner();
     let suite = conn.negotiated_cipher_suite().unwrap();
     let (seq, secrets) = conn.dangerous_extract_secrets().unwrap().tx;
-    let encrypter = crate::record::test_encrypter(suite, secrets, seq).unwrap();
+    let encrypter = crate::record::keys::encrypter(suite, secrets, seq).unwrap();
     let mut sealer = Sealer { encrypter, seq };
     let ticket = [u8::from(rustls::HandshakeType::NewSessionTicket), 0, 0, 0];
     tcp.write_all(&sealer.seal(rustls::ContentType::Handshake, &ticket))

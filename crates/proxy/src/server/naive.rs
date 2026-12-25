@@ -10,27 +10,19 @@ use concord_common::addr::split_host_port;
 use concord_common::serve::{InboundCx, OnUdp, Peer, Protocol, ServeFuture, StreamService};
 use concord_common::{Address, BoxStream, InboundKind, basic};
 use concord_config::listener::{NaiveServer, TcpTls};
-use concord_quic::{MAX_IDLE, ObfsSpec, SERVER_STREAMS, configure_datagrams, transport_config};
+use concord_quic::MAX_IDLE;
 use concord_tls::server::TlsServer;
-use concord_transport::connect::{
-    Authenticated, ConnectLimits, Opening, Responder, limit_transport, open, serve_h2, serve_h3,
-};
+use concord_transport::connect::{ConnectLimits, Opening, Responder, open, serve_h2};
 use http::header::PROXY_AUTHORIZATION;
 use http::{HeaderMap, Method, Request, StatusCode};
-use quinn::{AsyncUdpSocket, Incoming};
-use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
-use tokio::time::timeout;
-use tokio_util::sync::CancellationToken;
 
 use super::certs::CertificateWatches;
+use super::connect::{ConnectServer, Quic, Session};
 use super::mux::Mux;
-use super::quic::{self, BoundSocket, QuicServer};
-use super::{ServerEnv, ServerError, TlsSetup, flows};
+use super::{ServerEnv, ServerError, TlsSetup, flows, quic};
 use crate::naive::{Agreed, negotiate};
-use crate::tuic::controller;
-
-mod h1;
+use crate::quic::controller;
 
 const IDLE: Duration = Duration::from_secs(180);
 const MAX_HEAD: u32 = 64 << 10;
@@ -65,19 +57,13 @@ struct Tunnel {
     agreed: Agreed,
 }
 
-/// One connection. Each of its requests authenticates for itself.
-#[derive(Clone)]
-struct Session {
-    users: Arc<Users>,
-    /// Raises the limits of a QUIC connection; HTTP/2's are the same for all.
-    authed: Option<Authenticated>,
-    peer: Peer,
-    cx: Arc<InboundCx>,
-}
+impl ConnectServer for Users {
+    const LIMITS: ConnectLimits = LIMITS;
+    const QUIC_IDLE: Duration = MAX_IDLE;
+    const AUTH_LIMIT: Option<Duration> = None;
 
-impl Session {
-    async fn answer(self, request: Request<()>, responder: Responder) {
-        let tunnel = match self.judge(&request) {
+    async fn answer(session: Session<Self>, request: Request<()>, responder: Responder) {
+        let tunnel = match session.judge(&request) {
             Ok(tunnel) => tunnel,
             Err(status) => {
                 let _ = responder.refuse(status, HeaderMap::new()).await;
@@ -88,25 +74,12 @@ impl Session {
             return;
         };
         if let Ok(stream) = responder.accept(headers).await {
-            self.forward(stream, tunnel);
+            session.forward(stream, tunnel);
         }
     }
+}
 
-    /// As sing-box does over HTTP/1.1, a refused request gets no answer but the end.
-    async fn answer_h1(self, head: &[u8], mut stream: BoxStream) {
-        let tunnel = h1::parse(head).and_then(|request| self.judge(&request).ok());
-        let Some(tunnel) = tunnel else {
-            let _ = stream.shutdown().await;
-            return;
-        };
-        let Ok(headers) = tunnel.agreed.headers() else {
-            return;
-        };
-        if h1::accept(&mut stream, headers).await.is_ok() {
-            self.forward(stream, tunnel);
-        }
-    }
-
+impl Session<Users> {
     fn forward(&self, stream: BoxStream, tunnel: Tunnel) {
         let Tunnel { user, dst, agreed } = tunnel;
         let stream = agreed.padding.wrap_server(stream);
@@ -120,11 +93,9 @@ impl Session {
             return Err(StatusCode::BAD_REQUEST);
         }
         let headers = request.headers();
-        let user = self.users.check(headers);
+        let user = self.server.check(headers);
         let user = user.ok_or(StatusCode::PROXY_AUTHENTICATION_REQUIRED)?;
-        if let Some(authed) = &self.authed {
-            authed.mark();
-        }
+        self.authed.mark();
         Ok(Tunnel {
             user,
             agreed: negotiate(headers).ok_or(StatusCode::BAD_REQUEST)?,
@@ -160,9 +131,14 @@ pub(super) fn build(
         None
     };
     let udp = if server.networks.udp {
-        Some(OnUdp::Endpoint(quic::endpoint(Quic::new(
-            server, users, env,
-        )?)))
+        let Some(TcpTls { tls, .. }) = &server.tls else {
+            return Err(ServerError::Invalid("naive: QUIC requires TLS".into()));
+        };
+        let kept = env.kept();
+        let tls = TlsSetup::new(tls, &kept.self_signed, env)?;
+        let controller = controller(&server.congestion, &server.bbr_profile, server.cwnd);
+        let service = Quic::new(users, tls, controller)?;
+        Some(OnUdp::Endpoint(quic::endpoint(service)))
     } else {
         None
     };
@@ -209,104 +185,19 @@ impl StreamService for Tcp {
             let Ok(opening) = open(stream, MAX_HEAD).await else {
                 return;
             };
-            let session = Session {
-                users: self.users.clone(),
-                authed: None,
-                peer,
-                cx: cx.clone(),
-            };
+            let session = Session::new(&self.users, peer, &cx);
             let stream = match opening {
                 Opening::H2(stream) => stream,
-                Opening::H1 { head, stream } => return session.answer_h1(&head, stream).await,
+                Opening::H1(request, responder) => {
+                    return Users::answer(session, *request, responder).await;
+                }
             };
             let tasks = cx.tasks.clone();
             cx.tasks.spawn(async move {
-                let answer = |request, responder| session.clone().answer(request, responder);
+                let answer =
+                    |request, responder| Users::answer(session.clone(), request, responder);
                 serve_h2(stream, LIMITS, &tasks, answer).await;
             });
-        })
-    }
-}
-
-struct Quic {
-    users: Arc<Users>,
-    config: Arc<quinn::ServerConfig>,
-    _cert_watches: CertificateWatches,
-}
-
-impl Quic {
-    fn new(
-        server: &NaiveServer,
-        users: Arc<Users>,
-        env: &mut ServerEnv<'_>,
-    ) -> Result<Self, ServerError> {
-        let Some(TcpTls { tls, .. }) = &server.tls else {
-            return Err(ServerError::Invalid("naive: QUIC requires TLS".into()));
-        };
-        let kept = env.kept();
-        let tls = TlsSetup::new(tls, &kept.self_signed, env)?;
-        let mut transport = transport_config();
-        let streams = u32::try_from(SERVER_STREAMS).unwrap_or(u32::MAX);
-        limit_transport(&mut transport, streams);
-        configure_datagrams(&mut transport, 0);
-        transport.max_idle_timeout(quinn::IdleTimeout::try_from(MAX_IDLE).ok());
-        if let Some(factory) = controller(&server.congestion, &server.bbr_profile, server.cwnd) {
-            transport.congestion_controller_factory(factory);
-        }
-        let crypto = quic::crypto(&tls, &[], false)?;
-        let mut config = quinn::ServerConfig::with_crypto(Arc::new(crypto));
-        config.transport_config(Arc::new(transport));
-        Ok(Quic {
-            users,
-            config: Arc::new(config),
-            _cert_watches: tls.watches,
-        })
-    }
-}
-
-impl QuicServer for Quic {
-    type SocketState = ();
-
-    fn obfs(&self) -> &ObfsSpec {
-        &ObfsSpec::None
-    }
-
-    fn bind_socket(
-        &self,
-        raw: Arc<dyn AsyncUdpSocket>,
-        _cx: &Arc<InboundCx>,
-        _stop: CancellationToken,
-    ) -> BoundSocket<()> {
-        BoundSocket::plain(raw)
-    }
-
-    fn server_config(&self, _state: &()) -> quinn::ServerConfig {
-        (*self.config).clone()
-    }
-
-    fn connection(
-        self: Arc<Self>,
-        incoming: Incoming,
-        peer: Peer,
-        cx: Arc<InboundCx>,
-        _state: (),
-    ) -> ServeFuture {
-        Box::pin(async move {
-            let Ok(connecting) = incoming.accept_with(self.config.clone()) else {
-                return;
-            };
-            let Ok(Ok(connection)) = timeout(quic::HANDSHAKE_LIMIT, connecting).await else {
-                return;
-            };
-            let authed = Authenticated::default();
-            let session = Session {
-                users: self.users.clone(),
-                authed: Some(authed.clone()),
-                peer,
-                cx: cx.clone(),
-            };
-            let answer = move |request, responder| session.clone().answer(request, responder);
-            serve_h3(connection, LIMITS, &authed, &cx.tasks, answer).await;
         })
     }
 }

@@ -1,11 +1,12 @@
 use std::io;
 
 use concord_common::BoxStream;
-use concord_transport::connect::canonical_key;
-use concord_transport::server::stamp_date;
 use http::uri::Authority;
 use http::{HeaderMap, Request, Uri};
 use tokio::io::AsyncWriteExt;
+
+use crate::http1::canonical_key;
+use crate::server::stamp_date;
 
 pub(super) fn parse(head: &[u8]) -> Option<Request<()>> {
     let lines = head.iter().filter(|&&byte| byte == b'\n').count();

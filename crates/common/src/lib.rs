@@ -61,9 +61,13 @@ pub mod packet;
 #[cfg(feature = "io")]
 pub mod query_trail;
 #[cfg(feature = "io")]
+pub mod resets;
+#[cfg(feature = "io")]
 pub mod scripts;
 #[cfg(feature = "io")]
 pub mod serve;
+#[cfg(feature = "io")]
+pub mod session_slot;
 #[cfg(feature = "io")]
 pub mod stream;
 #[cfg(feature = "io")]

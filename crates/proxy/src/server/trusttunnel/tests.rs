@@ -14,10 +14,12 @@ use concord_common::serve::RunningUdpEndpoint;
 use concord_common::{BoxStream, FlowHandler, FlowMeta, Tasks, UdpFlow, UdpPayload, UdpReply};
 use concord_config::listener::{ClientAuth, Networks, ServerTls, TcpTls};
 use concord_platform::HomeDir;
+use concord_transport::h3io::H3_NO_ERROR;
 use http::Response;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
-use tokio::time::{Instant, sleep};
+use tokio::time::{Instant, sleep, timeout};
+use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::*;
@@ -285,7 +287,7 @@ impl Client {
     fn close(&self) {
         match &self.wire {
             Wire::H2 { connection, .. } => connection.abort(),
-            Wire::H3 { connection, .. } => connection.close(VarInt::from_u32(H3_NO_ERROR), b""),
+            Wire::H3 { connection, .. } => connection.close(H3_NO_ERROR, b""),
         }
     }
 }
@@ -572,7 +574,7 @@ async fn a_quic_client_has_a_deadline_to_authenticate() {
         let quinn::ConnectionError::ApplicationClosed(close) = closed.unwrap() else {
             panic!("not closed by the server")
         };
-        assert_eq!(close.error_code, VarInt::from_u32(H3_NO_ERROR));
+        assert_eq!(close.error_code, H3_NO_ERROR);
         assert!(started.elapsed() <= HANDSHAKE_TIMEOUT + Duration::from_secs(1));
     }
     tokio::time::resume();

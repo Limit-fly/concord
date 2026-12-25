@@ -32,17 +32,13 @@ use self::wire::{ErrorMessage, client_stream, client_stream_with_guard, mux_dest
 use self::yamux::YamuxSession;
 use crate::h2io::StreamGuard;
 use crate::http1::invalid;
-use crate::session_pool::SessionPool;
+use crate::session_pool::{Pooled, SessionPool};
 
-trait MuxSession: Send + Sync {
+trait MuxSession: Pooled {
     fn open(&self) -> BoxFuture<'_, io::Result<BoxStream>> {
         self.open_reserved(self.reserve())
     }
     fn open_reserved(&self, guard: StreamGuard) -> BoxFuture<'_, io::Result<BoxStream>>;
-    fn reserve(&self) -> StreamGuard;
-    fn streams(&self) -> usize;
-    fn is_closed(&self) -> bool;
-    fn close(&self);
     fn can_take_new_request(&self) -> bool {
         true
     }

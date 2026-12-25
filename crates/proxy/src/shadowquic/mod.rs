@@ -10,15 +10,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use concord_common::session_slot::SessionSlot;
 use concord_common::{Address, BoxStream, DialCx, Outbound, OutboundInfo, PacketSession};
-use concord_config::congestion::Congestion;
 use concord_config::proxy::{ProxyDef, ShadowQuicOpts};
 use concord_quic::{
     BbrProfile, Brutal, CONN_WINDOW, MAX_IDLE, ObfsSpec, QuicStream, STREAM_WINDOW, SharedConn,
     SwitchFactory, Transport, bbr_factory, bbr_window, io_error, or_default,
 };
 use quinn::VarInt;
-use quinn::congestion::ControllerFactory;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::task::JoinHandle;
 
@@ -30,8 +29,7 @@ use self::wire::{
 };
 use crate::ctx::{BuildCtx, BuildError};
 use crate::node::Egress;
-use crate::quic::{Crypto, LinkTransport, QuicLink};
-use crate::session_slot::SessionSlot;
+use crate::quic::{Crypto, LinkTransport, QuicLink, controller};
 use crate::util::parse_bps;
 use concord_tls::JlsAuth;
 
@@ -232,18 +230,6 @@ impl Outbound for ShadowQuic {
     }
 }
 
-pub(crate) fn controller(
-    name: &str,
-    window: u64,
-    profile: BbrProfile,
-) -> Arc<dyn ControllerFactory + Send + Sync> {
-    match Congestion::parse(name) {
-        Some(Congestion::NewReno) => Arc::new(concord_quic::new_reno()),
-        Some(Congestion::Bbr) => bbr_factory(profile, window),
-        Some(Congestion::Cubic) | None => Arc::new(concord_quic::cubic()),
-    }
-}
-
 fn datagram_frame(opts: &ShadowQuicOpts) -> u64 {
     or_default(opts.max_datagram_frame_size, DEFAULT_FRAME)
 }
@@ -307,11 +293,7 @@ pub(crate) fn build(
     let jls = JlsClient::new(user, &alpn)
         .map_err(|err| BuildError::invalid(format!("shadowquic tls: {err}")))?;
     let window = bbr_window(opts.cwnd);
-    let initial = controller(
-        &opts.congestion_controller,
-        window,
-        BbrProfile::parse(&opts.bbr_profile),
-    );
+    let initial = controller(&opts.congestion_controller, &opts.bbr_profile, opts.cwnd);
     let link = QuicLink {
         egress: Egress::new(&def.name, &def.common),
         server: Address::new(&opts.server, opts.port),

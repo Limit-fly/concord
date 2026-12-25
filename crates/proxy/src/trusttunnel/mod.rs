@@ -19,15 +19,13 @@ use concord_transport::h2io::StreamGuard;
 use concord_transport::session_pool::{PoolLimits, Pooled as _, SessionPool};
 use http::Request;
 
-pub(crate) use self::session::H3_NO_ERROR;
 use self::session::Session;
 use self::wire::{FromServer, Requests, ToServer};
 use crate::ctx::{BuildCtx, BuildError};
 use crate::dgram::StreamSession;
 use crate::link::{pool_chain, simple_link};
 use crate::node::{Egress, Link};
-use crate::quic::{LinkTransport, QuicLink, node_crypto};
-use crate::tuic::controller;
+use crate::quic::{LinkTransport, QuicLink, controller, node_crypto};
 use crate::util::bounded;
 
 const DIAL_TIMEOUT: Duration = Duration::from_secs(5);
@@ -167,7 +165,11 @@ fn quic_link(
         datagram_frame: 0,
         streams: None,
         mtu_discovery: true,
-        congestion: controller(&opts.congestion_controller, &opts.bbr_profile, opts.cwnd),
+        congestion: Some(controller(
+            &opts.congestion_controller,
+            &opts.bbr_profile,
+            opts.cwnd,
+        )),
         limit: ctx.quic_windows,
     };
     Ok(QuicLink {

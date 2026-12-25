@@ -20,12 +20,13 @@ use super::mux::Mux;
 use super::packets::{IdleSession, UdpSender};
 use super::quic::{self, BoundSocket, QuicServer};
 use super::{ServerError, TlsSetup, bounded, flows, packets};
-use crate::tuic::udp::{OnClose, Relay, Sender, UdpMode};
+use crate::quic::controller;
+use crate::tuic::MAX_FRAG_V5;
+use crate::tuic::udp::{Relay, Sender, UdpMode};
 use crate::tuic::wire::{
     self, CMD_AUTH, CMD_CONNECT, CMD_DISSOCIATE, CMD_PACKET, CMD_RESPONSE, Command, Credential,
     Incoming as Relayed, V4_OVERHEAD, V5_OVERHEAD, Version,
 };
-use crate::tuic::{MAX_FRAG_V5, controller};
 
 const MAX_IDLE: Duration = Duration::from_millis(15_000);
 const AUTH_TIMEOUT: Duration = Duration::from_millis(1_000);
@@ -92,7 +93,11 @@ impl Tuic {
                 datagram_frame: frame_u64,
                 streams: Some(SERVER_STREAMS),
                 mtu_discovery: true,
-                congestion: controller(&server.congestion, &server.bbr_profile, server.cwnd),
+                congestion: Some(controller(
+                    &server.congestion,
+                    &server.bbr_profile,
+                    server.cwnd,
+                )),
                 limit: None,
             }
             .build(),
@@ -464,14 +469,7 @@ fn tuic_session(
     inbox: concord_quic::Inbox,
 ) -> IdleSession<Sender> {
     IdleSession::new(inbox, |timer| {
-        Sender::with_on_sent(
-            assoc,
-            relay,
-            conn,
-            tasks,
-            move || timer.touch(),
-            OnClose::Discard,
-        )
+        Sender::server(assoc, relay, conn, tasks, move || timer.touch())
     })
 }
 

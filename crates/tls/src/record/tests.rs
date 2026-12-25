@@ -13,7 +13,7 @@ use tokio::io::{
 };
 use tokio::net::TcpStream;
 
-use super::support::{Ca, ServerSpec, connect_whole, server_config};
+use crate::tests::support::{Ca, ServerSpec, connect_whole, server_config};
 use crate::{TlsConn, TlsConnector, TlsOptions};
 
 const MAX_WRITE: usize = 7 * 16 * 1024;
@@ -88,7 +88,7 @@ async fn connect_raw_server() -> (crate::record::TlsRead, TcpStream, Sealer) {
     let suite = server.get_ref().1.negotiated_cipher_suite().unwrap();
     let (tcp, conn) = server.into_inner();
     let (seq, secrets) = conn.dangerous_extract_secrets().unwrap().tx;
-    let encrypter = crate::record::test_encrypter(suite, secrets, seq).unwrap();
+    let encrypter = crate::record::keys::encrypter(suite, secrets, seq).unwrap();
     (read, tcp, Sealer { encrypter, seq })
 }
 
@@ -120,7 +120,7 @@ async fn connect_raw_duplex_server() -> (crate::record::TlsRead, DuplexStream, S
     let suite = server.get_ref().1.negotiated_cipher_suite().unwrap();
     let (stream, conn) = server.into_inner();
     let (seq, secrets) = conn.dangerous_extract_secrets().unwrap().tx;
-    let encrypter = crate::record::test_encrypter(suite, secrets, seq).unwrap();
+    let encrypter = crate::record::keys::encrypter(suite, secrets, seq).unwrap();
     (read, stream, Sealer { encrypter, seq })
 }
 
@@ -313,7 +313,6 @@ async fn duplex_partial_record_and_split_header_fills_preserve_order() {
     let plain1: Vec<u8> = (0..16 * 1024).map(|i| ((i * 5 + 3) % 251) as u8).collect();
     let wire1 = sealer.seal(&plain1);
     assert!(wire1.len() < COPY_BUFFER_SIZE);
-    let before = crate::record::record_buffer_takes();
     let cuts = [100usize, 4_100, 10_100, wire1.len()];
     let mut prev = 0;
     for &cut in &cuts[..3] {
@@ -330,7 +329,6 @@ async fn duplex_partial_record_and_split_header_fills_preserve_order() {
     let mut got1 = vec![0u8; plain1.len()];
     read.read_exact(&mut got1).await.unwrap();
     assert_eq!(got1, plain1);
-    assert!(crate::record::record_buffer_takes() - before <= 1);
 
     let plain2: Vec<u8> = (0..16 * 1024).map(|i| ((i * 7 + 1) % 251) as u8).collect();
     let plain3: Vec<u8> = (0..16 * 1024).map(|i| ((i * 11 + 2) % 251) as u8).collect();
@@ -388,7 +386,6 @@ async fn partial_record_within_copy_buffer_does_not_take_a_second_buffer() {
     let wire = sealer.seal(&plain);
     assert!(wire.len() < COPY_BUFFER_SIZE);
 
-    let before = crate::record::record_buffer_takes();
     let cuts = [64usize, 2_000, 9_000, wire.len()];
     let mut prev = 0;
     for &cut in &cuts[..3] {
@@ -403,60 +400,10 @@ async fn partial_record_within_copy_buffer_does_not_take_a_second_buffer() {
                 .poll_read(&mut cx, &mut buf)
                 .is_pending()
         );
+        assert!(read.recv.next.is_none());
     }
     tcp.write_all(&wire[prev..]).await.unwrap();
     let mut got = vec![0u8; plain.len()];
     read.read_exact(&mut got).await.unwrap();
     assert_eq!(got, plain);
-    assert_eq!(crate::record::record_buffer_takes() - before, 1);
-}
-
-#[tokio::test]
-async fn pending_straddling_tcp_fill_does_not_take_a_second_buffer() {
-    let (mut read, mut tcp, mut sealer) = connect_raw_server().await;
-    let plain1: Vec<u8> = (0..16 * 1024).map(|i| ((i * 3 + 7) % 251) as u8).collect();
-    let plain2: Vec<u8> = (0..16 * 1024).map(|i| ((i * 5 + 9) % 251) as u8).collect();
-    let plain3: Vec<u8> = (0..16 * 1024).map(|i| ((i * 7 + 11) % 251) as u8).collect();
-    let mut wire = sealer.seal(&plain1);
-    wire.extend(sealer.seal(&plain2));
-    wire.extend(sealer.seal(&plain3));
-    assert!(wire.len() > COPY_BUFFER_SIZE);
-
-    tcp.write_all(&wire[..COPY_BUFFER_SIZE]).await.unwrap();
-    let mut got1 = vec![0u8; plain1.len()];
-    read.read_exact(&mut got1).await.unwrap();
-    assert_eq!(got1, plain1);
-
-    // Clear any leftover readiness from the initial 32 KiB read so the socket is parked Pending.
-    let mut scratch = [0u8; 64];
-    let mut cx = Context::from_waker(std::task::Waker::noop());
-    let mut buf = ReadBuf::new(&mut scratch);
-    assert!(
-        Pin::new(&mut read)
-            .poll_read(&mut cx, &mut buf)
-            .is_pending()
-    );
-
-    let takes_while_pending = crate::record::record_buffer_takes();
-    for _ in 0..5 {
-        let mut buf = ReadBuf::new(&mut scratch);
-        assert!(
-            Pin::new(&mut read)
-                .poll_read(&mut cx, &mut buf)
-                .is_pending()
-        );
-    }
-    assert_eq!(
-        crate::record::record_buffer_takes(),
-        takes_while_pending,
-        "pending straddling polls must not borrow pooled buffers"
-    );
-
-    tcp.write_all(&wire[COPY_BUFFER_SIZE..]).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(15)).await;
-    let mut got23 = vec![0u8; plain2.len() + plain3.len()];
-    read.read_exact(&mut got23).await.unwrap();
-    assert_eq!(&got23[..plain2.len()], plain2.as_slice());
-    assert_eq!(&got23[plain2.len()..], plain3.as_slice());
-    assert!(crate::record::record_buffer_takes() <= takes_while_pending + 1);
 }

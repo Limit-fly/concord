@@ -2,6 +2,7 @@
 
 mod anytls;
 mod certs;
+mod connect;
 mod flows;
 mod front;
 #[cfg(any(test, feature = "fuzzing"))]

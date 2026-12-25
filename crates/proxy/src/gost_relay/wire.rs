@@ -1,13 +1,10 @@
 use std::io;
-use std::pin::Pin;
-use std::task::{Context, Poll, ready};
 
-use concord_common::layered::{HeadRead, ReadLayer};
 use concord_common::{Address, BoxStream, CoreError, PacketBuf};
-use tokio::io::{AsyncRead, ReadBuf};
 
 use crate::addr_codec::SOCKS;
 use crate::dgram::{Decoded, Decoder, Encoder};
+use crate::reply_head::skip_reply;
 
 const VERSION: u8 = 1;
 const CONNECT: u8 = 1;
@@ -67,63 +64,9 @@ pub(super) fn request(
     Ok(out)
 }
 
-/// The CONNECT response, read with the first payload: GOST sends it along with the target's
-/// first bytes unless `nodelay` is set, so waiting for it would stall a client that speaks
-/// first.
-pub(super) enum Response {
-    Head { buf: [u8; 4], have: usize },
-    Skip(usize),
-    Done,
-}
-
+/// GOST sends its response along with the target's first bytes unless `nodelay` is set.
 pub(super) fn response_first(stream: BoxStream) -> BoxStream {
-    let head = Response::Head {
-        buf: [0; 4],
-        have: 0,
-    };
-    Box::new(HeadRead::new(stream, head))
-}
-
-impl ReadLayer for Response {
-    fn poll_read<R: AsyncRead + Unpin + ?Sized>(
-        &mut self,
-        inner: &mut R,
-        cx: &mut Context<'_>,
-        out: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        let mut discard = [0; 256];
-        loop {
-            let want = match self {
-                Response::Head { buf, have } => buf.get_mut(*have..).unwrap_or_default(),
-                Response::Skip(left) => {
-                    let count = (*left).min(discard.len());
-                    discard.get_mut(..count).unwrap_or_default()
-                }
-                Response::Done => return Pin::new(&mut *inner).poll_read(cx, out),
-            };
-            let mut read = ReadBuf::new(want);
-            ready!(Pin::new(&mut *inner).poll_read(cx, &mut read))?;
-            let count = read.filled().len();
-            if count == 0 {
-                return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
-            }
-            let left = match self {
-                Response::Head { buf, have } => {
-                    *have += count;
-                    if *have < buf.len() {
-                        continue;
-                    }
-                    features_len(*buf)?
-                }
-                Response::Skip(left) => *left - count,
-                Response::Done => 0,
-            };
-            *self = match left {
-                0 => Response::Done,
-                left => Response::Skip(left),
-            };
-        }
-    }
+    Box::new(skip_reply(stream, features_len))
 }
 
 fn features_len([version, status, hi, lo]: [u8; 4]) -> io::Result<usize> {

@@ -1,4 +1,6 @@
+use std::io;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// One step in the resolution path inherited by nested dials.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -22,4 +24,17 @@ pub fn inherit<F: Future>(dial: F) -> impl Future<Output = F::Output> {
     let dial = MUX_DIALS.scope(MUX_DIALS.try_with(Clone::clone).unwrap_or_default(), dial);
     let dial = THROUGH.scope(THROUGH.try_with(Arc::clone).unwrap_or_default(), dial);
     crate::query_trail::on_trail(dial)
+}
+
+/// `future`, failing with `TimedOut` once `wait` is over.
+pub async fn bounded<T>(
+    wait: Option<Duration>,
+    future: impl Future<Output = io::Result<T>>,
+) -> io::Result<T> {
+    match wait {
+        Some(wait) => tokio::time::timeout(wait, future)
+            .await
+            .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?,
+        None => future.await,
+    }
 }

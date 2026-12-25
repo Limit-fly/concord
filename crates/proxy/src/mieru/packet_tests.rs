@@ -1018,14 +1018,15 @@ async fn an_open_response_that_comes_last_leaves_nothing_missing() {
     let (underlay, mut stream) = client(&peer, pattern, 48).await;
     stream.write_all(b"up").await.unwrap();
     peer.recv().await;
-    let data = peer.data(meta::DATA_S2C, 48, 1, 1, b"whole");
+    let data = peer.data(meta::DATA_S2C, 48, 1, 0, b"whole");
     peer.send(&data).await;
     let close = peer.session(meta::CLOSE_REQUEST, 48, 2, &[]);
     peer.send(&close).await;
     let reply = peer.session(meta::OPEN_RESPONSE, 48, 0, &REPLY);
     peer.send(&reply).await;
     let mut rest = Vec::new();
-    let read = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut rest));
+    // Less than the 500 ms a close waits for what is missing.
+    let read = tokio::time::timeout(Duration::from_millis(300), stream.read_to_end(&mut rest));
     read.await.unwrap().unwrap();
     assert_eq!(rest, b"whole");
     close_answered(&mut peer).await;

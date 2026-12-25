@@ -82,8 +82,9 @@ Size every run to the change; none of the steps below runs the full gate.
   (`cargo test -p <crate>` with `--test <file>` or a test name) where reading the code cannot settle a question. Make
   an existing test that the change stops from compiling compile again in the same round.
 - A migration, or any other change that rewrites data a user already has, is tested as it is written.
-- Write the tests once the review has accepted the change and it is on top of its target branch. Then run, once, on
-  the final commit, `cargo fmt --check`, then clippy and `cargo test` with `-p` for every changed crate, every crate
+- Write the tests once the review has accepted the change, on the change's own base; do not sync with the target branch
+  for it. Landing merges once and compiles, and reruns tests only in the crates where the merge conflicted. So run, once,
+  on the final commit, `cargo fmt --check`, then clippy and `cargo test` with `-p` for every changed crate, every crate
   that depends on one, and `xtask`, whose source checks hold every change. Add each `cargo xtask` check the change
   touches: `schema --check` for config or the API, `check-layers` and `cargo deny check` for a `Cargo.toml`. This run
   also takes `cargo xtask check-commits <base>..HEAD` and `cargo xtask check-comments <base>...HEAD`; the latter diffs

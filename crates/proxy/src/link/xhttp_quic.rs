@@ -30,18 +30,10 @@ pub(super) fn dial(
     if tls.jls.is_some() {
         return Err(BuildError::invalid("xhttp HTTP/3 does not support JLS"));
     }
-    if tls
-        .reality
-        .as_ref()
-        .is_some_and(|r| !r.public_key.is_empty())
-    {
+    if tls.is_reality() {
         return Err(BuildError::invalid("xhttp HTTP/3 does not support REALITY"));
     }
-    let sni = if tls.server_name.is_empty() {
-        server.to_string()
-    } else {
-        tls.server_name.clone()
-    };
+    let sni = tls.server_name_or(server).to_string();
     let options = tls_options(
         tls,
         TlsSpec {

@@ -2,7 +2,6 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use concord_config::congestion;
 use concord_config::proxy::MasqueOpts;
 use concord_netstack::Congestion;
 use concord_quic::ObfsSpec;
@@ -10,11 +9,10 @@ use ipnetwork::IpNetwork;
 
 use crate::ctx::{BuildCtx, BuildError};
 use crate::node::Egress;
-use crate::quic::{Crypto, LinkTransport, QuicLink};
+use crate::quic::{Crypto, LinkTransport, QuicLink, controller_of};
 use crate::stack::remote_dns::{DnsServer, DnsTransport, dns_server};
 
 const INITIAL_PACKET_SIZE: u16 = 1242;
-const INITIAL_WINDOW: u64 = 32 * INITIAL_PACKET_SIZE as u64;
 const KEEP_ALIVE: Duration = Duration::from_secs(30);
 const DATAGRAM_FRAME: u64 = 16_383;
 
@@ -169,31 +167,15 @@ fn remote_dns(opts: &MasqueOpts, l4: bool) -> Result<Vec<DnsServer>, BuildError>
 
 fn transport(opts: &MasqueOpts) -> quinn::TransportConfig {
     let mut transport = concord_quic::transport_config();
-    let mut cubic = quinn::congestion::CubicConfig::default();
-    cubic.initial_window(INITIAL_WINDOW);
-    transport.congestion_controller_factory(Arc::new(cubic));
     transport
         .initial_mtu(INITIAL_PACKET_SIZE)
         .keep_alive_interval(Some(KEEP_ALIVE));
     concord_quic::configure_datagrams(&mut transport, DATAGRAM_FRAME);
-    let cwnd = concord_quic::or_default(opts.cwnd, concord_quic::DEFAULT_CWND);
-    match congestion::Congestion::parse(&opts.congestion_controller) {
-        Some(congestion::Congestion::NewReno) => {
-            let mut reno = quinn::congestion::NewRenoConfig::default();
-            reno.initial_window(INITIAL_WINDOW);
-            transport.congestion_controller_factory(Arc::new(reno));
-        }
-        Some(congestion::Congestion::Bbr) => {
-            transport.congestion_controller_factory(concord_quic::bbr_factory(
-                concord_quic::BbrProfile::parse(&opts.bbr_profile),
-                cwnd * if opts.congestion_controller == "bbr_meta_v1" {
-                    concord_quic::INITIAL_PACKET_SIZE
-                } else {
-                    u64::from(INITIAL_PACKET_SIZE)
-                },
-            ));
-        }
-        Some(congestion::Congestion::Cubic) | None => {}
-    }
+    let packet = match opts.congestion_controller.as_str() {
+        "bbr_meta_v1" => concord_quic::INITIAL_PACKET_SIZE,
+        _ => u64::from(INITIAL_PACKET_SIZE),
+    };
+    let (name, profile) = (&opts.congestion_controller, &opts.bbr_profile);
+    transport.congestion_controller_factory(controller_of(name, profile, opts.cwnd, packet));
     transport
 }

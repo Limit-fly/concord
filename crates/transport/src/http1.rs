@@ -87,7 +87,7 @@ pub(crate) fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
 
-pub fn canonical_key(key: &str) -> String {
+pub(crate) fn canonical_key(key: &str) -> String {
     let mut out = String::with_capacity(key.len());
     let mut upper = true;
     for ch in key.chars() {

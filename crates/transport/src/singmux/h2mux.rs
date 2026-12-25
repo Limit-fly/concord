@@ -1,9 +1,8 @@
 use std::io;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use concord_common::sync::lock;
 use concord_common::{BoxStream, Tasks};
 use futures_util::future::BoxFuture;
 use http::{Method, Request, Uri};
@@ -11,10 +10,11 @@ use tokio::time::Instant;
 
 use super::MuxSession;
 use crate::h2io::{
-    Activity, H2Body, INITIAL_MAX_SEND_STREAMS, Incoming, STREAM_WINDOW, SafeSender, StreamGuard,
-    by_deadline, h2_io_error, open_timed_out, reserve_stream, spawn_handshake,
+    H2Body, H2Conn, INITIAL_MAX_SEND_STREAMS, Incoming, STREAM_WINDOW, StreamGuard, by_deadline,
+    h2_io_error, open_timed_out, reserve_stream, spawn_handshake,
 };
 use crate::server;
+use crate::session_pool::Pooled;
 
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 // sing-mux sets the h2mux transport's `MaxReadFrameSize` to sing's buffer size; the
@@ -61,8 +61,7 @@ pub(super) async fn serve(io: BoxStream, on_stream: &(dyn Fn(BoxStream) + Send +
 }
 
 pub(super) struct H2MuxSession {
-    sender: Mutex<SafeSender>,
-    activity: Arc<Activity>,
+    conn: H2Conn,
     streams: Arc<AtomicUsize>,
     tasks: Tasks,
     open_timeout: Duration,
@@ -79,10 +78,8 @@ impl H2MuxSession {
         windows: Option<concord_common::H2WindowLimit>,
     ) -> io::Result<Self> {
         let builder = client_builder_within(windows);
-        let (sender, activity) = spawn_handshake(&builder, io, tasks, Some(IDLE_TIMEOUT)).await?;
         Ok(H2MuxSession {
-            sender: Mutex::new(SafeSender::new(sender)),
-            activity,
+            conn: spawn_handshake(&builder, io, tasks, Some(IDLE_TIMEOUT)).await?,
             streams,
             tasks: tasks.clone(),
             open_timeout,
@@ -90,35 +87,7 @@ impl H2MuxSession {
     }
 }
 
-impl MuxSession for H2MuxSession {
-    fn open_reserved(&self, guard: StreamGuard) -> BoxFuture<'_, io::Result<BoxStream>> {
-        Box::pin(async move {
-            let deadline = Instant::now() + self.open_timeout;
-            let sender = lock(&self.sender)
-                .clone_sender()
-                .ok_or_else(|| io::Error::from(io::ErrorKind::BrokenPipe))?;
-            let uri: Uri = "localhost"
-                .parse()
-                .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
-            let request = Request::builder()
-                .method(Method::CONNECT)
-                .uri(uri)
-                .body(())
-                .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
-            let mut sender = by_deadline(deadline, sender.ready())
-                .await
-                .ok_or_else(|| open_timed_out("stream"))?
-                .map_err(h2_io_error)?;
-            let (response, send) = sender.send_request(request, false).map_err(h2_io_error)?;
-            let activity = self.activity.clone();
-            let unanswered = move || activity.ping_for_reset();
-            let (body, owner) =
-                H2Body::opening(send, response, deadline, Box::new(only_ok), unanswered);
-            drop(self.tasks.spawn(owner));
-            Ok(Box::new(body.holding(guard)) as BoxStream)
-        })
-    }
-
+impl Pooled for H2MuxSession {
     fn reserve(&self) -> StreamGuard {
         reserve_stream(&self.streams)
     }
@@ -128,22 +97,45 @@ impl MuxSession for H2MuxSession {
     }
 
     fn is_closed(&self) -> bool {
-        !self.activity.running() || lock(&self.sender).max_streams().is_none()
+        self.conn.is_closed()
     }
 
     fn close(&self) {
-        self.activity.close();
+        self.conn.close();
+    }
+}
+
+impl MuxSession for H2MuxSession {
+    fn open_reserved(&self, guard: StreamGuard) -> BoxFuture<'_, io::Result<BoxStream>> {
+        Box::pin(async move {
+            let deadline = Instant::now() + self.open_timeout;
+            let requests = self.conn.requests()?;
+            let uri: Uri = "localhost"
+                .parse()
+                .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
+            let request = Request::builder()
+                .method(Method::CONNECT)
+                .uri(uri)
+                .body(())
+                .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
+            let requests = by_deadline(deadline, requests.ready())
+                .await
+                .ok_or_else(|| open_timed_out("stream"))?
+                .map_err(h2_io_error)?;
+            let check = Box::new(only_ok);
+            let body = self
+                .conn
+                .open(requests, request, deadline, check, &self.tasks)?;
+            Ok(Box::new(body.holding(guard)) as BoxStream)
+        })
     }
 
     fn reset_unanswered(&self) -> bool {
-        self.activity.reset_unanswered()
+        self.conn.activity().reset_unanswered()
     }
 
     fn can_take_new_request(&self) -> bool {
-        self.activity.running()
-            && lock(&self.sender)
-                .max_streams()
-                .is_some_and(|limit| self.streams() < limit)
+        self.conn.has_room(self.streams().saturating_add(1))
     }
 }
 
@@ -161,7 +153,10 @@ fn only_ok(head: &http::response::Parts) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use bytes::Bytes;
+    use std::sync::Mutex;
+
     use concord_common::serve::HANDSHAKE_TIMEOUT;
+    use concord_common::sync::lock;
     use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex};
     use tokio::sync::oneshot;
     use tokio::time::timeout;
@@ -362,7 +357,7 @@ mod tests {
         session.close();
         let read = timeout(Duration::from_secs(1), stream.read(&mut byte)).await;
         assert!(matches!(read, Ok(Err(_))), "{read:?}");
-        assert!(session.activity.ended());
+        assert!(session.conn.activity().ended());
     }
 
     #[tokio::test(start_paused = true)]

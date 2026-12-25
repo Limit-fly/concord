@@ -50,6 +50,7 @@ pub use v2ray_plugin::V2rayPluginOptions;
 pub use ws::WsOptions;
 pub use xhttp::{
     QuicDialFn, XhttpClient, XhttpDial, XhttpDownload, XhttpOptions, XhttpReuse, XhttpServer,
+    XhttpSide,
 };
 
 #[cfg(feature = "fuzzing")]

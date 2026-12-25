@@ -15,16 +15,16 @@ use tokio::time::{Instant, Sleep, sleep, sleep_until};
 use crate::ended::Ended;
 
 mod checked;
+mod conn;
 mod drive;
 mod opening;
 mod slot;
 pub use checked::checked_handshake;
+pub use conn::H2Conn;
 pub(crate) use drive::spawn_checked_connection;
 pub use drive::{Activity, spawn_handshake};
 pub(crate) use slot::ClientSlot;
-#[cfg(test)]
-use slot::{Live, sender_max_streams};
-pub use slot::{SafeSender, StreamGuard, reserve_stream};
+pub use slot::{StreamGuard, reserve_stream};
 
 /// Least and most padding of the empty END_STREAM DATA frame ahead of the reset, as Chromium's
 /// `SpdySession::EnqueueResetStreamFrame` picks it.

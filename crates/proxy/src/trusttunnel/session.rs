@@ -1,46 +1,31 @@
 use std::io;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll, Waker};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use bytes::Bytes;
 use concord_common::{BoxStream, CoreError, H2WindowLimit, Tasks};
 use concord_quic::QuicConn;
 use concord_transport::h2io::{
-    Activity, H2Body, ResponseCheck, SafeSender, StreamGuard, client_builder_within, h2_io_error,
-    reserve_stream, spawn_handshake,
+    H2Conn, ResponseCheck, StreamGuard, client_builder_within, h2_io_error, reserve_stream,
+    spawn_handshake,
 };
-use concord_transport::h3io::{H3Body, H3Response, H3Writer, h3_io_error};
+use concord_transport::h3io::{H3Body, H3Conn, H3Response, H3Writer, h3_io_error};
 use concord_transport::session_pool::Pooled;
-use h2::client::SendRequest;
 use http::{Request, StatusCode};
 use tokio::sync::Notify;
-use tokio::task::JoinHandle;
 use tokio::time::{Instant, timeout};
-
-use crate::util::lock;
-
-type H3Requests = ::h3::client::SendRequest<h3_quinn::OpenStreams, Bytes>;
 
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 const PING_INTERVAL: Duration = Duration::from_secs(30);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const HEALTH_INTERVAL: Duration = Duration::from_secs(7);
 const MAX_FIELD_SECTION: u64 = 10 << 20;
-pub(crate) const H3_NO_ERROR: u32 = 0x100;
 
 enum Carrier {
-    H2 {
-        requests: Mutex<SafeSender>,
-        activity: Arc<Activity>,
-    },
+    H2(H2Conn),
     H3 {
-        requests: H3Requests,
-        quic: Box<QuicConn>,
-        driver: JoinHandle<()>,
-        /// Set by a refused request, which is how h3 tells of a GOAWAY.
-        going_away: AtomicBool,
+        h3: Box<H3Conn>,
+        _quic: Box<QuicConn>,
     },
 }
 
@@ -57,9 +42,6 @@ pub(super) struct Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        if let Carrier::H3 { driver, .. } = &self.carrier {
-            driver.abort();
-        }
         self.wake_tending();
     }
 }
@@ -76,12 +58,6 @@ impl Drop for Lease {
     }
 }
 
-async fn h2_sender(requests: &Mutex<SafeSender>) -> io::Result<SendRequest<Bytes>> {
-    let sender = lock(requests).clone_sender();
-    let sender = sender.ok_or(io::ErrorKind::BrokenPipe)?;
-    sender.ready().await.map_err(h2_io_error)
-}
-
 fn judge(status: StatusCode) -> io::Result<()> {
     match status {
         StatusCode::OK => Ok(()),
@@ -95,13 +71,6 @@ fn judge(status: StatusCode) -> io::Result<()> {
     }
 }
 
-fn refused(going_away: &AtomicBool, err: ::h3::error::StreamError) -> io::Error {
-    if matches!(err, ::h3::error::StreamError::RemoteClosing { .. }) {
-        going_away.store(true, Ordering::Relaxed);
-    }
-    h3_io_error(err)
-}
-
 impl Session {
     pub(super) async fn over_h2(
         io: BoxStream,
@@ -110,11 +79,8 @@ impl Session {
         streams: Arc<AtomicUsize>,
     ) -> io::Result<Session> {
         let builder = client_builder_within(windows);
-        let (requests, activity) =
-            spawn_handshake(&builder, io, tasks, Some(PING_INTERVAL)).await?;
-        let requests = Mutex::new(SafeSender::new(requests));
-        let carrier = Carrier::H2 { requests, activity };
-        Ok(Session::new(carrier, tasks, streams))
+        let conn = spawn_handshake(&builder, io, tasks, Some(PING_INTERVAL)).await?;
+        Ok(Session::new(Carrier::H2(conn), tasks, streams))
     }
 
     pub(super) async fn over_h3(
@@ -122,20 +88,15 @@ impl Session {
         tasks: &Tasks,
         streams: Arc<AtomicUsize>,
     ) -> io::Result<Session> {
-        let (mut driver, requests) = ::h3::client::builder()
+        let made = ::h3::client::builder()
             .send_grease(false)
             .max_field_section_size(MAX_FIELD_SECTION)
             .build(h3_quinn::Connection::new(quic.conn.clone()))
             .await
             .map_err(h3_io_error)?;
-        let driver = tasks.spawn(async move {
-            let _ = driver.wait_idle().await;
-        });
         let carrier = Carrier::H3 {
-            requests,
-            quic: Box::new(quic),
-            driver,
-            going_away: AtomicBool::new(false),
+            h3: Box::new(H3Conn::spawn(quic.conn.clone(), made, tasks)),
+            _quic: Box::new(quic),
         };
         Ok(Session::new(carrier, tasks, streams))
     }
@@ -152,24 +113,12 @@ impl Session {
 
     /// Whether the connection takes another stream.
     pub(super) fn usable(&self) -> bool {
-        if self.is_closed() {
-            return false;
+        match &self.carrier {
+            Carrier::H2(h2) => {
+                !h2.activity().reset_unanswered() && h2.has_room(self.streams().saturating_add(1))
+            }
+            Carrier::H3 { h3, .. } => h3.takes_streams(),
         }
-        let (requests, activity) = match &self.carrier {
-            Carrier::H2 { requests, activity } => (requests, activity),
-            Carrier::H3 { going_away, .. } => return !going_away.load(Ordering::Relaxed),
-        };
-        let (sender, limit) = {
-            let requests = lock(requests);
-            (requests.clone_sender(), requests.max_streams())
-        };
-        let (Some(mut sender), Some(limit)) = (sender, limit) else {
-            return false;
-        };
-        // A GOAWAY already read shows here before a stream is asked for.
-        let mut cx = Context::from_waker(Waker::noop());
-        let going_away = matches!(sender.poll_ready(&mut cx), Poll::Ready(Err(_)));
-        !going_away && !activity.reset_unanswered() && self.streams() < limit
     }
 
     /// Opens a stream and returns it before the server has answered, as mihomo does; an answer
@@ -186,27 +135,17 @@ impl Session {
             Ok(())
         });
         match &self.carrier {
-            Carrier::H2 { requests, activity } => {
-                let mut requests = h2_sender(requests).await?;
-                let (response, send) =
-                    requests.send_request(request, false).map_err(h2_io_error)?;
+            Carrier::H2(h2) => {
+                let requests = h2.requests()?.ready().await.map_err(h2_io_error)?;
                 let deadline = Instant::now() + ANSWER_TIMEOUT;
-                let activity = activity.clone();
-                let unanswered = move || activity.ping_for_reset();
-                let (body, owner) = H2Body::opening(send, response, deadline, check, unanswered);
-                drop(self.tasks.spawn(owner));
+                let body = h2.open(requests, request, deadline, check, &self.tasks)?;
                 Ok(Box::new(body.holding(Lease {
                     session: self,
                     _counted: counted,
                 })))
             }
-            Carrier::H3 {
-                requests,
-                going_away,
-                ..
-            } => {
-                let stream = requests.clone().send_request(request).await;
-                let (send, recv) = stream.map_err(|err| refused(going_away, err))?.split();
+            Carrier::H3 { h3, .. } => {
+                let (send, recv) = h3.send(request).await.map_err(h3_io_error)?.split();
                 let keep = Arc::new(Lease {
                     session: self,
                     _counted: counted,
@@ -220,18 +159,13 @@ impl Session {
 
     async fn check(&self, request: Request<()>) -> io::Result<()> {
         let status = match &self.carrier {
-            Carrier::H2 { requests, .. } => {
-                let mut requests = h2_sender(requests).await?;
+            Carrier::H2(h2) => {
+                let mut requests = h2.requests()?.ready().await.map_err(h2_io_error)?;
                 let (response, _) = requests.send_request(request, true).map_err(h2_io_error)?;
                 response.await.map_err(h2_io_error)?.status()
             }
-            Carrier::H3 {
-                requests,
-                going_away,
-                ..
-            } => {
-                let stream = requests.clone().send_request(request).await;
-                let mut stream = stream.map_err(|err| refused(going_away, err))?;
+            Carrier::H3 { h3, .. } => {
+                let mut stream = h3.send(request).await.map_err(h3_io_error)?;
                 stream.finish().await.map_err(h3_io_error)?;
                 stream.recv_response().await.map_err(h3_io_error)?.status()
             }
@@ -256,7 +190,7 @@ impl Session {
                     }
                 }
             });
-        } else if matches!(self.carrier, Carrier::H2 { .. }) {
+        } else if matches!(self.carrier, Carrier::H2(_)) {
             let released = self.released.clone();
             self.tasks.spawn(async move {
                 loop {
@@ -289,17 +223,15 @@ impl Pooled for Session {
 
     fn is_closed(&self) -> bool {
         match &self.carrier {
-            Carrier::H2 { requests, activity } => {
-                !activity.running() || lock(requests).max_streams().is_none()
-            }
-            Carrier::H3 { quic, .. } => quic.conn.close_reason().is_some(),
+            Carrier::H2(h2) => h2.is_closed(),
+            Carrier::H3 { h3, .. } => h3.is_closed(),
         }
     }
 
     fn close(&self) {
         match &self.carrier {
-            Carrier::H2 { activity, .. } => activity.close(),
-            Carrier::H3 { quic, .. } => quic.conn.close(quinn::VarInt::from_u32(H3_NO_ERROR), b""),
+            Carrier::H2(h2) => h2.close(),
+            Carrier::H3 { h3, .. } => h3.close(),
         }
         self.wake_tending();
     }

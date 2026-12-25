@@ -603,7 +603,7 @@ async fn a_server_lookup_concord_rejected_is_not_a_peer_refusing() {
         },
         egress: crate::node::Egress::new("vpn", &concord_config::proxy::CommonOpts::default()),
         config: std::sync::Arc::new(config(|opts| opts.server = "vpn.test".into())),
-        slot: crate::session_slot::SessionSlot::default(),
+        slot: concord_common::session_slot::SessionSlot::default(),
         tasks: concord_common::Tasks::current(Default::default(), Default::default()),
     };
     let err = shared.tunnel(&cx).await.err().unwrap();

@@ -11,7 +11,7 @@ use h2::client::{SendRequest, SplitConnection};
 use tokio::io::{AsyncRead, ReadBuf};
 use tokio::time::Instant;
 
-use super::{h2_io_error, handshake_split};
+use super::{H2Conn, h2_io_error, handshake_split};
 
 const PING_TIMEOUT: Duration = Duration::from_secs(15);
 const AT_RISK: Duration = Duration::from_secs(10);
@@ -114,7 +114,7 @@ pub async fn spawn_handshake(
     io: BoxStream,
     tasks: &Tasks,
     ping_interval: Option<Duration>,
-) -> io::Result<(SendRequest<Bytes>, Arc<Activity>)> {
+) -> io::Result<H2Conn> {
     let activity = Activity::new();
     let ping_interval = ping_interval.filter(|interval| !interval.is_zero());
     let (sender, conn) = match ping_interval {
@@ -126,7 +126,7 @@ pub async fn spawn_handshake(
         let _end = EndOnDrop(owned.clone());
         drive(conn, ping_interval, &owned).await;
     });
-    Ok((sender, activity))
+    Ok(H2Conn::new(sender, activity))
 }
 
 /// Stamps `activity` on every socket read, so frames without DATA count too.

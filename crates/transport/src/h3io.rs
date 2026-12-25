@@ -5,11 +5,13 @@ use h3::error::{Code, StreamError};
 use tokio::io::ReadBuf;
 
 mod body;
+mod conn;
 mod errors;
 mod server;
 mod write;
 
 pub use body::{H3Body, H3Response};
+pub use conn::{BidiStream, H3_NO_ERROR, H3Conn};
 pub use errors::h3_io_error;
 pub(crate) use server::{ServerRecv, ServerSend};
 pub use write::{H3Upload, H3Writer, Keep, SendFlight, SendStream, Transmit};

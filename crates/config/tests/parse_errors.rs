@@ -1,4 +1,4 @@
-use concord_config::{Capabilities, parse_proxy};
+use concord_config::{Capabilities, ProxyParse, parse_proxy};
 use serde_json::{Value, json};
 
 const SECRET: &str = "hunter2-pw";
@@ -56,5 +56,26 @@ fn a_rejected_value_is_named_by_its_field() {
             .expect_err(field)
             .to_string();
         assert!(error.contains(field), "{field}: {error}");
+    }
+}
+
+#[test]
+fn a_node_with_an_unknown_xhttp_placement_is_set_aside() {
+    for key in [
+        "x-padding-placement",
+        "session-placement",
+        "seq-placement",
+        "uplink-data-placement",
+    ] {
+        let mut node = json!({
+            "name": "n", "type": "vless", "server": "a.test", "port": 443, "network": "xhttp",
+            "uuid": "b831381d-6324-4d53-ad4f-8cda48b30811", "xhttp-opts": {},
+        });
+        node["xhttp-opts"][key] = json!("elsewhere");
+        let parsed = parse_proxy(node.as_object().unwrap(), &Capabilities::full());
+        assert!(
+            matches!(&parsed, Ok(ProxyParse::Quarantined { reason, .. }) if reason.contains(key)),
+            "{key}: {parsed:?}"
+        );
     }
 }

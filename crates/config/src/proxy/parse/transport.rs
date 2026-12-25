@@ -1,3 +1,5 @@
+use concord_common::xhttp::{DataPlacement, IdPlacement, PaddingPlacement};
+
 use super::*;
 
 pub(super) fn smux_opts(f: &mut Fields<'_>, caps: &Capabilities) -> R<Option<SmuxOpts>> {
@@ -129,6 +131,14 @@ fn xhttp_download(mut d: Fields<'_>, caps: &Capabilities) -> R<XhttpDownload> {
     })
 }
 
+fn placement<T>(o: &mut Fields<'_>, key: &str, parse: fn(&str) -> Option<T>) -> R<T> {
+    let raw = o.string(key)?;
+    parse(&raw).map_or_else(
+        || quarantine(format!("invalid xhttp-opts {key}: {raw}")),
+        Ok,
+    )
+}
+
 fn xhttp_opts(f: &mut Fields<'_>, caps: &Capabilities) -> R<XhttpOpts> {
     let Some(mut o) = f.sub("xhttp-opts")? else {
         return Ok(XhttpOpts::default());
@@ -143,16 +153,16 @@ fn xhttp_opts(f: &mut Fields<'_>, caps: &Capabilities) -> R<XhttpOpts> {
         x_padding_obfs_mode: o.boolean("x-padding-obfs-mode")?,
         x_padding_key: o.string("x-padding-key")?,
         x_padding_header: o.string("x-padding-header")?,
-        x_padding_placement: o.string("x-padding-placement")?,
+        x_padding_placement: placement(&mut o, "x-padding-placement", PaddingPlacement::parse)?,
         x_padding_method: o.string("x-padding-method")?,
         uplink_http_method: o.string("uplink-http-method")?,
-        session_placement: o.string("session-placement")?,
+        session_placement: placement(&mut o, "session-placement", IdPlacement::parse)?,
         session_key: o.string("session-key")?,
         session_table: o.string("session-table")?,
         session_length: o.string("session-length")?,
-        seq_placement: o.string("seq-placement")?,
+        seq_placement: placement(&mut o, "seq-placement", IdPlacement::parse)?,
         seq_key: o.string("seq-key")?,
-        uplink_data_placement: o.string("uplink-data-placement")?,
+        uplink_data_placement: placement(&mut o, "uplink-data-placement", DataPlacement::parse)?,
         uplink_data_key: o.string("uplink-data-key")?,
         uplink_chunk_size: o.string("uplink-chunk-size")?,
         sc_max_each_post_bytes: o.string("sc-max-each-post-bytes")?,

@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use concord_common::error::context;
+use concord_common::session_slot::SessionSlot;
 use concord_common::{
     Address, BoxStream, CoreError, DialCx, Outbound, OutboundInfo, PacketSession, Tasks, UdpIp,
 };
@@ -28,7 +29,6 @@ use self::config::Config;
 use self::tunnel::Tunnel;
 use crate::ctx::{BuildCtx, BuildError};
 use crate::node::Egress;
-use crate::session_slot::SessionSlot;
 use crate::stack::net::{self, StackTunnel as _};
 use crate::util::bounded;
 

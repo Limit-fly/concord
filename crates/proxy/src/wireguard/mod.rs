@@ -10,6 +10,7 @@ use std::io;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use concord_common::session_slot::SessionSlot;
 use concord_common::{
     Address, BoxStream, DialCx, Outbound, OutboundInfo, PacketSession, Tasks, UdpIp,
 };
@@ -19,7 +20,6 @@ use self::config::WgConfig;
 use self::tunnel::{Tunnel, watch_idle};
 use crate::ctx::{BuildCtx, BuildError};
 use crate::node::{Egress, info};
-use crate::session_slot::SessionSlot;
 use crate::stack::net::{self, StackTunnel as _};
 
 pub(crate) struct Shared {
@@ -37,7 +37,7 @@ struct WireGuard {
 impl Shared {
     #[cfg(test)]
     fn current(&self) -> Option<Arc<Tunnel>> {
-        self.slot.get(Tunnel::usable).0
+        self.slot.get(Tunnel::usable)
     }
 
     fn retire(&self, tunnel: &Arc<Tunnel>) {
@@ -48,7 +48,7 @@ impl Shared {
         if cx.barred().is_some() {
             return Tunnel::build(cx, &self.egress, &self.config, &self.tasks).await;
         }
-        if let (Some(tunnel), _) = self.slot.get(Tunnel::usable) {
+        if let Some(tunnel) = self.slot.get(Tunnel::usable) {
             tunnel.touch();
             tunnel
                 .refresh_endpoints(cx, &self.egress, &self.config)

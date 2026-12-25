@@ -214,7 +214,9 @@ impl QuicServer for Hysteria2 {
         _state: (),
     ) -> ServeFuture {
         Box::pin(async move {
-            let controllers = SwitchFactory::new(Arc::new(concord_quic::cubic()));
+            let controllers = SwitchFactory::new(Arc::new(concord_quic::cubic(
+                concord_quic::INITIAL_PACKET_SIZE,
+            )));
             let config = Arc::new(self.connection_config(Some(controllers.clone())));
             let Ok(connecting) = incoming.accept_with(config) else {
                 return;

@@ -12,7 +12,7 @@ use tokio_util::sync::{CancellationToken, ReusableBoxFuture};
 
 use super::body::{Body, Sent};
 use super::config::Config;
-use super::h3::{Client, Driver};
+use super::h3::Client;
 use super::{capsule, datagram};
 use crate::stack::net::{StackTunnel, TunnelNet};
 use crate::stack::{Stack, StackConfig, StackDriver, StackRecv, StackSend};
@@ -126,10 +126,6 @@ enum Task {
         operation: Operation,
         stop: CancellationToken,
     },
-    Connection {
-        driver: Box<Driver>,
-        conn: quinn::Connection,
-    },
     Finish {
         sending: ReusableBoxFuture<'static, Sent>,
         client: Arc<Client>,
@@ -184,10 +180,6 @@ async fn drive(task: Task) {
                 }
             }
         },
-        Task::Connection { mut driver, conn } => {
-            driver.wait_idle().await;
-            conn.close(quinn::VarInt::from_u32(0), b"HTTP/3 driver ended");
-        }
         Task::Finish { sending, client } => {
             let (mut stream, result) = sending.await;
             if result.is_ok() {
@@ -202,17 +194,6 @@ fn spawn_io(operation: Operation, stop: &CancellationToken, tasks: &Tasks) -> Jo
     tasks.spawn(drive(Task::Io {
         operation,
         stop: stop.clone(),
-    }))
-}
-
-pub(super) fn spawn_driver(
-    driver: Driver,
-    conn: quinn::Connection,
-    tasks: &Tasks,
-) -> JoinHandle<()> {
-    tasks.spawn(drive(Task::Connection {
-        driver: Box::new(driver),
-        conn,
     }))
 }
 

@@ -139,9 +139,14 @@ impl From<io::Error> for End {
     }
 }
 
-struct Asked {
-    count: u8,
-    due: Instant,
+#[derive(Clone, Copy)]
+enum Closing {
+    /// Since when nothing still to be sent was acknowledged.
+    Draining(Instant),
+    Asked {
+        count: u8,
+        due: Instant,
+    },
 }
 
 struct PeerClose {
@@ -170,9 +175,7 @@ pub(crate) struct Session<R: SessionRole> {
     remote_window: u32,
     opened: bool,
     established: bool,
-    /// When the drain before a local close started or last had something acknowledged.
-    closing: Option<Instant>,
-    asked: Option<Asked>,
+    closing: Option<Closing>,
     peer_close: Option<PeerClose>,
     rtt: Rtt,
     cubic: Cubic,
@@ -219,7 +222,6 @@ impl<R: SessionRole> Session<R> {
             opened: false,
             established: false,
             closing: None,
-            asked: None,
             peer_close: None,
             rtt: Rtt::new(ACK_DELAY, BACK_OFF),
             cubic: Cubic::new(MIN_WINDOW, TREE as u32),
@@ -378,10 +380,12 @@ impl<R: SessionRole> Session<R> {
         if !queue.is_closed() {
             return None;
         }
-        let progress = *self.closing.get_or_insert_with(Instant::now);
+        let closing = *self
+            .closing
+            .get_or_insert_with(|| Closing::Draining(Instant::now()));
         let drained = queue.is_empty() && self.send_queue.is_empty() && self.send_buf.is_empty();
         if !drained {
-            let stuck = self.send_buf.is_empty() && progress.elapsed() >= CLOSE_STALL;
+            let stuck = self.send_buf.is_empty() && self.drain_stalled();
             return if stuck {
                 Some(self.abandon().await)
             } else {
@@ -391,20 +395,26 @@ impl<R: SessionRole> Session<R> {
         if !self.opened {
             return Some(End::Closed);
         }
-        let count = match &self.asked {
-            Some(asked) if Instant::now() < asked.due => return None,
-            Some(asked) if asked.count >= CLOSE_REQUEST_TX => return Some(End::Closed),
-            Some(asked) => asked.count + 1,
-            None => 1,
+        let count = match closing {
+            Closing::Asked { due, .. } if Instant::now() < due => return None,
+            Closing::Asked { count, .. } if count >= CLOSE_REQUEST_TX => {
+                return Some(End::Closed);
+            }
+            Closing::Asked { count, .. } => count + 1,
+            Closing::Draining(_) => 1,
         };
         if let Err(err) = self.ask_close().await {
             return Some(End::Failed(err));
         }
-        self.asked = Some(Asked {
+        self.closing = Some(Closing::Asked {
             count,
             due: Instant::now() + self.timeout_for(count),
         });
         None
+    }
+
+    fn drain_stalled(&self) -> bool {
+        matches!(self.closing, Some(Closing::Draining(progress)) if progress.elapsed() >= CLOSE_STALL)
     }
 
     async fn ask_close(&mut self) -> io::Result<()> {
@@ -427,7 +437,7 @@ impl<R: SessionRole> Session<R> {
     fn close_from_peer(&mut self, seq: u32, status: u8) -> Result<(), End> {
         let pending = self.peer_close.as_ref().map_or(0, |close| close.target);
         let target = seq.max(pending).max(self.buffered_end());
-        if target <= self.next_recv || status == QUOTA_EXHAUSTED {
+        if status == QUOTA_EXHAUSTED {
             return Err(self.answer_close(End::Closed));
         }
         let grace = self.close_grace();
@@ -438,22 +448,27 @@ impl<R: SessionRole> Session<R> {
             })
             .target = target;
         self.request_ack();
-        Ok(())
+        self.end_if_whole()
     }
 
+    fn end_if_whole(&self) -> Result<(), End> {
+        match &self.peer_close {
+            Some(close) if self.next_recv >= close.target => Err(self.answer_close(End::Closed)),
+            _ => Ok(()),
+        }
+    }
+
+    /// A segment that opens the session can fill the gap a close waits for, as data can.
     fn advance_peer_close(&mut self, seq: u32, before: u32) -> Result<(), End> {
         let (grace, buffered) = (self.close_grace(), self.buffered_end());
         let Some(close) = &mut self.peer_close else {
             return Ok(());
         };
         close.target = close.target.max(seq.saturating_add(1)).max(buffered);
-        if self.next_recv >= close.target {
-            return Err(self.answer_close(End::Closed));
-        }
         if self.next_recv > before {
             close.deadline = Instant::now() + grace;
         }
-        Ok(())
+        self.end_if_whole()
     }
 
     fn buffered_end(&self) -> u32 {
@@ -529,9 +544,7 @@ impl<R: SessionRole> Session<R> {
         if let Some(close) = &self.peer_close
             && Instant::now() >= close.deadline
         {
-            // The open response fills a gap without ending the wait.
-            let whole = self.next_recv >= close.target;
-            return Err(self.answer_close(if whole { End::Closed } else { End::Truncated }));
+            return Err(self.answer_close(End::Truncated));
         }
         let mut transmissions = self.retransmit().await?;
         self.flush_queue(&mut transmissions).await?;
@@ -544,9 +557,7 @@ impl<R: SessionRole> Session<R> {
         if self.send_buf.is_empty() || now < self.next_retransmission {
             return Ok(0);
         }
-        let stalled = self
-            .closing
-            .is_some_and(|progress| progress.elapsed() >= CLOSE_STALL);
+        let stalled = self.drain_stalled();
         let (mut loss, mut timeout) = (false, false);
         let mut next = None;
         let seqs: Vec<u32> = self.send_buf.keys().copied().collect();
@@ -661,12 +672,12 @@ impl<R: SessionRole> Session<R> {
             }
             next = next.min(self.last_tx + self.heartbeat);
         }
-        if let Some(asked) = &self.asked {
-            next = next.min(asked.due);
-        } else if let Some(progress) = self.closing
-            && self.send_buf.is_empty()
-        {
-            next = next.min(progress + CLOSE_STALL);
+        match self.closing {
+            Some(Closing::Asked { due, .. }) => next = next.min(due),
+            Some(Closing::Draining(progress)) if self.send_buf.is_empty() => {
+                next = next.min(progress + CLOSE_STALL);
+            }
+            Some(Closing::Draining(_)) | None => {}
         }
         if let Some(close) = &self.peer_close {
             next = next.min(close.deadline);
@@ -689,16 +700,16 @@ impl<R: SessionRole> Session<R> {
                 kind, seq, status, ..
             } => match kind {
                 kind if kind == kinds.open_in => {
-                    self.accept_segment(seq, segment);
                     if R::REPLY_OPEN_ON_IN && !self.established {
                         self.opened = true;
                         self.push(Kind::Open, Vec::new());
                     }
                     self.established = true;
+                    return self.accept_segment(seq, segment);
                 }
                 meta::CLOSE_REQUEST => return self.close_from_peer(seq, status),
                 // One that answers nothing is left over from the id's last session.
-                meta::CLOSE_RESPONSE if self.asked.is_none() => {}
+                meta::CLOSE_RESPONSE if !matches!(self.closing, Some(Closing::Asked { .. })) => {}
                 _ => return Err(End::Closed),
             },
             Meta::Data {
@@ -719,9 +730,7 @@ impl<R: SessionRole> Session<R> {
                 } else {
                     // Its open response may still be on the way; an ACK alone does not say so.
                     self.established |= !R::REPLY_OPEN_ON_IN;
-                    let before = self.next_recv;
-                    self.accept_segment(seq, segment);
-                    return self.advance_peer_close(seq, before);
+                    return self.accept_segment(seq, segment);
                 }
             }
         }
@@ -737,19 +746,19 @@ impl<R: SessionRole> Session<R> {
             self.rtt
                 .update(Instant::now().saturating_duration_since(seg.tx_time));
             self.cubic.on_ack();
-            if let Some(progress) = &mut self.closing {
+            if let Some(Closing::Draining(progress)) = &mut self.closing {
                 *progress = Instant::now();
             }
         }
         self.remote_window = u32::from(window);
     }
 
-    fn accept_segment(&mut self, seq: u32, segment: Inbound) {
+    fn accept_segment(&mut self, seq: u32, segment: Inbound) -> Result<(), End> {
+        let before = self.next_recv;
         self.request_ack();
-        if self.receive_window() == 0 || self.recv_buf.len() >= TREE {
-            return;
+        if self.receive_window() > 0 && self.recv_buf.len() < TREE {
+            self.recv_buf.insert(seq, segment);
         }
-        self.recv_buf.insert(seq, segment);
         while let Some(entry) = self.recv_buf.first_entry() {
             let at = *entry.key();
             if at > self.next_recv {
@@ -768,6 +777,6 @@ impl<R: SessionRole> Session<R> {
                     .push_back(Event::Data(Bytes::from(segment.payload)));
             }
         }
-        self.request_ack();
+        self.advance_peer_close(seq, before)
     }
 }

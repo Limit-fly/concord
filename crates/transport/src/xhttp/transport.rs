@@ -153,7 +153,7 @@ impl Transport {
             keep_alive,
             windows,
             stream_window,
-            slot: ClientSlot::new(),
+            slot: ClientSlot::default(),
         }))
     }
 
@@ -194,12 +194,20 @@ impl Transport {
         }
     }
 
-    fn close(&self) {
-        if let Transport::H3(t) = self {
-            t.close();
+    /// Takes the connection out of use. One over HTTP/2 may still carry streams, which go on.
+    fn retire(&self) {
+        match self {
+            Transport::H2(t) => t.slot.retire(),
+            Transport::H3(t) => t.close(),
+            Transport::H1(_) => {}
         }
-        if let Transport::H2(t) = self {
-            t.slot.close();
+    }
+
+    fn reset(&self) {
+        match self {
+            Transport::H2(t) => t.slot.reset(),
+            Transport::H3(t) => t.close(),
+            Transport::H1(_) => {}
         }
     }
 
@@ -236,10 +244,15 @@ struct Entry {
 }
 
 impl Entry {
-    fn close(&self) {
+    fn retire(&self) {
         if !self.closed.swap(true, Ordering::SeqCst) {
-            self.transport.close();
+            self.transport.retire();
         }
+    }
+
+    fn reset(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        self.transport.reset();
     }
 
     /// Takes no new lease; the ones already out go on.
@@ -254,12 +267,9 @@ impl Entry {
     }
 
     fn release(&self) {
-        let remaining = self.open_usage.fetch_sub(1, Ordering::SeqCst) - 1;
-        if remaining < 0 {
-            self.open_usage.store(0, Ordering::SeqCst);
-        }
-        if remaining <= 0 && (self.spent() || self.expired(Instant::now())) {
-            self.close();
+        let last = self.open_usage.fetch_sub(1, Ordering::SeqCst) == 1;
+        if last && (self.spent() || self.expired(Instant::now())) {
+            self.retire();
         }
     }
 }
@@ -332,9 +342,9 @@ impl ReuseManager {
         })
     }
 
-    pub fn close(&self) {
+    pub fn reset(&self) {
         for entry in lock(&self.entries).drain(..) {
-            entry.close();
+            entry.reset();
         }
     }
 
@@ -349,7 +359,7 @@ impl ReuseManager {
             if entry.transport.is_dead()
                 || (idle && (entry.left_requests.load(Ordering::SeqCst) <= 0 || entry.expired(now)))
             {
-                entry.close();
+                entry.retire();
                 return false;
             }
             true
@@ -650,11 +660,10 @@ mod tests {
         assert!(ReuseManager::new(&bad, maker).is_err());
     }
 
-    #[tokio::test]
-    async fn h2_reuse_opens_another_transport_at_peer_stream_limit() {
-        use tokio::io::{AsyncWriteExt, duplex};
+    /// Transports to servers that echo each request and take two at once.
+    fn echoing(connections: Arc<AtomicUsize>) -> ReuseManager {
+        use tokio::io::duplex;
 
-        let connections = Arc::new(AtomicUsize::new(0));
         let dial: DialFn = {
             let connections = connections.clone();
             Arc::new(move || {
@@ -702,13 +711,47 @@ mod tests {
                 0,
             )
         });
-        let manager = ReuseManager::new(&XhttpReuse::default(), maker).unwrap();
-        let req = Built::test_new(
+        ReuseManager::new(&XhttpReuse::default(), maker).unwrap()
+    }
+
+    fn upload() -> Built {
+        Built::test_new(
             "POST",
             "example.com",
             "/x",
             crate::http1::HeaderMap::default(),
-        );
+        )
+    }
+
+    #[tokio::test]
+    async fn a_reset_ends_the_streams_of_shared_connections() {
+        use tokio::io::AsyncWriteExt;
+
+        let manager = echoing(Arc::default());
+        let lease = manager.lease(1);
+        let (mut write, answer) = lease
+            .stream(&upload(), &crate::DialScope::default())
+            .await
+            .unwrap();
+        write.write_all(b"x").await.unwrap();
+        let (_, mut read) = answer.await.unwrap();
+        let mut back = [0u8; 1];
+        read.read_exact(&mut back).await.unwrap();
+        manager.reset();
+        let end = tokio::time::timeout(Duration::from_secs(5), read.read(&mut back)).await;
+        assert!(!matches!(
+            end.expect("the stream outlived the reset"),
+            Ok(1)
+        ));
+    }
+
+    #[tokio::test]
+    async fn h2_reuse_opens_another_transport_at_peer_stream_limit() {
+        use tokio::io::AsyncWriteExt;
+
+        let connections = Arc::new(AtomicUsize::new(0));
+        let manager = echoing(connections.clone());
+        let req = upload();
         let mut held = Vec::new();
         for idx in 0..3u8 {
             let (lease, wr, rd) = tokio::time::timeout(Duration::from_secs(2), async {

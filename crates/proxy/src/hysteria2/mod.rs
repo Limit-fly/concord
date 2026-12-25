@@ -8,9 +8,8 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use concord_common::{
-    Address, BoxStream, DialCx, DialEnv, Initiator, Outbound, OutboundInfo, PacketSession, Tasks,
-};
+use concord_common::session_slot::SessionSlot;
+use concord_common::{Address, BoxStream, DialCx, Outbound, OutboundInfo, PacketSession, Tasks};
 use concord_config::proxy::{Hysteria2Opts, ProxyDef};
 use concord_quic::{
     BbrProfile, Brutal, Hop, MAX_IDLE, ObfsSpec, QuicStream, SharedConn, Transport, bbr_window,
@@ -25,7 +24,6 @@ use crate::ctx::{BuildCtx, BuildError};
 use crate::lazy::{HeadFirst, Kick};
 use crate::node::Egress;
 use crate::quic::{LinkTransport, QuicLink, node_crypto};
-use crate::session_slot::{Dial, SessionSlot};
 use crate::util::{parse_bps, parse_ports};
 
 /// quic-go's MaxDatagramSize, the `max_datagram_frame_size` a Hysteria2 server sees from
@@ -153,54 +151,35 @@ impl Hysteria2 {
         }))
     }
 
+    /// Under a handshake timeout it outlives the caller, as sing-quic's does, for later dials to use.
     async fn offer(&self, cx: &DialCx<'_>) -> io::Result<Arc<Hy2Conn>> {
-        if cx.barred().is_some() {
-            let limit = match (self.handshake_timeout, cx.remaining()) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (a, b) => a.or(b),
-            };
-            return match limit {
-                Some(limit) => tokio::time::timeout(limit, self.establish(cx))
-                    .await
-                    .unwrap_or_else(|_| Err(io::Error::from(io::ErrorKind::TimedOut))),
-                None => self.establish(cx).await,
-            };
-        }
-        match self.handshake_timeout {
-            None => {
-                self.current
-                    .offer(
-                        cx,
-                        Hy2Conn::alive,
-                        async |cx| self.establish(cx).await,
-                        |conn| conn.close(),
-                    )
-                    .await
-            }
-            Some(limit) => {
-                self.current
-                    .offer_detached(Hy2Conn::alive, cx.remaining(), |dial| {
-                        self.start_dial(cx.env.clone(), limit, dial);
-                    })
-                    .await
-            }
-        }
-    }
-
-    /// sing-quic's offer with a handshake timeout: the handshake runs on its own under that
-    /// limit, so a caller that gives up does not cancel a connection later dials can still use.
-    fn start_dial(&self, env: DialEnv, limit: Duration, dial: Dial<Hy2Conn>) {
+        let Some(limit) = self.handshake_timeout else {
+            return self
+                .current
+                .offer(
+                    cx,
+                    Hy2Conn::alive,
+                    async |cx| self.establish(cx).await,
+                    |conn| conn.close(),
+                )
+                .await;
+        };
         let me = self.me.clone();
-        self.link.tasks.spawn(async move {
-            let Some(me) = me.upgrade() else {
-                return;
-            };
-            let cx = DialCx::new(&env, Initiator::Proxy, None);
-            let made = tokio::time::timeout(limit, me.establish(&cx))
-                .await
-                .unwrap_or_else(|_| Err(io::Error::from(io::ErrorKind::TimedOut)));
-            me.current.settle(dial, made, |conn| conn.close());
-        });
+        self.current
+            .offer_detached(
+                cx,
+                &self.link.tasks,
+                limit,
+                Hy2Conn::alive,
+                move |cx| {
+                    Box::pin(async move {
+                        let me = me.upgrade().ok_or(io::ErrorKind::NotConnected)?;
+                        me.establish(cx).await
+                    })
+                },
+                |conn| conn.close(),
+            )
+            .await
     }
 
     async fn open_stream(
@@ -446,6 +425,8 @@ fn build_hy2(
 mod tests {
     use std::sync::atomic::Ordering;
 
+    use concord_common::{DialEnv, Initiator};
+
     use super::*;
 
     #[test]
@@ -508,7 +489,7 @@ mod tests {
         clippy::disallowed_methods,
         reason = "a loopback socket that never answers"
     )]
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_caller_that_gives_up_leaves_the_handshake_running() {
         use concord_config::{Capabilities, ProxyParse, parse_proxy};
         let silent = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -534,12 +515,12 @@ mod tests {
         let cx = DialCx::new(&env, Initiator::Other, Some(soon));
         let err = built.offer(&cx).await.err().unwrap();
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);
-        assert!(built.current.dialing_detached());
 
+        let joined = tokio::time::Instant::now();
         let cx = DialCx::new(&env, Initiator::Other, None);
         let err = built.offer(&cx).await.err().unwrap();
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);
-        assert!(!built.current.dialing_detached());
+        assert!(joined.elapsed() < Duration::from_secs(1));
     }
 
     /// A server that lets every client in and counts the connections it accepts.
@@ -711,8 +692,8 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 accepted.load(Ordering::SeqCst),
-                2,
-                "{extra}: the next dial took the connection made before the reset"
+                1,
+                "{extra}: the dial the reset ended still reached the server"
             );
             assert!(outcome.is_err(), "{extra}");
         }
@@ -1036,8 +1017,7 @@ mod tests {
                 "{extra}: expected first open_bi error to be preserved, got: {err}"
             );
             assert_eq!(accepted.load(Ordering::SeqCst), 1, "{extra}");
-            assert!(!built.current.dialing_detached(), "{extra}");
-            assert!(built.current.get(|_| true).0.is_none(), "{extra}");
+            assert!(built.current.get(|_| true).is_none(), "{extra}");
         }
 
         let (port, accepted, _server) = accepting_server_tuned(

@@ -24,11 +24,11 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UdpSocket};
 
 use super::wire::{control_entry, datagram, read_control_entry, split_datagram};
-use super::{Settings, ShadowPackets, ShadowQuic, Shared, controller};
+use super::{Settings, ShadowPackets, ShadowQuic, Shared};
 use crate::addr_codec::SOCKS;
 use crate::ctx::BuildCtx;
 use crate::node::Egress;
-use crate::quic::{Crypto, LinkTransport, QuicLink};
+use crate::quic::{Crypto, LinkTransport, QuicLink, controller};
 use crate::testing::{HeldLookup, quic_server, quic_server_tuned, test_env};
 
 struct RouteTable {
@@ -298,16 +298,12 @@ fn outbound_with_controller(
         ),
         link: client_link(port, initial),
         settings,
-        current: crate::session_slot::SessionSlot::default(),
+        current: concord_common::session_slot::SessionSlot::default(),
     }
 }
 
 fn outbound(port: u16, settings: Settings) -> ShadowQuic {
-    outbound_with_controller(
-        port,
-        settings,
-        controller("", concord_quic::bbr_window(0), BbrProfile::Standard),
-    )
+    outbound_with_controller(port, settings, controller("", "", 0))
 }
 
 fn plain() -> Settings {
@@ -393,8 +389,8 @@ async fn a_connection_made_across_a_reset_is_not_kept() {
     node.connect(&cx, &address(target)).await.unwrap();
     assert_eq!(
         seen.accepted.load(Ordering::SeqCst),
-        2,
-        "the next request went over the connection made before the reset"
+        1,
+        "the dial the reset ended still reached the server"
     );
     assert!(outcome.is_err());
 }

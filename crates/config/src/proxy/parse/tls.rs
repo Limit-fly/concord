@@ -149,10 +149,7 @@ pub(super) fn ignore_ws_reality(f: &mut Fields<'_>, tls: &TlsOpts, transport: &T
     if tls.enabled
         && tls.shadow_tls.is_none()
         && tls.jls.is_none()
-        && tls
-            .reality
-            .as_ref()
-            .is_some_and(|r| !r.public_key.is_empty())
+        && tls.is_reality()
         && matches!(transport, Transport::Ws(_))
     {
         f.ignore(

@@ -12,6 +12,7 @@ use rustls::client::{
     ClientSessionStore, Resumption, Tls12ClientSessionValue, Tls13ClientSessionValue,
 };
 use rustls::pki_types::ServerName;
+use tokio::time::timeout;
 
 use super::*;
 use crate::server::quic_testing::{
@@ -89,18 +90,12 @@ impl Client {
         flows.hold();
         let cx = inbound_cx(flows.clone());
         let peer = "192.0.2.7:4000".parse().unwrap();
-        let session = Session {
-            users: Arc::new(Users::new(&server().users)),
-            authed: None,
-            peer: Peer {
-                src: peer,
-                local: "127.0.0.1:443".parse().unwrap(),
-            },
-            cx: cx.clone(),
-        };
+        let local = "127.0.0.1:443".parse().unwrap();
+        let users = Arc::new(Users::new(&server().users));
+        let session = Session::new(&users, Peer { src: peer, local }, &cx);
         let (near, far) = tokio::io::duplex(64 << 10);
         tokio::spawn(async move {
-            let answer = |request, responder| session.clone().answer(request, responder);
+            let answer = |request, responder| Users::answer(session.clone(), request, responder);
             serve_h2(Box::new(far), LIMITS, &cx.tasks, answer).await;
         });
         let (h2, connection) = h2::client::handshake(near).await.unwrap();

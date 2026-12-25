@@ -1,3 +1,4 @@
+use concord_common::xhttp::{DataPlacement, IdPlacement, PaddingPlacement};
 use indexmap::IndexMap;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -87,6 +88,22 @@ pub struct TlsOpts {
     pub jls: Option<JlsOpts>,
     pub ech: Option<EchOpts>,
     pub shadow_tls: Option<ShadowTlsLayer>,
+}
+
+impl TlsOpts {
+    pub fn is_reality(&self) -> bool {
+        self.reality
+            .as_ref()
+            .is_some_and(|reality| !reality.public_key.is_empty())
+    }
+
+    pub fn server_name_or<'a>(&'a self, server: &'a str) -> &'a str {
+        if self.server_name.is_empty() {
+            server
+        } else {
+            &self.server_name
+        }
+    }
 }
 
 /// `shadow-tls-opts`: the ShadowTLS handshake takes the place of the node's TLS, which supplies
@@ -196,16 +213,16 @@ pub struct XhttpOpts {
     pub x_padding_obfs_mode: bool,
     pub x_padding_key: String,
     pub x_padding_header: String,
-    pub x_padding_placement: String,
+    pub x_padding_placement: PaddingPlacement,
     pub x_padding_method: String,
     pub uplink_http_method: String,
-    pub session_placement: String,
+    pub session_placement: IdPlacement,
     pub session_key: String,
     pub session_table: String,
     pub session_length: String,
-    pub seq_placement: String,
+    pub seq_placement: IdPlacement,
     pub seq_key: String,
-    pub uplink_data_placement: String,
+    pub uplink_data_placement: DataPlacement,
     pub uplink_data_key: String,
     pub uplink_chunk_size: String,
     pub sc_max_each_post_bytes: String,

@@ -4,25 +4,7 @@ use std::sync::Arc;
 use super::{MuxSession, SingMuxClient};
 use crate::DialScope;
 use crate::h2io::StreamGuard;
-use crate::session_pool::{PoolLimits, Pooled, SessionPool};
-
-impl Pooled for dyn MuxSession {
-    fn reserve(&self) -> StreamGuard {
-        MuxSession::reserve(self)
-    }
-
-    fn streams(&self) -> usize {
-        MuxSession::streams(self)
-    }
-
-    fn is_closed(&self) -> bool {
-        MuxSession::is_closed(self)
-    }
-
-    fn close(&self) {
-        MuxSession::close(self);
-    }
-}
+use crate::session_pool::{PoolLimits, SessionPool};
 
 impl SingMuxClient {
     pub(super) async fn offer(

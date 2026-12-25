@@ -34,9 +34,7 @@ pub struct ResourceProfile {
     pub events: Option<EventCapacities>,
     /// On the QUIC connections an outbound dials.
     pub quic_windows: Option<QuicWindowLimit>,
-    /// On the HTTP/2 sessions a naive outbound dials.
-    pub naive_h2_windows: Option<H2WindowLimit>,
-    /// On the HTTP/2 connections of an outbound's transport or multiplexer.
+    /// On the HTTP/2 connections an outbound dials.
     pub h2_windows: Option<H2WindowLimit>,
     /// On what decryption and scripts take.
     pub mitm: Option<HostCeilings>,
@@ -174,7 +172,6 @@ impl HostProfile {
                 pool_chunks: Some(IOS_POOL_CHUNKS),
                 dns_cache_entries: Some(IOS_DNS_CACHE_ENTRIES),
                 quic_windows: Some(QuicWindowLimit { stream, connection }),
-                naive_h2_windows: H2WindowLimit::new(stream.get(), connection.get()),
                 h2_windows: H2WindowLimit::new(stream.get(), connection.get()),
                 mitm: ios_mitm(),
                 memory: Some(MemoryBudget {
@@ -226,13 +223,6 @@ mod tests {
     }
 
     #[test]
-    fn the_ios_profile_limits_the_naive_h2_windows() {
-        let limit = ios_h2_windows();
-        assert!(limit.is_some());
-        assert_eq!(HostProfile::ios().resources.naive_h2_windows, limit);
-    }
-
-    #[test]
     fn the_ios_profile_limits_the_h2_transport_windows() {
         let limit = ios_h2_windows();
         assert!(limit.is_some());
@@ -268,7 +258,6 @@ mod tests {
             pool_chunks: None,
             dns_cache_entries: None,
             quic_windows: None,
-            naive_h2_windows: None,
             h2_windows: None,
             mitm: None,
             memory: None,
