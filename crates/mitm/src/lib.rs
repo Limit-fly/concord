@@ -33,6 +33,10 @@ mod rewrite;
 #[cfg(test)]
 mod routing_tests;
 mod rules;
+#[cfg_attr(
+    not(feature = "script"),
+    allow(dead_code, reason = "only the interpreter reads what a run is given")
+)]
 mod script;
 #[cfg(test)]
 mod script_tests;
@@ -43,6 +47,10 @@ mod shortage;
 mod shortage_tests;
 mod sources;
 mod target;
+#[cfg_attr(
+    not(feature = "script"),
+    allow(dead_code, reason = "only the interpreter reads what a run is given")
+)]
 mod task;
 #[cfg(test)]
 mod testing;
@@ -56,9 +64,8 @@ pub use capture::{
     ExchangeQuery, ExchangeSummary, Facets, QueryAnswer, RateBucket, RouteNote, StatusClass,
 };
 pub use concord_config::mitm::{IssueKind, LineError};
-pub use config::{Config, Issue, LineEntry, RawConfig, SectionError, Validation};
+pub use config::{Issue, LineEntry, RawConfig, SectionError, Validation};
 pub use cron::{LocalClock, UtcClock};
-pub use engine::MitmEngine;
 pub use facade::{
     CommitOutcome, MemoryUsage, Mitm, MitmEnv, PoolBudgets, PrepareError, PrepareTarget,
     PreparedMitm,
@@ -68,13 +75,9 @@ pub use limits::{
     PRESSURE_NONE, PRESSURE_RELAY, RawLimits, resolve_limits,
 };
 pub use module_view::{IgnoredView, ModuleView, RuleView};
-#[cfg(feature = "script")]
-pub use quickjs::QuickJs;
 pub use rules::{PinKey, PinRead, Pins};
 pub use script::{
-    CompileError, ConsoleSink, EVENT_ENGINE_STARTED, EVENT_NETWORK_CHANGED, EVENT_PROFILE_RELOADED,
-    HeaderList, ScriptDial, ScriptError, ScriptHost, ScriptInvocation, ScriptProgram,
-    ScriptRequest, ScriptResponse, ScriptResult, ScriptRuntime,
+    EVENT_ENGINE_STARTED, EVENT_NETWORK_CHANGED, EVENT_PROFILE_RELOADED, ScriptError,
 };
 pub use task::{ScriptOutput, ScriptRunError};
 pub use view::{

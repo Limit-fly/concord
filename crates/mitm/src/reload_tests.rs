@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use concord_common::Tasks;
 use concord_common::sync::lock;
+use concord_config::mitm::modules::MITM_DIR;
 use concord_config::mitm::{BodyActionDef, MitmDef};
 use serde_json::json;
 
@@ -644,8 +645,9 @@ async fn commit_installs_the_ca_prepare_read_without_the_files() {
     let tasks = concord_common::Tasks::current(Default::default(), Default::default());
     let prepared = prepare(&rig, MitmDef::read(&raw), &tasks).await;
 
+    let authority = rig.mitm.authority().home().join(MITM_DIR);
     for name in ["ca.crt", "ca.key"] {
-        std::fs::remove_file(rig.mitm.authority().dir().join(name)).unwrap();
+        std::fs::remove_file(authority.join(name)).unwrap();
     }
     let outcome = rig.mitm.commit(prepared, tasks);
     assert!(outcome.errors.is_empty());

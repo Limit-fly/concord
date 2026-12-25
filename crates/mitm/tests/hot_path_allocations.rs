@@ -157,7 +157,6 @@ async fn per_exchange(body: usize, rules: serde_json::Value) -> Counts {
         trust: TrustStore::new(&[], Vec::new()),
         dialer: Arc::new(Origin(response.into())),
         clock: Arc::new(UtcClock),
-        runtime: None,
         events: Arc::new(concord_common::NullSink),
         tasks: tasks.clone(),
     });

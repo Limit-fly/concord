@@ -2763,21 +2763,16 @@ async fn a_home_switch_waits_for_a_setup_that_read_the_old_home() {
         "home B's resource index must not name home A's resources: {index_b}"
     );
     timeout(PATIENCE, engine.shutdown()).await.unwrap();
-    // After shutdown clears the active MITM term, snapshot_active must fail with closed (never
-    // return None and skip MITM installation).
     let snap_err = engine
         .mitm()
         .snapshot_active()
         .err()
-        .expect("snapshot_active after shutdown must return Err(closed), never skip");
+        .expect("no MITM term is left after a shutdown");
     assert!(
-        snap_err.to_string().contains("closed"),
-        "expected closed error from snapshot_active after shutdown, got: {snap_err}"
+        snap_err.to_string().contains(NOT_INITIALIZED),
+        "expected not initialized error from snapshot_active after shutdown, got: {snap_err}"
     );
-    assert!(
-        engine.home().is_none(),
-        "home must be cleared with active term on shutdown"
-    );
+    assert!(engine.home().is_none(), "home must be cleared on shutdown");
     let public_setup_err = engine
         .host_setup(SetupRequest {
             source: crate::ProfileSource::Working,

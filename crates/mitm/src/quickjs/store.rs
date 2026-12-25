@@ -3,14 +3,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use concord_common::sync::lock;
+use concord_config::mitm::modules::MITM_DIR;
 use concord_platform::{HomeDir, StringMapFile};
-
-use crate::ca::AUTHORITY_DIR;
 
 /// Surge manual (`$persistentStore.write`): 4 MB on iOS, 32 MB on Mac; Concord uses 4 MiB on
 /// both platforms.
 const MAX_VALUE: usize = 4 << 20;
-pub(super) const MAX_SIZE: usize = 8 << 20;
+pub(crate) const MAX_SIZE: usize = 8 << 20;
 const FLUSH_DELAY: Duration = Duration::from_millis(10);
 
 pub struct Store {
@@ -34,7 +33,7 @@ impl Store {
     fn file(&self) -> Option<Arc<StringMapFile>> {
         let mut slot = lock(&self.file);
         if slot.is_none() {
-            let name = format!("{AUTHORITY_DIR}/store.json");
+            let name = format!("{MITM_DIR}/store.json");
             match StringMapFile::open(self.home.clone(), &name, self.limit) {
                 Ok(file) => *slot = Some(Arc::new(file)),
                 Err(err) => tracing::warn!("[MITM] opening the script store: {err}"),
@@ -126,15 +125,10 @@ mod tests {
     #[test]
     fn a_host_keeps_the_store_smaller() {
         let dir = tempfile::tempdir().unwrap();
-        let ceilings = crate::limits::tests::ceilings();
-        let trust = concord_tls::TrustStore::new(&[], Vec::new());
-        let engine = super::super::QuickJs::new(
-            Arc::new(HomeDir::new(dir.path())),
-            Arc::new(arc_swap::ArcSwap::new(trust)),
-            Some(ceilings),
-        );
-        assert!(engine.store.write("a", &"x".repeat(ceilings.store / 2)));
-        assert!(!engine.store.write("b", &"x".repeat(ceilings.store / 2)));
+        let most = 1 << 20;
+        let engine = super::super::QuickJs::new(Arc::new(HomeDir::new(dir.path())), most);
+        assert!(engine.store.write("a", &"x".repeat(most / 2)));
+        assert!(!engine.store.write("b", &"x".repeat(most / 2)));
     }
 
     #[cfg(unix)]

@@ -60,12 +60,10 @@ pub struct SectionError {
     pub line: usize,
 }
 
-/// What the files a section consulted in the resources directory held as compiling read them,
-/// and the script runtime generation that compiled its scripts.
+/// What the files a section consulted in the resources directory held as compiling read them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Resources {
     dir: PathBuf,
-    runtime: u64,
     files: Vec<FileRecord>,
 }
 
@@ -105,7 +103,6 @@ impl Applied {
 impl Resources {
     pub(crate) fn still_matches(&self, env: &ParseEnv, prepared: &PreparedResources) -> bool {
         self.dir == env.resources.path()
-            && self.runtime == env.scripts.generation()
             && self.files.iter().all(|record| {
                 prepared
                     .seen(&record.file)
@@ -209,7 +206,6 @@ impl Config {
         newly_compiled: &mut NewPrograms,
         visit: &mut Visit<'_>,
     ) -> Resources {
-        let runtime = env.scripts.generation();
         each("hostname", &def.hostname, visit, |read, _| {
             read_hosts(&mut self.hosts, read)
         });
@@ -252,7 +248,6 @@ impl Config {
         ));
         Resources {
             dir: env.resources.path().to_path_buf(),
-            runtime,
             files,
         }
     }
@@ -397,14 +392,6 @@ impl Config {
     pub fn same(&self, other: &Config) -> bool {
         self.def.reads_the_same(&other.def) && self.resources == other.resources
     }
-
-    pub fn script_names(&self) -> Vec<&str> {
-        self.rules
-            .scripts
-            .iter()
-            .map(|script| script.name.as_str())
-            .collect()
-    }
 }
 
 /// A section compiled from one read of its resources, and what checking it reports. An apply
@@ -470,7 +457,7 @@ impl PreparedCandidate {
             config.limits.script_concurrency,
         );
         let mut errors = Vec::new();
-        let mut newly_compiled = Vec::new();
+        let mut newly_compiled = NewPrograms::new();
         let resources = Arc::new(config.add_lines(
             &def,
             env,

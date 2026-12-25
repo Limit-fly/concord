@@ -226,7 +226,6 @@ impl Control {
     }
 
     fn write_output(&self, file: &str, bytes: &[u8]) -> Result<u64, ApiError> {
-        self.require_initialized()?;
         let home = self
             .engine
             .home()

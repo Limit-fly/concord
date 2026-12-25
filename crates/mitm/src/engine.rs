@@ -31,7 +31,7 @@ use crate::leave::{Authorization, Section};
 use crate::limits::{
     JqGate, Limits, PRESSURE_NO_SCRIPTS, PRESSURE_RELAY, Pressure, ScriptPermit, ScriptPool,
 };
-use crate::script::{Script, ScriptHost, ScriptInvocation, ScriptResult};
+use crate::script::{Grant, OUT_OF_MEMORY, Script, ScriptHost, ScriptInvocation, ScriptResult};
 use crate::session::{Scheme, Session};
 use crate::shortage::{self, Room, Shortage, Unrun};
 use crate::target::{HTTP_PORT, HTTPS_PORT};
@@ -352,11 +352,13 @@ impl Core {
         invocation.body_mode = script.body_mode;
         invocation.full_header = script.full_header;
         invocation.max_body_size = self.config.limits.max_body_size;
-        invocation.memory_limit = heap;
         let slot = Arc::new(slot);
-        invocation.permit = Some(slot.clone());
-        invocation.input_pool = Some(self.shared.bodies.clone());
-        invocation.trust = Some(self.trust.clone());
+        let grant = Grant {
+            slot: slot.clone(),
+            memory: heap,
+            bodies: self.shared.bodies.clone(),
+            trust: self.trust.clone(),
+        };
         let events = self.shared.events.clone();
         let (connection, exchange) = (invocation.connection, invocation.exchange);
         invocation.notify = Some(Arc::new(move |mut notice: ScriptNotification| {
@@ -366,7 +368,10 @@ impl Core {
                 events.publish(CoreEvent::ScriptNotification(notice));
             }
         }));
-        match timeout_at(deadline, script.program.run(invocation)).await {
+        match timeout_at(deadline, script.program.run(invocation, grant)).await {
+            Ok(Err(err)) if heap < slot.memory_limit() && err.0.starts_with(OUT_OF_MEMORY) => {
+                Err(Unrun::Short(Shortage::Memory))
+            }
             // The slot bounds what was returned until the caller has taken it.
             Ok(result) => Ok((result?, slot)),
             Err(_) => Err(Unrun::Short(Shortage::Time)),
@@ -426,10 +431,6 @@ impl MitmEngine {
 
     pub(crate) fn trust_store(&self) -> Arc<TrustStore> {
         self.core.trust.clone()
-    }
-
-    pub fn match_tcp(&self, flow: &InterceptFlow) -> bool {
-        self.core.match_tcp(flow)
     }
 
     async fn offer_tls(

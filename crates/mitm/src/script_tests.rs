@@ -10,7 +10,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use crate::limits::{PRESSURE_NO_BODIES, PRESSURE_NO_SCRIPTS, PRESSURE_NONE, PRESSURE_RELAY};
-use crate::script::testkit::{FakeRuntime, sync_program};
+use crate::script::testkit::{FakeRuntime, granted_program, sync_program};
 use crate::script::{
     EVENT_ENGINE_STARTED, EVENT_NETWORK_CHANGED, ScriptError, ScriptProgram, ScriptResponse,
     ScriptResult, ScriptRuntime,
@@ -337,6 +337,7 @@ async fn pressure_sheds_scripts_then_bodies_then_the_relay() {
         !rig.mitm
             .engine()
             .unwrap()
+            .core
             .match_tcp(&flow("example.test", 443)),
         "decrypting under the relay level"
     );
@@ -831,10 +832,7 @@ async fn a_request_script_that_read_the_body_frames_it_by_what_it_returns() {
 
 #[tokio::test]
 async fn a_body_decoded_for_a_script_that_fails_goes_on_as_it_came() {
-    let skipped = sync_program(|invocation| {
-        assert!(invocation.input_pool.is_some(), "its input is not charged");
-        Err(ScriptError("the MITM memory budget is full".into()))
-    });
+    let skipped = sync_program(|_| Err(ScriptError("the MITM memory budget is full".into())));
     let wire = gzipped(&[b'a'; 400]);
     let handler: Handler = {
         let wire = wire.clone();
@@ -1626,10 +1624,12 @@ async fn scripts_leave_what_they_fail_on_time_out_on_or_cannot_read() {
     };
     let hangs: Arc<dyn ScriptProgram> = {
         let runs = runs.clone();
-        Arc::new(crate::script::testkit::FakeProgram(Arc::new(move |_| {
-            runs.fetch_add(1, Ordering::SeqCst);
-            Box::pin(std::future::pending())
-        })))
+        Arc::new(crate::script::testkit::FakeProgram(Arc::new(
+            move |_, _| {
+                runs.fetch_add(1, Ordering::SeqCst);
+                Box::pin(std::future::pending())
+            },
+        )))
     };
     fn replace(text: &str) -> Result<ScriptResult, ScriptError> {
         Ok(ScriptResult {
@@ -1787,14 +1787,15 @@ async fn the_user_runs_a_task_and_sees_what_it_wrote() {
         })
     });
     let (release, released) = tokio::sync::watch::channel(false);
-    let slow: Arc<dyn ScriptProgram> =
-        Arc::new(crate::script::testkit::FakeProgram(Arc::new(move |_| {
+    let slow: Arc<dyn ScriptProgram> = Arc::new(crate::script::testkit::FakeProgram(Arc::new(
+        move |_, _| {
             let mut released = released.clone();
             Box::pin(async move {
                 let _ = released.wait_for(|done| *done).await;
                 Ok(ScriptResult::default())
             })
-        })));
+        },
+    )));
     let (_server, rig) = scripted(vec![("tool", tool), ("slow", slow)]).await;
     rig.config(config(json!([
         "Tool = type=generic,script-path=tool.js",
@@ -2467,7 +2468,8 @@ struct HoldProgram {
 impl ScriptProgram for HoldProgram {
     async fn run(
         &self,
-        _inv: crate::script::ScriptInvocation,
+        _: crate::script::ScriptInvocation,
+        _: crate::script::Grant,
     ) -> Result<ScriptResult, ScriptError> {
         self.entered.notify_one();
         self.release.notified().await;
@@ -2620,8 +2622,8 @@ async fn script_pool_shares_concurrency_and_per_slot_memory_across_all_kinds() {
     let observed = Arc::new(std::sync::Mutex::new(Vec::<u64>::new()));
     let record = |seen: &Arc<std::sync::Mutex<Vec<u64>>>, value: &'static str| {
         let seen = seen.clone();
-        sync_program(move |invocation| {
-            lock(&seen).push(invocation.memory_limit);
+        granted_program(move |_, grant| {
+            lock(&seen).push(grant.memory);
             Ok(ScriptResult {
                 value: value.as_bytes().to_vec(),
                 ..ScriptResult::default()
@@ -2637,9 +2639,9 @@ async fn script_pool_shares_concurrency_and_per_slot_memory_across_all_kinds() {
     let rule_prog = {
         let flag = rule_started.clone();
         let seen = observed.clone();
-        sync_program(move |invocation| {
+        granted_program(move |_, grant| {
             flag.store(true, Ordering::SeqCst);
-            lock(&seen).push(invocation.memory_limit);
+            lock(&seen).push(grant.memory);
             Ok(ScriptResult {
                 value: br#"{"matched":true}"#.to_vec(),
                 ..ScriptResult::default()
@@ -2769,14 +2771,15 @@ async fn script_permit_held_until_runtime_thread_exits_and_shared_across_reloads
     impl ScriptProgram for ThreadedPermitProgram {
         async fn run(
             &self,
-            invocation: crate::script::ScriptInvocation,
+            _: crate::script::ScriptInvocation,
+            grant: crate::script::Grant,
         ) -> Result<ScriptResult, ScriptError> {
             let rx = lock(&self.release).take().expect("release channel");
             let started = self.started.clone();
             let (done_tx, done_rx) = tokio::sync::oneshot::channel();
             std::thread::spawn(move || {
-                // Move permit onto the runtime OS thread, matching QuickJS execution.
-                let _permit = invocation.permit;
+                // Move the slot onto the runtime OS thread, matching QuickJS execution.
+                let _slot = grant.slot;
                 started.notify_one();
                 let _ = rx.recv();
                 let _ = done_tx.send(Ok(ScriptResult {
@@ -3140,25 +3143,27 @@ async fn mitm_starts_on_its_default_limits_and_rejects_invalid_ones() {
     let mut runtime = FakeRuntime::default();
     runtime.0.insert("probe".to_string(), {
         let seen = observed.clone();
-        sync_program(move |invocation| {
-            lock(&seen).push(invocation.memory_limit);
+        granted_program(move |_, grant| {
+            lock(&seen).push(grant.memory);
             Ok(ScriptResult {
                 value: b"\"ok\"".to_vec(),
                 ..ScriptResult::default()
             })
         })
     });
-    let mitm = Mitm::new(MitmEnv {
-        ceilings: None,
-        memory: None,
-        home: Arc::new(HomeDir::new(home.path())),
-        trust: TrustStore::new(&[], Vec::new()),
-        dialer: TestDialer::new(server.addr),
-        clock: Arc::new(UtcClock),
-        runtime: Some(Arc::new(runtime)),
-        events: Arc::new(Notices::default()),
-        tasks: concord_common::Tasks::current(Default::default(), Default::default()),
-    });
+    let mitm = Mitm::with_runtime(
+        MitmEnv {
+            ceilings: None,
+            memory: None,
+            home: Arc::new(HomeDir::new(home.path())),
+            trust: TrustStore::new(&[], Vec::new()),
+            dialer: TestDialer::new(server.addr),
+            clock: Arc::new(UtcClock),
+            events: Arc::new(Notices::default()),
+            tasks: concord_common::Tasks::current(Default::default(), Default::default()),
+        },
+        Some(Arc::new(runtime)),
+    );
     mitm.generate_certificate().unwrap();
     std::fs::create_dir_all(mitm.authority().resources_dir()).unwrap();
     std::fs::write(mitm.authority().resources_dir().join("probe.js"), "probe").unwrap();
@@ -3238,9 +3243,10 @@ async fn shrink_reload_caps_delayed_old_gen_and_blocks_new_until_old_exits() {
     impl ScriptProgram for HoldWithObserved {
         async fn run(
             &self,
-            invocation: crate::script::ScriptInvocation,
+            _: crate::script::ScriptInvocation,
+            grant: crate::script::Grant,
         ) -> Result<ScriptResult, ScriptError> {
-            lock(&self.seen).push(invocation.memory_limit);
+            lock(&self.seen).push(grant.memory);
             self.entered.notify_one();
             self.release.notified().await;
             Ok(ScriptResult {
@@ -3255,8 +3261,8 @@ async fn shrink_reload_caps_delayed_old_gen_and_blocks_new_until_old_exits() {
     let release = Arc::new(tokio::sync::Notify::new());
     let record = |seen: &Arc<std::sync::Mutex<Vec<u64>>>| {
         let seen = seen.clone();
-        sync_program(move |invocation| {
-            lock(&seen).push(invocation.memory_limit);
+        granted_program(move |_, grant| {
+            lock(&seen).push(grant.memory);
             Ok(ScriptResult {
                 value: b"\"ok\"".to_vec(),
                 ..ScriptResult::default()
@@ -3364,7 +3370,6 @@ async fn committed_background_compile_queues_behind_busy_slot_and_installs_after
         trust: TrustStore::new(&[], Vec::new()),
         dialer: TestDialer::new(server.addr),
         clock: Arc::new(UtcClock),
-        runtime: None,
         events: Arc::new(Notices::default()),
         tasks: tasks.clone(),
     }));
@@ -3558,21 +3563,22 @@ async fn cancelled_compile_does_not_pollute_program_cache_or_overwrite_newer_gen
     let release = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
     let finished = Arc::new(tokio::sync::Notify::new());
     let initial_trust = TrustStore::new(&[], Vec::new());
-    let mitm = Arc::new(Mitm::new(MitmEnv {
+    let runtime = BlockingRuntime {
+        entered: entered.clone(),
+        release: release.clone(),
+        finished: finished.clone(),
+    };
+    let env = MitmEnv {
         ceilings: None,
         memory: None,
         home,
         trust: initial_trust.clone(),
         dialer: TestDialer::new(server.addr),
         clock: Arc::new(UtcClock),
-        runtime: Some(Arc::new(BlockingRuntime {
-            entered: entered.clone(),
-            release: release.clone(),
-            finished: finished.clone(),
-        })),
         events: Arc::new(Notices::default()),
         tasks: tasks.clone(),
-    }));
+    };
+    let mitm = Arc::new(Mitm::with_runtime(env, Some(Arc::new(runtime))));
     std::fs::create_dir_all(mitm.authority().resources_dir()).unwrap();
     std::fs::write(mitm.authority().resources_dir().join("stale.js"), "stale").unwrap();
     std::fs::write(mitm.authority().resources_dir().join("fresh.js"), "fresh").unwrap();
@@ -3936,17 +3942,19 @@ async fn wire_overflow_bypasses_noop_scripts_and_preserves_h1_h2_framing_trailer
     );
     let dialer = TestDialer::new(h1_addr);
     dialer.route("h2origin.test", h2_server.addr);
-    let mitm = Mitm::new(MitmEnv {
-        ceilings: None,
-        memory: None,
-        home,
-        trust: TrustStore::new(&[], Vec::new()),
-        dialer,
-        clock: Arc::new(UtcClock),
-        runtime: Some(Arc::new(CountNoopRuntime(script_runs.clone()))),
-        events: Arc::new(Notices::default()),
-        tasks: tasks.clone(),
-    });
+    let mitm = Mitm::with_runtime(
+        MitmEnv {
+            ceilings: None,
+            memory: None,
+            home,
+            trust: TrustStore::new(&[], Vec::new()),
+            dialer,
+            clock: Arc::new(UtcClock),
+            events: Arc::new(Notices::default()),
+            tasks: tasks.clone(),
+        },
+        Some(Arc::new(CountNoopRuntime(script_runs.clone()))),
+    );
     let info = mitm.generate_certificate().unwrap();
     let (_, pem) = x509_parser::pem::parse_x509_pem(info.pem.as_bytes()).unwrap();
     let root_cert = rustls::pki_types::CertificateDer::from(pem.contents);
@@ -4244,7 +4252,7 @@ async fn wire_http1_connection_trailer_and_header_only_script_after_bypass_prese
 
     use std::collections::BTreeMap;
 
-    use crate::CompileError;
+    use crate::script::CompileError;
 
     struct ReplaceHeadersRuntime(Arc<AtomicUsize>);
 
@@ -4420,7 +4428,7 @@ async fn outbound_framing_clears_or_renames_trailers_and_preserves_trailers_when
     use std::collections::BTreeMap;
     use tokio::net::TcpListener;
 
-    use crate::CompileError;
+    use crate::script::CompileError;
 
     struct TrailerScriptRuntime;
 
@@ -5066,7 +5074,7 @@ mod returned_bodies {
         let kind = crate::script::ScriptKind::HttpResponse;
         let script = core.config.rules.script_by_name(kind, "S").unwrap();
         let dial = Arc::new(crate::quickjs::tests::Loopback(None));
-        let mut invocation = crate::ScriptInvocation::base(dial);
+        let mut invocation = crate::script::ScriptInvocation::base(dial);
         invocation.request = Some(crate::script::ScriptRequest {
             id: String::new(),
             url: "http://example.test/".into(),

@@ -261,11 +261,12 @@ the field.
 
 A script given a body, and a body rewrite, also run only while what they need keeps the process under 32 MiB, checked
 once when their turn comes; otherwise the message passes on as it came. A script given no body is not held to that and
-gets a smaller heap when little is left, but at 32 MiB the memory watchdog raises the pressure to level `2` below, where
-no HTTP script starts, with a body or without. Never held back for memory are `SCRIPT` rules, `dns` scripts and, on a
-decrypted connection, rules that reject, redirect or answer without reading a body; the scripts among them still wait
-for the one slot, and a `SCRIPT` rule that gets none within its `timeout`, because a long `cron` script holds it, does
-not match. A body over a limit is logged as a warning here and listed in the capture as well.
+gets a smaller heap when little is left, and one that runs out of it is reported as left undone for want of memory
+rather than as failed; but at 32 MiB the memory watchdog raises the pressure to level `2` below, where no HTTP script
+starts, with a body or without. Never held back for memory are `SCRIPT` rules, `dns` scripts and, on a decrypted
+connection, rules that reject, redirect or answer without reading a body; the scripts among them still wait for the one
+slot, and a `SCRIPT` rule that gets none within its `timeout`, because a long `cron` script holds it, does not match. A
+body over a limit is logged as a warning here and listed in the capture as well.
 
 Besides those past `max-sessions`, two kinds of connection are relayed as they came for as long as they last, so that no
 rewrite, mock or HTTP script acts on them, those that reject included: a TLS connection opened while the bodies being

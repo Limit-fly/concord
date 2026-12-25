@@ -121,11 +121,7 @@ pub(super) fn copy_bytes(array: &TypedArray<'_, u8>) -> Vec<u8> {
 }
 
 fn thrown(ctx: &Ctx<'_>) -> Thrown {
-    let value = ctx.catch();
-    Thrown(match value.as_exception() {
-        Some(exception) => super::run::describe_exception(exception),
-        None => format!("{value:?}"),
-    })
+    Thrown(super::run::describe_thrown(&ctx.catch()))
 }
 
 /// The polyfill and prelude every run evaluates first, with the Quantumult X layer or without.

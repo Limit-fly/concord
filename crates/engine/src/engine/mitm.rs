@@ -45,14 +45,10 @@ struct ActiveMitm {
     store: Arc<ResourceStore>,
 }
 
-/// Captured active MITM term bound to its own `HomeDir` snapshot as an apply is admitted.
+/// The MITM engine and the resource store a setup began under.
 pub(crate) struct ActiveTerm(Arc<ActiveMitm>);
 
 impl ActiveTerm {
-    pub(crate) fn home(&self) -> &Arc<HomeDir> {
-        self.0.store.home()
-    }
-
     /// Reads, once, the local resource files the section and the modules in force name; a
     /// read that blocks, to run where one may.
     pub(crate) fn pin_reader(
@@ -105,13 +101,6 @@ impl MitmService {
         }
     }
 
-    pub(crate) fn current_home(&self) -> Option<Arc<HomeDir>> {
-        self.active
-            .load()
-            .as_ref()
-            .map(|active| Arc::clone(active.store.home()))
-    }
-
     pub(crate) fn script_hooks(&self) -> Option<Arc<dyn concord_common::scripts::ScriptHooks>> {
         self.active
             .load()
@@ -124,9 +113,8 @@ impl MitmService {
         active.mitm.flush_scripts();
     }
 
-    /// Two-step home switch: (1) prepares target home B (store open, Mitm construction) BEFORE
-    /// touching active home A so any failure preserves A intact; (2) once B is ready, closes A
-    /// under `gate` and atomically publishes B.
+    /// Closes what is active, under `gate`, only once the engine and store of `home` are ready to
+    /// take its place.
     pub(crate) async fn start(
         &self,
         home: &Arc<HomeDir>,
@@ -135,7 +123,7 @@ impl MitmService {
         pressure: &crate::oom::PressureArbiter,
         resources: &crate::ResourceProfile,
         running: bool,
-    ) -> Result<(), Failure> {
+    ) {
         let handles = StoreHandles {
             home: home.clone(),
             fetcher: self.fetcher.clone(),
@@ -151,7 +139,6 @@ impl MitmService {
             trust: TrustStore::from_parts(Vec::new(), &[], Vec::new()),
             dialer: tunnel.upstream_dialer(),
             clock: Arc::new(DeviceClock),
-            runtime: None,
             ceilings: resources.mitm,
             memory: resources.mitm_memory(),
             events: self.events.sink().clone(),
@@ -179,14 +166,10 @@ impl MitmService {
         });
         drop(settings);
         drop(prev);
-        Ok(())
     }
 
     pub(crate) fn snapshot_active(&self) -> Result<ActiveTerm, Failure> {
-        self.active
-            .load_full()
-            .map(ActiveTerm)
-            .ok_or_else(|| Failure::core("MITM resource store is closed"))
+        self.active().map(ActiveTerm)
     }
 
     fn active(&self) -> Result<Arc<ActiveMitm>, Failure> {

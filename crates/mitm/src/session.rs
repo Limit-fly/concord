@@ -622,6 +622,10 @@ async fn idle_watch(activity: Arc<Activity>) {
     }
 }
 
+#[cfg_attr(
+    not(feature = "script"),
+    allow(dead_code, reason = "only the interpreter reads what a run is given")
+)]
 pub(crate) struct SessionDial {
     pub session: Arc<Session>,
 }

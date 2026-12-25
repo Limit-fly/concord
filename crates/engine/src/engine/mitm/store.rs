@@ -152,10 +152,6 @@ impl ResourceStore {
         })
     }
 
-    pub(super) fn home(&self) -> &Arc<HomeDir> {
-        &self.home
-    }
-
     pub(super) fn index_to_read(&self) -> Index {
         {
             let state = lock(&self.state);

@@ -14,7 +14,7 @@ use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::limits::{HostCeilings, PRESSURE_NO_BODIES};
-use crate::script::testkit::{Behavior, FakeProgram, FakeRuntime, sync_program};
+use crate::script::testkit::{Behavior, FakeProgram, FakeRuntime, granted_program, sync_program};
 use crate::script::{ScriptResponse, ScriptResult};
 use crate::testing::{
     Rig, Service, TestServer, Wire, capture_warnings, decrypting, echo, rig_within, start_server,
@@ -38,14 +38,14 @@ fn small_before(server: TestServer, ceilings: HostCeilings, memory: u64) -> Smal
     let heaps = Arc::new(Mutex::new(Vec::new()));
     let seen = heaps.clone();
     let mut runtime = FakeRuntime::default();
-    let endless: Behavior = Arc::new(|_| Box::pin(std::future::pending()));
+    let endless: Behavior = Arc::new(|_, _| Box::pin(std::future::pending()));
     runtime
         .0
         .insert("endless".to_string(), Arc::new(FakeProgram(endless)));
     runtime.0.insert(
         "ads".to_string(),
-        sync_program(move |invocation| {
-            lock(&seen).push(invocation.memory_limit);
+        granted_program(move |_, grant| {
+            lock(&seen).push(grant.memory);
             Ok(ScriptResult {
                 body: Some(b"scripted".to_vec()),
                 ..ScriptResult::default()
@@ -432,6 +432,52 @@ async fn a_script_that_runs_out_of_time_is_named() {
     let warning = undone(&small, &mut client, "/e").await;
     assert!(warning.contains("script Slow"), "{warning}");
     assert!(warning.contains("did not finish in time"), "{warning}");
+}
+
+/// Little left gives a script a heap below its slot's, and the same script in the whole slot is its
+/// own to blame.
+#[cfg(feature = "script")]
+#[tokio::test]
+async fn a_script_that_runs_out_of_a_shrunk_heap_is_named() {
+    let hungry = [
+        ("arrays", "new Array(1000).fill(1)"),
+        ("objects", "{}"),
+        ("strings", "String(all.length).repeat(100)"),
+    ];
+    for (memory, listed, told) in [
+        (FULL, &["skipped"][..], "more memory than is left"),
+        (ROOMY, &[], "the script ran out of memory"),
+    ] {
+        let server = start_server(true, &["http/1.1"], echo()).await;
+        let ceilings = Some(crate::limits::tests::ceilings());
+        let rig = with_ca(rig_within(server.addr, None, ceilings, Some(memory)));
+        std::fs::create_dir_all(rig.resources()).unwrap();
+        for (name, item) in hungry {
+            let source = format!("const all = []; for (;;) all.push({item});");
+            std::fs::write(rig.resources().join(format!("{name}.js")), source).unwrap();
+        }
+        let scripts = hungry.map(|(name, _)| {
+            format!(r"{name} = type=http-request,pattern=^https://example\.test/{name},script-path={name}.js")
+        });
+        let section = decrypting(json!({ "script": scripts }));
+        assert!(rig.config(section).await.is_empty());
+        rig.mitm.set_capture(true);
+        let mut client = rig.client().await;
+        for (name, _) in hungry {
+            let (warnings, guard) = capture_warnings();
+            let text = client.get(&format!("/{name}")).await.text();
+            drop(guard);
+            assert_eq!(text, format!("example.test|/{name}||"));
+            let warnings = lock(&warnings);
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+            assert!(warnings[0].contains(told), "{name}: {warnings:?}");
+            let last = rig.mitm.exchanges("conn-1").exchanges;
+            let last = last.iter().max_by_key(|exchange| exchange.id).unwrap();
+            let actions = rig.mitm.exchange(last.id).unwrap().actions;
+            let kinds: Vec<_> = actions.iter().map(|action| action.kind).collect();
+            assert_eq!(kinds, listed, "{name}");
+        }
+    }
 }
 
 #[tokio::test]

@@ -340,6 +340,16 @@ pub(crate) fn target_from_def(
     )
 }
 
+impl crate::config::Config {
+    pub(crate) fn script_names(&self) -> Vec<&str> {
+        self.rules
+            .scripts
+            .iter()
+            .map(|script| script.name.as_str())
+            .collect()
+    }
+}
+
 /// A section that decrypts `example.test`, with the keys of `extra` added.
 pub(crate) fn decrypting(extra: serde_json::Value) -> serde_json::Value {
     let mut section = serde_json::json!({
@@ -489,17 +499,20 @@ pub(crate) fn rig_within(
     let home = tempfile::tempdir().unwrap();
     let dialer = TestDialer::new(origin);
     let notices = Arc::new(Notices::default());
-    let mitm = Mitm::new(MitmEnv {
+    let env = MitmEnv {
         ceilings,
         memory,
         home: Arc::new(HomeDir::new(home.path())),
         trust: TrustStore::new(&[], Vec::new()),
         dialer: dialer.clone(),
         clock: Arc::new(UtcClock),
-        runtime,
         events: notices.clone(),
         tasks: concord_common::Tasks::current(Default::default(), Default::default()),
-    });
+    };
+    let mitm = match runtime {
+        Some(runtime) => Mitm::with_runtime(env, Some(runtime)),
+        None => Mitm::new(env),
+    };
     Rig {
         mitm,
         dialer,

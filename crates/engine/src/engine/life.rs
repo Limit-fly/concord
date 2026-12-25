@@ -2,6 +2,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use concord_platform::HomeDir;
 use tokio::sync::{OwnedMutexGuard, watch};
 
 use super::{Engine, Exclusive};
@@ -30,19 +31,16 @@ impl Stage {
     }
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum Core {
-    #[default]
-    Created,
-    Initialized,
-    Running,
+struct Opened {
+    home: Arc<HomeDir>,
+    running: bool,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 struct Life {
     epoch: u64,
     stage: Stage,
-    core: Core,
+    opened: Option<Opened>,
     /// The last init's, which a shutdown leaves: the platform asks for it at any time.
     sdk: i32,
 }
@@ -54,8 +52,7 @@ pub struct LifeTicket {
     epoch: u64,
 }
 
-/// Which lifetime the engine is in and how far its core has come. A value is copied out before
-/// any other lock is taken, so it may be read under any of them.
+/// May be read under any lock, as no other is taken while one of these is read.
 pub(crate) struct Lifecycle {
     engine: u64,
     life: watch::Sender<Life>,
@@ -94,7 +91,7 @@ impl Drop for Teardown {
     fn drop(&mut self) {
         self.life.life.send_modify(|life| {
             if self.finished {
-                (life.stage, life.core) = (Stage::Closed, Core::Created);
+                (life.stage, life.opened) = (Stage::Closed, None);
             } else {
                 life.stage = Stage::Owed;
             }
@@ -103,52 +100,51 @@ impl Drop for Teardown {
 }
 
 impl Lifecycle {
-    fn now(&self) -> Life {
-        *self.life.borrow()
-    }
-
     pub(crate) fn is_open(&self) -> bool {
-        self.now().stage == Stage::Open
+        self.life.borrow().stage == Stage::Open
     }
 
     pub(super) fn is_initialized(&self) -> bool {
-        self.now().core != Core::Created
+        self.life.borrow().opened.is_some()
     }
 
     pub(crate) fn is_running(&self) -> bool {
-        self.now().core == Core::Running
+        let life = self.life.borrow();
+        life.opened.as_ref().is_some_and(|opened| opened.running)
+    }
+
+    pub(super) fn home(&self) -> Option<Arc<HomeDir>> {
+        let life = self.life.borrow();
+        life.opened.as_ref().map(|opened| opened.home.clone())
     }
 
     pub(super) fn sdk(&self) -> i32 {
-        self.now().sdk
+        self.life.borrow().sdk
     }
 
-    pub(crate) fn initialized(&self, sdk: i32) {
+    pub(crate) fn initialized(&self, home: Arc<HomeDir>, sdk: i32) {
         self.life.send_modify(|life| {
             life.sdk = sdk;
-            if life.core == Core::Created {
-                life.core = Core::Initialized;
-            }
+            let running = life.opened.as_ref().is_some_and(|opened| opened.running);
+            life.opened = Some(Opened { home, running });
         });
     }
 
     pub(crate) fn set_running(&self, running: bool) {
         self.life.send_modify(|life| {
-            life.core = match (life.core, running) {
-                (Core::Created, _) => Core::Created,
-                (_, true) => Core::Running,
-                (_, false) => Core::Initialized,
-            };
+            if let Some(opened) = &mut life.opened {
+                opened.running = running;
+            }
         });
     }
 
     #[cfg(test)]
     pub(super) fn stage(&self) -> Stage {
-        self.now().stage
+        self.life.borrow().stage
     }
 
     pub(super) fn ticket(&self) -> Result<LifeTicket, Failure> {
-        let life = self.now();
+        let life = self.life.borrow();
         life.stage.admits()?;
         Ok(LifeTicket {
             engine: self.engine,
@@ -160,7 +156,7 @@ impl Lifecycle {
         if ticket.engine != self.engine {
             return Err(Failure::core("the ticket belongs to another engine"));
         }
-        let life = self.now();
+        let life = self.life.borrow();
         life.stage.admits()?;
         if life.epoch == ticket.epoch {
             Ok(())
@@ -298,7 +294,7 @@ mod tests {
     #[test]
     fn a_reset_racing_a_stop_reports_the_core_stopped() {
         let life = Arc::<Lifecycle>::default();
-        life.initialized(0);
+        life.initialized(Arc::new(HomeDir::new(".")), 0);
         life.set_running(true);
         let route = Arc::new(RouteCounters::new(Arc::new(NullSink), life.clone()));
         let mut reset = None;
@@ -311,7 +307,7 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(1));
                 held = is_numbering(&route);
             }
-            now.core = Core::Initialized;
+            now.opened.as_mut().unwrap().running = false;
         });
         reset.unwrap().join().unwrap();
         assert!(

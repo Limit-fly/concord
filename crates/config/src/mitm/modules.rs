@@ -20,8 +20,7 @@ use crate::raw::RawConfig;
 use crate::rule::{EXTENDED_MATCHING, REQUIRES_RESOLVE, RuleLines};
 use crate::{LoadReport, Map};
 
-/// The MITM engine's directory under the home directory, and its resources directory: the
-/// engine's `AUTHORITY_DIR` and the `resources` it keeps there.
+/// The MITM engine's directory under the home directory, and its resources directory.
 pub const MITM_DIR: &str = "mitm";
 pub const RESOURCES_DIR: &str = "mitm/resources";
 pub const MANAGED_SUBDIR: &str = "managed";

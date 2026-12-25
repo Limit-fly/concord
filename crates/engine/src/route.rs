@@ -207,7 +207,7 @@ pub(crate) mod tests {
         let route = RouteCounters::new(sink.clone(), life.clone());
         route.watch(true);
 
-        life.initialized(0);
+        life.initialized(Arc::new(concord_platform::HomeDir::new(".")), 0);
         life.set_running(true);
         route.reset();
         life.set_running(false);

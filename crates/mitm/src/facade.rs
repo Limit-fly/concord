@@ -67,7 +67,6 @@ pub struct MitmEnv {
     pub trust: Arc<TrustStore>,
     pub dialer: Arc<dyn UpstreamDialer>,
     pub clock: Arc<dyn LocalClock>,
-    pub runtime: Option<Arc<dyn ScriptRuntime>>,
     pub ceilings: Option<HostCeilings>,
     /// Scripts and body rewrites run only where what they need keeps the process below this.
     pub memory: Option<u64>,
@@ -254,23 +253,28 @@ impl Mitm {
         })
     }
 
+    #[cfg(feature = "script")]
     pub fn new(env: MitmEnv) -> Mitm {
+        let store = env
+            .ceilings
+            .map_or(crate::quickjs::MAX_STORE, |ceilings| ceilings.store);
+        let quickjs = crate::quickjs::QuickJs::new(env.home.clone(), store);
+        let mut mitm = Self::with_runtime(env, Some(quickjs.clone()));
+        mitm.quickjs = Some(quickjs);
+        mitm
+    }
+
+    #[cfg(not(feature = "script"))]
+    pub fn new(env: MitmEnv) -> Mitm {
+        Self::with_runtime(env, None)
+    }
+
+    pub(crate) fn with_runtime(env: MitmEnv, runtime: Option<Arc<dyn ScriptRuntime>>) -> Mitm {
         let trust = Arc::new(ArcSwap::new(env.trust));
         let ceilings = env.ceilings;
         let defaults = Limits::defaults();
         let script_pool =
             ScriptPool::new(defaults.script_memory as usize, defaults.script_concurrency);
-        #[cfg(feature = "script")]
-        let quickjs = env
-            .runtime
-            .is_none()
-            .then(|| crate::quickjs::QuickJs::new(env.home.clone(), trust.clone(), ceilings));
-        #[cfg(feature = "script")]
-        let runtime = env
-            .runtime
-            .or_else(|| quickjs.clone().map(|js| js as Arc<dyn ScriptRuntime>));
-        #[cfg(not(feature = "script"))]
-        let runtime = env.runtime;
         let jq = match ceilings {
             Some(_) => JqGate::sharing(script_pool.slots(), JQ_MEMORY),
             None => JqGate::new(defaults.script_concurrency, JQ_MEMORY),
@@ -295,7 +299,7 @@ impl Mitm {
         });
         Mitm {
             #[cfg(feature = "script")]
-            quickjs,
+            quickjs: None,
             shared,
             ceilings,
             state: Mutex::default(),

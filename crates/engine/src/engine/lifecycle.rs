@@ -55,51 +55,43 @@ impl Engine {
             .map_err(|_| Failure::core("init switch task aborted"))?
     }
 
-    fn commit_init_home(&self, home: Arc<HomeDir>, sdk: i32) {
-        self.resources.open(&home);
-        home.reclaim();
-        self.life.initialized(sdk);
-    }
-
-    async fn start_mitm(&self, home: Arc<HomeDir>) -> Result<Arc<HomeDir>, Failure> {
-        if let Some(current) = self.home()
-            && same_directory(current.root(), home.root())
-        {
-            if !current.same_access(&home) {
-                return Err(Failure::core(
-                    "cannot re-initialize same home directory with a different access policy",
-                ));
-            }
-            return Ok(current);
-        }
-        self.mitm
-            .start(
-                &home,
-                &self.env.tunnel,
-                self.env.proxy_tasks.tasks(),
-                self.memory.pressure(),
-                &self.env.host.resources,
-                self.is_running(),
-            )
-            .await?;
-        if let Some(hooks) = self.mitm.script_hooks() {
-            self.env.scripts.set(hooks);
-        }
-        Ok(home)
-    }
-
     async fn run_init_switch(&self, mut home: HomeDir, sdk: i32) -> Result<(), Failure> {
         home.validate_root()?;
-        let previous = self.home();
-        let home = self.start_mitm(Arc::new(home)).await?;
-        if previous.is_none_or(|previous| !Arc::ptr_eq(&previous, &home)) {
-            self.config.selected_file.close().await;
-        }
+        let home = match self.home() {
+            Some(current) if same_directory(current.root(), home.root()) => {
+                if !current.same_access(&home) {
+                    return Err(Failure::core(
+                        "cannot re-initialize same home directory with a different access policy",
+                    ));
+                }
+                current
+            }
+            _ => {
+                let home = Arc::new(home);
+                self.mitm
+                    .start(
+                        &home,
+                        &self.env.tunnel,
+                        self.env.proxy_tasks.tasks(),
+                        self.memory.pressure(),
+                        &self.env.host.resources,
+                        self.is_running(),
+                    )
+                    .await;
+                if let Some(hooks) = self.mitm.script_hooks() {
+                    self.env.scripts.set(hooks);
+                }
+                self.config.selected_file.close().await;
+                home
+            }
+        };
         // Before the first init this engine has no TUN, and later ones remove their own rules.
         if !self.is_initialized() {
             concord_tun::remove_stale_redirect().await;
         }
-        self.commit_init_home(home, sdk);
+        self.resources.open(&home);
+        home.reclaim();
+        self.life.initialized(home, sdk);
         Ok(())
     }
 

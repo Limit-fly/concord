@@ -98,7 +98,6 @@ async fn adding_a_module_and_replacing_it_many_times_keeps_its_memory_bounded() 
         trust: TrustStore::new(&[], Vec::new()),
         dialer: Arc::new(NoDial),
         clock: Arc::new(UtcClock),
-        runtime: None,
         events: Arc::new(concord_common::NullSink),
         tasks: concord_common::Tasks::current(Default::default(), Default::default()),
     });

@@ -4,7 +4,6 @@ use std::sync::{Arc, OnceLock};
 
 use concord_config::mitm::{
     HostEntryDef, IP_ADDRESS, IPV4_ADDRESS, IPV6_ADDRESS, Items, RejectedItem, SIMPLE_HOSTNAME,
-    parse_host_line,
 };
 
 use crate::view::{HostEntryView, HostsView, LineView};
@@ -413,22 +412,6 @@ fn fixed_glob_suffix(pattern: &str) -> Option<&str> {
 }
 
 impl HostList {
-    pub fn parse(lines: &[String]) -> (HostList, Vec<String>) {
-        let mut list = HostList::default();
-        let mut errors = Vec::new();
-        for line in lines {
-            let (entries, rejected) = parse_host_line(line);
-            list.entries.extend(entries);
-            errors.extend(
-                rejected
-                    .iter()
-                    .map(|item| format!("hostname {}", item.error())),
-            );
-        }
-        list.index();
-        (list, errors)
-    }
-
     /// Precomputes the lookup index so queries never build it on the hot path.
     pub(crate) fn index(&self) {
         let _ = self.compiled();
@@ -591,7 +574,27 @@ pub(crate) fn glob(pattern: &str, name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use concord_config::mitm::parse_host_line;
+
     use super::*;
+
+    impl HostList {
+        pub(crate) fn parse(lines: &[String]) -> (HostList, Vec<String>) {
+            let mut list = HostList::default();
+            let mut errors = Vec::new();
+            for line in lines {
+                let (entries, rejected) = parse_host_line(line);
+                list.entries.extend(entries);
+                errors.extend(
+                    rejected
+                        .iter()
+                        .map(|item| format!("hostname {}", item.error())),
+                );
+            }
+            list.index();
+            (list, errors)
+        }
+    }
 
     fn lines(items: &[&str]) -> Vec<String> {
         items.iter().map(|item| item.to_string()).collect()

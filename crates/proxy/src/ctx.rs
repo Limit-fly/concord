@@ -95,12 +95,7 @@ impl BuildCtx {
 fn read_profile_file(home: Option<&HomeDir>, path: &str) -> io::Result<Vec<u8>> {
     match home {
         Some(home) => {
-            let resolved = home.confine_profile_file(path).map_err(|_| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    format!("path is not subpath of home directory: {path}"),
-                )
-            })?;
+            let resolved = home.confine_profile_file(path)?;
             home.read_bounded(&resolved, DEFAULT_RESOURCE_LIMIT)
         }
         None => read_to_vec_bounded(std::fs::File::open(path)?, DEFAULT_RESOURCE_LIMIT),

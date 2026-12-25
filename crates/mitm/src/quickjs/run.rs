@@ -12,7 +12,6 @@ use concord_common::ScriptNotification;
 use concord_common::console::console_line;
 use concord_config::mitm::ScriptBodyMode;
 use concord_config::mitm::text::canonical_header;
-use concord_tls::TrustStore;
 use rand::Rng;
 
 use crate::body_pool::{BodyLease, BodyPool};
@@ -29,8 +28,8 @@ use url::Url;
 use super::fetch::{Client, Fetch};
 use super::store::Store;
 use crate::script::{
-    ConsoleSink, HeaderList, NotifySink, ScriptError, ScriptInvocation, ScriptResponse,
-    ScriptResult,
+    ConsoleSink, Grant, HeaderList, NotifySink, OUT_OF_MEMORY, ScriptError, ScriptInvocation,
+    ScriptResponse, ScriptResult,
 };
 
 pub(super) const POLYFILL: &str = include_str!("polyfill.js");
@@ -51,7 +50,7 @@ enum Msg {
 struct HttpJob {
     id: u32,
     json: String,
-    body: Option<Vec<u8>>,
+    body: Option<Bytes>,
 }
 
 /// What `$httpClient` hands its callback: the response's head, or why there is none, and its body.
@@ -87,7 +86,7 @@ struct Setup {
     cancel: Arc<AtomicBool>,
 }
 
-pub(super) fn describe_exception(exception: &Exception<'_>) -> String {
+fn describe_exception(exception: &Exception<'_>) -> String {
     let message = exception.message().unwrap_or_default();
     let name = exception
         .as_object()
@@ -95,16 +94,28 @@ pub(super) fn describe_exception(exception: &Exception<'_>) -> String {
         .ok()
         .flatten();
     let text = match name {
+        Some(name) if name == "InternalError" && message == "out of memory" => {
+            return OUT_OF_MEMORY.to_string();
+        }
         Some(name) if !name.is_empty() => format!("{name}: {message}"),
         _ => message,
     };
     text.lines().next().unwrap_or_default().to_string()
 }
 
-pub(super) fn describe(err: &CaughtError<'_>) -> String {
+pub(super) fn describe_thrown(value: &Value<'_>) -> String {
+    match value.as_exception() {
+        Some(exception) => describe_exception(exception),
+        // QuickJS throws null when it cannot even allocate the error.
+        None if value.is_null() => format!("{OUT_OF_MEMORY}, or threw null"),
+        None => format!("{value:?}"),
+    }
+}
+
+fn describe(err: &CaughtError<'_>) -> String {
     match err {
         CaughtError::Exception(exception) => describe_exception(exception),
-        CaughtError::Value(value) => format!("{value:?}"),
+        CaughtError::Value(value) => describe_thrown(value),
         CaughtError::Error(err) => err.to_string(),
     }
 }
@@ -201,9 +212,9 @@ struct RequestPayload<'a> {
 }
 
 #[derive(Serialize)]
-struct ResponsePayload<'a, H = HeaderList> {
+struct ResponsePayload<'a> {
     status: u16,
-    headers: &'a H,
+    headers: &'a HeaderList,
     #[serde(skip_serializing_if = "Option::is_none")]
     trailers: Option<&'a HeaderList>,
 }
@@ -314,11 +325,10 @@ pub(super) struct Compiled {
 pub(super) async fn execute(
     program: Arc<Compiled>,
     store: Arc<Store>,
-    trust: Arc<TrustStore>,
-    pool: &Arc<BodyPool>,
-    mut invocation: ScriptInvocation,
+    invocation: ScriptInvocation,
+    grant: Grant,
 ) -> Result<ScriptResult, ScriptError> {
-    let permit = invocation.permit.take();
+    let slot = grant.slot;
     let (jobs, mut requests): (UnboundedSender<HttpJob>, UnboundedReceiver<HttpJob>) =
         unbounded_channel();
     let (wake, inbox) = mpsc::channel();
@@ -331,12 +341,12 @@ pub(super) async fn execute(
     let setup = Setup {
         program,
         input: build_input(&invocation)?,
-        body: input_body(&invocation, pool)?,
+        body: input_body(&invocation, &grant.bodies)?,
         store,
         name: invocation.name.clone(),
         console: invocation.console.clone(),
         notify: invocation.notify.clone(),
-        memory_limit: invocation.memory_limit,
+        memory_limit: grant.memory,
         max_body: invocation.max_body_size,
         jobs,
         inbox,
@@ -347,7 +357,7 @@ pub(super) async fn execute(
         .spawn(move || {
             let result = run_thread(setup);
             // Release the concurrency permit only after the QuickJS runtime has been dropped.
-            drop(permit);
+            drop(slot);
             let _ = finished.send(result);
         })
         .map_err(|err| ScriptError(err.to_string()))?;
@@ -357,9 +367,9 @@ pub(super) async fn execute(
     let _ended = ended.drop_guard();
     let client = Arc::new(Client {
         dial: invocation.dial.clone(),
-        trust,
+        trust: grant.trust,
         max_body: invocation.max_body_size,
-        pool: pool.clone(),
+        pool: grant.bodies,
         tasks: fetches.clone(),
     });
     loop {
@@ -391,7 +401,7 @@ struct RequestJson {
 }
 
 /// The request a script's `$httpClient` call sent, as the prelude wrote it.
-pub(super) fn fetch_of(json: &str, body: Option<Vec<u8>>) -> serde_json::Result<Fetch> {
+pub(super) fn fetch_of(json: &str, body: Option<Bytes>) -> serde_json::Result<Fetch> {
     let request: RequestJson = serde_json::from_str(json)?;
     let timeout = request
         .timeout
@@ -410,7 +420,7 @@ pub(super) fn fetch_of(json: &str, body: Option<Vec<u8>>) -> serde_json::Result<
     })
 }
 
-async fn answer(client: &Client, json: &str, body: Option<Vec<u8>>) -> CallbackArgs {
+async fn answer(client: &Client, json: &str, body: Option<Bytes>) -> CallbackArgs {
     let reply = async {
         let fetch = fetch_of(json, body).map_err(|err| err.to_string())?;
         let binary = fetch.binary;
@@ -527,7 +537,7 @@ fn install(
             return Err(Exception::throw_message(&ctx, &full));
         }
         http.http.set(http.http.get() + 1);
-        let body = body.map(|given| given.0);
+        let body = body.map(|given| Bytes::from(given.0));
         let _ = jobs.send(HttpJob { id, json, body });
         Ok(())
     };
@@ -585,7 +595,6 @@ fn run_thread(mut setup: Setup) -> Result<ScriptResult, ScriptError> {
     let prelude = super::bytecode::prelude(setup.program.quantumult).map_err(|e| fail(e.into()))?;
 
     let runtime = Runtime::new().map_err(|err| fail(err.to_string()))?;
-    // `Program::run` keeps it within a script slot, which is a `usize`.
     runtime.set_memory_limit(setup.memory_limit as usize);
     let flag = setup.cancel.clone();
     runtime.set_interrupt_handler(Some(Box::new(move || flag.load(Ordering::Relaxed))));
@@ -616,8 +625,11 @@ fn run_thread(mut setup: Setup) -> Result<ScriptResult, ScriptError> {
                 return None;
             }
             let thrown = job.into_value(&ctx).ok();
-            let exception = thrown.as_ref().and_then(Value::as_exception);
-            Some(exception.map_or_else(|| "a job failed".to_string(), describe_exception))
+            Some(
+                thrown
+                    .as_ref()
+                    .map_or_else(|| "a job failed".to_string(), describe_thrown),
+            )
         });
         if let Some(message) = failed {
             return Err(fail(message));
@@ -727,6 +739,8 @@ fn parse_result(json: &str, mut body: Option<Vec<u8>>) -> Result<ScriptResult, S
 
 #[cfg(test)]
 mod tests {
+    use concord_tls::TrustStore;
+
     use super::*;
     use crate::quickjs::tests::Loopback;
     use crate::script::ScriptDial;

@@ -158,7 +158,6 @@ impl Rig {
             trust: TrustStore::from_parts(Vec::new(), &[], Vec::new()),
             dialer: tunnel.upstream_dialer(),
             clock: Arc::new(DeviceClock),
-            runtime: None,
             events: events_sink,
             tasks: tasks.clone(),
         };

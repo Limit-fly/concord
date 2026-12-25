@@ -96,7 +96,7 @@ struct Saving {
 
 impl Engine {
     pub fn home(&self) -> Option<Arc<HomeDir>> {
-        self.mitm.current_home()
+        self.life.home()
     }
 
     pub fn host(&self) -> &crate::HostProfile {
@@ -123,7 +123,7 @@ impl Engine {
         let (requested, read_in) = self.read_source(ticket, source).await?;
         let state = self.admitted(ticket).await?;
         let mitm_term = self.mitm.snapshot_active()?;
-        let home = Arc::clone(mitm_term.home());
+        let home = self.home().ok_or_else(|| Failure::core(NOT_INITIALIZED))?;
         if read_in.is_some_and(|read_in| !Arc::ptr_eq(&read_in, &home)) {
             return Err(Failure::core("the home changed after the profile was read"));
         }
