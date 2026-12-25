@@ -575,6 +575,7 @@ pub fn capabilities(source: concord_engine::Capabilities) -> Capabilities {
             mitm: source.features.mitm,
             ech: source.features.ech,
             system_stack: source.features.system_stack,
+            checks_profile_sha256: source.features.checks_profile_sha256,
         },
     }
 }

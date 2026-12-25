@@ -92,6 +92,7 @@ impl Engine {
                 mitm: true,
                 ech: config.ech,
                 system_stack: false,
+                checks_profile_sha256: true,
             },
         }
     }

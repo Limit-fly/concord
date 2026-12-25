@@ -46,6 +46,10 @@ dto! {
         pub mitm: bool,
         pub ech: bool,
         pub system_stack: bool,
+        /// A `whole` apply holds the file to the `sha256` it gives. A core without this
+        /// field ignores the digest.
+        #[serde(default)]
+        pub checks_profile_sha256: bool,
     }
 
     pub struct HelloResult {

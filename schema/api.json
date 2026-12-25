@@ -1198,6 +1198,11 @@
         },
         "systemStack": {
           "type": "boolean"
+        },
+        "checksProfileSha256": {
+          "type": "boolean",
+          "description": "A `whole` apply holds the file to the `sha256` it gives. A core without this\nfield ignores the digest.",
+          "default": false
         }
       },
       "required": [

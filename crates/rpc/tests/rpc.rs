@@ -109,6 +109,7 @@ impl ControlService for Mock {
                 mitm: self.mitm,
                 ech: false,
                 system_stack: false,
+                checks_profile_sha256: false,
             },
             engine: EngineStatus {
                 state: EngineState::Created,

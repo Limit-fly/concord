@@ -26,6 +26,7 @@ impl Control {
                 mitm: capabilities.features.mitm,
                 ech: capabilities.features.ech,
                 system_stack: capabilities.features.system_stack,
+                checks_profile_sha256: capabilities.features.checks_profile_sha256,
             },
             engine: self.state(),
             debug: cfg!(feature = "debug"),
