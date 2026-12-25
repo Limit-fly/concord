@@ -383,6 +383,15 @@ dto! {
         pub message: String,
     }
 
+    #[derive(Default)]
+    pub struct EngineStartParams {
+        /// The `127.x.y.z:port`, port 0 excluded, an Android host gave the system as its VPN's
+        /// HTTP proxy, which the engine listens on until it stops. Only apps the platform names
+        /// an owner for are served there, without a login; rules see them on the mixed port.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub system_proxy: Option<String>,
+    }
+
     pub struct TunStartParams {
         pub source: TunSource,
         #[serde(default, skip_serializing_if = "Option::is_none")]

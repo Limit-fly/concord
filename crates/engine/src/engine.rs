@@ -213,16 +213,21 @@ struct RuntimeSettings {
     rule_stats: bool,
 }
 
-/// The credential the host's own requests carry through the proxy listeners. A host sets it
-/// through `config.patch` and an apply keeps it, as with the controller.
-type HostCredential = Option<(String, String)>;
+/// What the host has of the proxy listeners, which they take at the next reconcile. An apply
+/// keeps it, as with the controller.
+#[derive(Default)]
+struct HostListening {
+    /// Carried by the host's own requests. A host sets it through `config.patch`.
+    credential: Option<(String, String)>,
+    /// What the run listens on for the system's proxy setting, from its start to its stop.
+    system_proxy: Option<SocketAddr>,
+}
 
 /// What only the holder of the config guard reaches.
 pub(crate) struct Exclusive {
     applied: Option<Applied>,
     dns_server: Option<DnsServer>,
-    /// The listeners take it at the next reconcile, which every apply and patch runs.
-    host_credential: HostCredential,
+    host: HostListening,
     tun: TunDevice,
 }
 
@@ -363,7 +368,7 @@ impl Engine {
         let trust = TrustCache::new(clock.clone());
         let shared = Shared {
             mesh: make_mesh(config.platform.clone(), own.clone()),
-            platform: config.platform,
+            platform: config.platform.clone(),
             sockets,
             loopback,
             peer_handler: Arc::new(tunnel.clone()),
@@ -394,12 +399,12 @@ impl Engine {
             route,
             shared,
             table: table.clone(),
-            listeners: Listeners::native(),
+            listeners: Listeners::native(config.platform),
             tun_stats: tun.watch_stats(),
             state: Arc::new(AsyncMutex::new(Exclusive {
                 applied: None,
                 dns_server: None,
-                host_credential: None,
+                host: HostListening::default(),
                 tun,
             })),
             accepted: Arc::new(AsyncMutex::new(None)),

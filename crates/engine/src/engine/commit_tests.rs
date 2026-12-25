@@ -98,7 +98,7 @@ async fn a_start_asked_for_while_shutdown_tears_down_is_refused_at_once_and_afte
         let engine = engine.clone();
         async move {
             let ticket = engine.life_ticket()?;
-            engine.start_listeners_with(ticket).await
+            engine.start_listeners_with(ticket, None).await
         }
     });
     let started = timeout(PATIENCE, start)

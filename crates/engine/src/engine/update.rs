@@ -404,13 +404,13 @@ impl Engine {
                 .set_dial_flags(general.tcp_concurrent, general.ipv6);
         }
         if let Some(line) = request.host_credential {
-            state.host_credential = concord_inbound::parse_credential(&line);
+            state.host.credential = concord_inbound::parse_credential(&line);
         }
         match &request.options {
             Some(options) => self.patch_options(options, &next),
             None => self.sync_watchdog(&next),
         }
-        self.reconcile_listeners(&mut state.tun, &next, &state.host_credential)
+        self.reconcile_listeners(&mut state.tun, &next, &state.host)
             .await;
         // The fault is the service's to report; what was asked for stays saved.
         let tun_on = request.general.tun.as_ref().is_some_and(|tun| tun.enable);

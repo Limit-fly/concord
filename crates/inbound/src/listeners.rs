@@ -1,13 +1,13 @@
 use std::collections::{HashMap, HashSet};
 use std::io;
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
 use concord_common::addr::unmap_socket;
 use concord_common::quota::{OwnedQuotaGuard, Quota};
 use concord_common::serve::{HeldUdp, InboundCx, ReloadOutcome, RunningUdpEndpoint, UdpServe};
 use concord_common::{Address, FlowHandler, InboundKind, Special, Tasks};
-use concord_platform::FdPressure;
+use concord_platform::{FdPressure, Platform};
 use socket2::{SockRef, TcpKeepalive};
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::sync::{Mutex, oneshot};
@@ -150,6 +150,7 @@ fn default_handshake_quota() -> Arc<Quota> {
 
 struct ListenerRuntime {
     transparent: Option<Arc<dyn Transparent>>,
+    platform: Option<Arc<dyn Platform>>,
     assoc_gate: AssocGate,
     fd_pressure: Arc<FdPressure>,
     handshake_quota: Arc<Quota>,
@@ -171,21 +172,27 @@ impl Default for Listeners {
 
 impl Listeners {
     pub fn new() -> Self {
-        Self::from_parts(None, default_handshake_quota())
+        Self::from_parts(None, None, default_handshake_quota())
     }
 
-    pub fn native() -> Self {
-        Self::with_transparent(Arc::new(crate::transparent::PlatformTransparent))
+    pub fn native(platform: Arc<dyn Platform>) -> Self {
+        let transparent = Arc::new(crate::transparent::PlatformTransparent);
+        Self::from_parts(Some(transparent), Some(platform), default_handshake_quota())
     }
 
     pub fn with_transparent(transparent: Arc<dyn Transparent>) -> Self {
-        Self::from_parts(Some(transparent), default_handshake_quota())
+        Self::from_parts(Some(transparent), None, default_handshake_quota())
     }
 
-    fn from_parts(transparent: Option<Arc<dyn Transparent>>, handshake_quota: Arc<Quota>) -> Self {
+    fn from_parts(
+        transparent: Option<Arc<dyn Transparent>>,
+        platform: Option<Arc<dyn Platform>>,
+        handshake_quota: Arc<Quota>,
+    ) -> Self {
         Listeners {
             runtime: Arc::new(ListenerRuntime {
                 transparent,
+                platform,
                 assoc_gate: AssocGate::default(),
                 fd_pressure: Arc::new(FdPressure::new()),
                 handshake_quota,
@@ -397,16 +404,24 @@ impl ListenerRuntime {
     }
 
     fn live(&self, want: &Want, mark: u32, tasks: &Tasks, snapshot: &Arc<Snapshot>) -> Arc<Live> {
+        let shown = match want.service.auth() {
+            Some(&ProxyAuth::ByApp { mixed_port }) if mixed_port != 0 => {
+                Some(SocketAddr::from((Ipv4Addr::LOCALHOST, mixed_port)))
+            }
+            _ => None,
+        };
         let ctx = |name: &Arc<str>| {
             Arc::new(ListenCtx {
                 snapshot: snapshot.clone(),
                 name: name.clone(),
                 special: want.special.clone(),
+                shown,
             })
         };
         let auth = match want.service.auth() {
             None | Some(ProxyAuth::Global) => Auth::Global,
             Some(ProxyAuth::Open) => Auth::Open,
+            Some(ProxyAuth::ByApp { .. }) => Auth::ByApp(self.platform.clone()),
             Some(ProxyAuth::Own(users)) => Authenticator::new(users).map_or(Auth::Open, Auth::Own),
         };
         Arc::new(Live {
@@ -695,6 +710,9 @@ async fn serve_conn(
     if proxy && !live.auth.lan_check().allows(policy, ip) {
         return;
     }
+    if !live.auth.serves(&peer).await {
+        return;
+    }
     configure(&stream, policy.keepalive);
     let creds = Credentials { port: &port, ip };
 
@@ -898,7 +916,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_pending_serve_future_keeps_its_handshake_permit() {
-        let listeners = Listeners::from_parts(None, Arc::new(Quota::new(1)));
+        let listeners = Listeners::from_parts(None, None, Arc::new(Quota::new(1)));
         let tasks = Tasks::current(Default::default(), Default::default());
         let handler = Arc::new(TaggedHandler {
             expected_user: "",
@@ -1655,7 +1673,7 @@ mod tests {
 
     #[tokio::test]
     async fn handshake_admission_quota_caps_concurrent_handshakes_and_readmits_after_release() {
-        let listeners = Listeners::from_parts(None, Arc::new(Quota::new(2)));
+        let listeners = Listeners::from_parts(None, None, Arc::new(Quota::new(2)));
         let tracker = tokio_util::task::TaskTracker::new();
         let stop = CancellationToken::new();
         let tasks = Tasks::current(tracker.clone(), stop.clone());

@@ -31,6 +31,20 @@ pub struct NamedListener {
     pub service: Service,
 }
 
+impl NamedListener {
+    pub fn system_proxy(addr: SocketAddr, mixed_port: u16) -> Self {
+        NamedListener {
+            id: ListenerId::Default("system-proxy"),
+            name: Arc::from(ListenerKind::Mixed.inbound_name()),
+            label: "System".to_owned(),
+            binds: vec![addr],
+            routing_mark: 0,
+            special: None,
+            service: Service::Http(ProxyAuth::ByApp { mixed_port }),
+        }
+    }
+}
+
 /// Who an HTTP or SOCKS listener asks for credentials.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProxyAuth {
@@ -39,6 +53,11 @@ pub enum ProxyAuth {
     Global,
     Open,
     Own(Vec<(String, String)>),
+    /// Nobody, but it serves only a client whose app the platform names: on Android, one inside
+    /// this VPN.
+    ByApp {
+        mixed_port: u16,
+    },
 }
 
 #[derive(Clone)]

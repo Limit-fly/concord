@@ -550,6 +550,7 @@ mod tests {
             snapshot: snapshot.clone(),
             name: Arc::from("test"),
             special: None,
+            shown: None,
         });
         let live = crate::ctx::Live {
             tcp: ctx.clone(),

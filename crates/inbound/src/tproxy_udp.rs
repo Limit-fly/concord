@@ -433,6 +433,7 @@ mod tests {
             snapshot: snapshot.clone(),
             name: Arc::from("tproxy"),
             special: None,
+            shown: None,
         });
         let slot = Arc::new(Slot::new(
             Arc::new(Live {

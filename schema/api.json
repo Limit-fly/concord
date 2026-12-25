@@ -695,7 +695,7 @@
       "kind": "unary",
       "exec": "serial",
       "params": {
-        "$ref": "#/$defs/Empty"
+        "$ref": "#/$defs/EngineStartParams"
       },
       "result": {
         "$ref": "#/$defs/Empty"
@@ -5767,6 +5767,18 @@
         }
       },
       "description": "Options every stream method accepts beside its own parameters."
+    },
+    "EngineStartParams": {
+      "type": "object",
+      "properties": {
+        "systemProxy": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The `127.x.y.z:port`, port 0 excluded, an Android host gave the system as its VPN's\nHTTP proxy, which the engine listens on until it stops. Only apps the platform names\nan owner for are served there, without a login; rules see them on the mixed port."
+        }
+      }
     },
     "TunStartParams": {
       "type": "object",

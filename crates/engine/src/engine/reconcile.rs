@@ -1,13 +1,14 @@
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use concord_common::BoxStream;
 use concord_group::Outbounds;
-use concord_inbound::{ListenSpec, TlsDialer, TlsFuture};
+use concord_inbound::{ListenSpec, NamedListener, TlsDialer, TlsFuture};
 use concord_tls::{TlsConnector, TlsOptions, TrustStore};
 
 use super::tun::TunDevice;
-use super::{Engine, Exclusive, HostCredential};
+use super::{Engine, Exclusive, HostListening};
 use crate::LifeTicket;
 use crate::TunOwner;
 use crate::apply::{Applied, listen_spec};
@@ -94,9 +95,9 @@ impl Engine {
         &self,
         tun: &mut TunDevice,
         applied: &Applied,
-        credential: &HostCredential,
+        host: &HostListening,
     ) {
-        self.hand_over_listeners(applied, credential).await;
+        self.hand_over_listeners(applied, host).await;
         if self.is_running() && self.shared.host.tun == TunOwner::Core {
             self.reconcile_tun(tun, applied).await;
         }
@@ -104,20 +105,24 @@ impl Engine {
 
     /// Moves the proxy listeners to what `applied` asks for, once the host has asked the core to
     /// run: the ports it drops stop admitting before what it admits is in force on the rest.
-    pub(super) async fn hand_over_listeners(&self, applied: &Applied, credential: &HostCredential) {
+    pub(super) async fn hand_over_listeners(&self, applied: &Applied, host: &HostListening) {
         if !self.is_running() {
             return;
         }
         let spec = ListenSpec {
-            host_credential: credential.clone(),
+            host_credential: host.credential.clone(),
             ..listen_spec(&applied.general)
         };
+        let mut named = applied.inbounds.listeners.clone();
+        let mixed_port = applied.general.mixed_port;
+        let entry = host.system_proxy;
+        named.extend(entry.map(|addr| NamedListener::system_proxy(addr, mixed_port)));
         let handler = Arc::new(self.shared.tunnel.clone());
         let errors = self
             .listeners
             .reconcile_with(
                 &spec,
-                applied.inbounds.listeners.clone(),
+                named,
                 handler,
                 applied.inbound_tls.clone(),
                 self.shared.proxy_tasks.tasks(),
@@ -166,7 +171,7 @@ impl Engine {
     /// Refused, with a warning, when the engine is not in a lifetime that admits it.
     pub async fn start_listeners(self: &Arc<Self>) {
         let started = match self.life_ticket() {
-            Ok(ticket) => self.start_listeners_with(ticket).await,
+            Ok(ticket) => self.start_listeners_with(ticket, None).await,
             Err(err) => Err(err),
         };
         if let Err(err) = started {
@@ -174,8 +179,13 @@ impl Engine {
         }
     }
 
-    pub async fn start_listeners_with(self: &Arc<Self>, ticket: LifeTicket) -> Result<(), Failure> {
+    pub async fn start_listeners_with(
+        self: &Arc<Self>,
+        ticket: LifeTicket,
+        system_proxy: Option<SocketAddr>,
+    ) -> Result<(), Failure> {
         let mut state = self.admitted(ticket).await?;
+        state.host.system_proxy = system_proxy;
         let engine = Arc::clone(self);
         self.hand_over(async move {
             engine.start_admitted(&mut state).await;
@@ -200,7 +210,7 @@ impl Engine {
                     .reconcile(concord_mesh::ReconcileGoal::Clear)
                     .await;
             }
-            self.reconcile_listeners(&mut state.tun, applied, &state.host_credential)
+            self.reconcile_listeners(&mut state.tun, applied, &state.host)
                 .await;
             self.sync_watchdog(applied);
         }
@@ -213,22 +223,22 @@ impl Engine {
         let mut state = self.admitted(ticket).await?;
         let engine = Arc::clone(self);
         self.hand_over(async move {
-            engine.stop_admitted(&mut state.tun).await;
+            engine.stop_admitted(&mut state).await;
             drop(state);
             Ok(())
         })
         .await
     }
 
-    /// The caller holds `state`.
-    pub(super) async fn stop_admitted(&self, tun: &mut TunDevice) {
+    pub(super) async fn stop_admitted(&self, state: &mut Exclusive) {
         self.watchdog.stop();
         self.shared.mesh.halt();
         self.set_running(false);
         self.listeners.stop_all(&self.own).await;
+        state.host.system_proxy = None;
         self.status.services.set_listeners(Vec::new());
         if self.shared.host.tun == TunOwner::Core {
-            tun.close().await;
+            state.tun.close().await;
         }
         self.reset_resolver_connections();
         self.route.reset();

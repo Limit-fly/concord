@@ -654,6 +654,7 @@ mod tests {
             snapshot: snapshot.clone(),
             name: Arc::from("http"),
             special: None,
+            shown: None,
         });
         let peer = Peer {
             src: "127.0.0.1:40003".parse().unwrap(),
@@ -713,6 +714,7 @@ mod tests {
             snapshot: snapshot.clone(),
             name: Arc::from("http"),
             special: None,
+            shown: None,
         });
         let peer = Peer {
             src: "127.0.0.1:40000".parse::<SocketAddr>().unwrap(),
@@ -878,6 +880,7 @@ mod tests {
             snapshot: snapshot.clone(),
             name: Arc::from("http"),
             special: None,
+            shown: None,
         });
         let peer = Peer {
             src: "127.0.0.1:40001".parse::<SocketAddr>().unwrap(),
@@ -997,6 +1000,7 @@ mod tests {
             snapshot: snapshot.clone(),
             name: Arc::from("http"),
             special: None,
+            shown: None,
         });
         let peer = Peer {
             src: "127.0.0.1:40002".parse().unwrap(),
@@ -1098,6 +1102,7 @@ mod tests {
             snapshot: crate::ctx::Snapshot::unset(),
             name: Arc::from("http"),
             special: None,
+            shown: None,
         });
         let peer = Peer {
             src: "127.0.0.1:40002".parse::<SocketAddr>().unwrap(),

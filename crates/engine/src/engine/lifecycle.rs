@@ -108,6 +108,7 @@ impl Engine {
         self.mitm.shutdown().await;
         self.route.watch(false);
         self.listeners.stop_all(&self.own).await;
+        state.host.system_proxy = None;
         state.tun.close().await;
         if let Some(stopped) = state.dns_server.take() {
             stopped.stop().await;

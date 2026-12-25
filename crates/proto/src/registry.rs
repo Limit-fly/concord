@@ -188,7 +188,7 @@ macro_rules! with_methods {
             { kind: stream, fun: events_watch, name: "events.watch", exec: Inline, params: $crate::types::EventsWatchParams, result: $crate::types::Empty, event: $crate::types::CoreEvent, policy: Resync, cap: None }
             { kind: stream, fun: engine_state, name: "engine.state", exec: Inline, params: $crate::types::EngineStateParams, result: $crate::types::EngineStatus, event: $crate::types::EngineStatus, policy: Latest, cap: None }
 
-            { kind: unary, fun: engine_start, name: "engine.start", exec: Serial, params: $crate::types::Empty, result: $crate::types::Empty, event: (), policy: None, cap: None }
+            { kind: unary, fun: engine_start, name: "engine.start", exec: Serial, params: $crate::types::EngineStartParams, result: $crate::types::Empty, event: (), policy: None, cap: None }
             { kind: unary, fun: engine_stop, name: "engine.stop", exec: Serial, params: $crate::types::Empty, result: $crate::types::Empty, event: (), policy: None, cap: None }
             { kind: unary, fun: tun_start, name: "tun.start", exec: Serial, params: $crate::types::TunStartParams, result: $crate::types::Empty, event: (), policy: None, cap: None }
             { kind: unary, fun: tun_stop, name: "tun.stop", exec: Serial, params: $crate::types::Empty, result: $crate::types::Empty, event: (), policy: None, cap: None }

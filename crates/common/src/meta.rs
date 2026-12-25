@@ -130,6 +130,8 @@ pub struct InboundInfo {
     pub kind: InboundKind,
     pub name: Arc<str>,
     pub addr: Option<SocketAddr>,
+    /// Where the client connected, when `addr` shows another listener's address.
+    pub arrived: Option<SocketAddr>,
     pub user: Option<Arc<str>>,
     /// The host's own request, as its credential on a proxy listener proved.
     pub host: bool,
@@ -146,6 +148,7 @@ impl InboundInfo {
             kind,
             name: Arc::from(""),
             addr: None,
+            arrived: None,
             user: None,
             host: false,
             user_agent: None,
@@ -228,7 +231,7 @@ impl FlowMeta {
             | InboundKind::ShadowQuic
             | InboundKind::Naive
             | InboundKind::TrustTunnel
-            | InboundKind::Tunnel => self.inbound.addr,
+            | InboundKind::Tunnel => self.inbound.arrived.or(self.inbound.addr),
             InboundKind::Tun | InboundKind::Redir | InboundKind::TProxy => match &self.dst {
                 Address::Socket(addr) => Some(*addr),
                 Address::Domain(..) => None,

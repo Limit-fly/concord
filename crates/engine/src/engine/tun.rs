@@ -302,7 +302,7 @@ impl Engine {
         let stopped = self.own.spawn_to_end_join(async move {
             state.tun.close().await;
             if engine.is_running() {
-                engine.stop_admitted(&mut state.tun).await;
+                engine.stop_admitted(&mut state).await;
             } else {
                 engine.publish_standing();
             }

@@ -789,7 +789,7 @@ async fn a_stopped_controller_returns_only_after_its_sessions_end() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_controller_outlives_an_engine_stop() {
     let rig = Rig::new(false).await;
-    rig.control.engine_start(Empty {}).await.unwrap();
+    rig.control.engine_start(Default::default()).await.unwrap();
     rig.control.engine_stop(Empty {}).await.unwrap();
     assert_eq!(rig.call("GET", "/proxies", None).await.status, 200);
     rig.control.shutdown().await;
@@ -1317,7 +1317,7 @@ async fn plain_get_connections_snapshots_without_subscribing_and_matches_websock
         &format!("mixed-port: {proxy}\nrules:\n  - MATCH,DIRECT\n"),
     )
     .await;
-    rig.control.engine_start(Empty {}).await.unwrap();
+    rig.control.engine_start(Default::default()).await.unwrap();
 
     let empty = rig.call("GET", "/connections", None).await.json();
     assert_eq!(empty["connections"], json!([]));
@@ -1440,7 +1440,7 @@ async fn connections_rest_and_ws_emit_matching_wire_bytes() {
         &format!("mixed-port: {proxy}\nrules:\n  - MATCH,DIRECT\n"),
     )
     .await;
-    rig.control.engine_start(Empty {}).await.unwrap();
+    rig.control.engine_start(Default::default()).await.unwrap();
 
     let empty_reply = rig.call("GET", "/connections", None).await;
     assert_eq!(empty_reply.status, 200);
@@ -1829,7 +1829,7 @@ async fn rules_extra_counts_hits_and_misses_and_patch_disable_toggles_until_relo
            - MATCH,DIRECT\n"
     );
     let rig = Rig::with_profile(true, &profile).await;
-    rig.control.engine_start(Empty {}).await.unwrap();
+    rig.control.engine_start(Default::default()).await.unwrap();
 
     let initial = rig.call("GET", "/rules", None).await.json();
     let r0 = &initial["rules"][0]["extra"];
@@ -1974,7 +1974,7 @@ async fn embedded_controller_allows_patch_rules_disable() {
            - MATCH,DIRECT\n"
     );
     let rig = Rig::with_profile(false, &profile).await;
-    rig.control.engine_start(Empty {}).await.unwrap();
+    rig.control.engine_start(Default::default()).await.unwrap();
 
     let disable = rig
         .call("PATCH", "/rules/disable", Some(json!({ "0": true })))

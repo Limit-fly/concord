@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use concord_api::{Control, ControlService, Delivery, EventStream};
-use concord_proto::types::{CoreInitParams, Empty, LogEntry, LogLevel, LogWatchParams};
+use concord_proto::types::{CoreInitParams, LogEntry, LogLevel, LogWatchParams};
 use concord_proto::{ApiError, ErrorData};
 use futures_util::StreamExt;
 use tokio_util::sync::CancellationToken;
@@ -172,7 +172,7 @@ async fn start(control: &Arc<Control>, options: &Options) -> Result<PathBuf, Str
     point(control, options).map_err(|err| err.to_string())?;
     load(control, options, &home).await?;
     control
-        .engine_start(Empty {})
+        .engine_start(Default::default())
         .await
         .map_err(|err| err.to_string())?;
     Ok(home)
@@ -475,7 +475,7 @@ mod tests {
     }
 
     async fn general(control: &Control) -> concord_proto::types::GeneralState {
-        control.config_general(Empty {}).await.unwrap()
+        control.config_general(Default::default()).await.unwrap()
     }
 
     const RECIPE: &str = "compose:\n  source: {path: source.yaml}\n  patch:\n    \
@@ -625,7 +625,7 @@ mod tests {
             ..Default::default()
         });
         load(&control, &options, dir.path()).await.unwrap();
-        control.engine_start(Empty {}).await.unwrap();
+        control.engine_start(Default::default()).await.unwrap();
 
         let cli_want = concord_engine::WatchdogConfig {
             enabled: true,

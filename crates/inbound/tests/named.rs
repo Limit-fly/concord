@@ -9,18 +9,20 @@ use std::io;
 use std::net::{SocketAddr, TcpListener as StdListener, UdpSocket as StdUdpSocket};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use common::*;
 use concord_common::serve::{
     InboundCx, OnUdp, Protocol, ReloadOutcome, StartedUdp, UdpEndpoint, UdpEndpointService,
     UdpReload, UdpServe,
 };
-use concord_common::{InboundKind, Tasks};
+use concord_common::{FlowKey, InboundKind, ProcessInfo, RawSocket, Tasks};
 use concord_inbound::{
     ListenError, ListenSpec, ListenerId, Listeners, NamedListener, ProxyAuth, Service,
 };
+use concord_platform::{InterfaceInfo, Platform, Protection};
 use concord_test_support::port_to_bind_later;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::sync::watch;
 
@@ -335,4 +337,86 @@ async fn an_endpoint_keeps_its_socket_on_compatible_reload_rebinds_on_change_and
         StdUdpSocket::bind(addr).is_ok(),
         "the UDP port is still held"
     );
+}
+
+/// Names the app of every connection to `0`, and of no other.
+struct Names(Option<SocketAddr>);
+
+#[async_trait::async_trait]
+impl Platform for Names {
+    fn protect(&self, _socket: RawSocket) -> Protection {
+        unreachable!("a listener dials nothing")
+    }
+
+    async fn find_owner(&self, flow: &FlowKey) -> Option<ProcessInfo> {
+        (Some(flow.dst) == self.0).then(|| ProcessInfo {
+            uid: Some(10_231),
+            name: "app".to_owned(),
+            path: String::new(),
+        })
+    }
+
+    fn default_interface(&self) -> Option<InterfaceInfo> {
+        None
+    }
+
+    fn system_dns(&self) -> Option<Vec<SocketAddr>> {
+        None
+    }
+}
+
+const MIXED_PORT: u16 = 7890;
+const HOST_AUTH: &str = "Proxy-Authorization: Basic aDpz\r\n";
+
+async fn system_proxy(listeners: &Listeners, addr: SocketAddr, fake: &Arc<Fake>) {
+    let spec = ListenSpec {
+        authentication: vec![("user".into(), "pass".into())],
+        host_credential: Some(("h".into(), "s".into())),
+        ..Default::default()
+    };
+    let named = vec![NamedListener::system_proxy(addr, MIXED_PORT)];
+    let tasks = Tasks::current(Default::default(), Default::default());
+    let errors = listeners
+        .reconcile_with(&spec, named, fake.clone(), None, tasks)
+        .await;
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
+#[tokio::test]
+async fn the_system_proxy_closes_on_a_client_whose_app_nobody_names() {
+    let platforms = [Listeners::new(), Listeners::native(Arc::new(Names(None)))];
+    for listeners in platforms {
+        let (addr, fake) = (loopback(port_to_bind_later()), Fake::echo());
+        system_proxy(&listeners, addr, &fake).await;
+        let mut client = connect(addr).await;
+        let _ = client
+            .write_all(format!("CONNECT a.test:80 HTTP/1.1\r\n{HOST_AUTH}\r\n").as_bytes())
+            .await;
+        let mut answer = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(5), client.read_to_end(&mut answer))
+            .await
+            .expect("the connection stayed open");
+        assert!(answer.is_empty(), "{answer:?}");
+        assert_eq!(fake.flow_count(), 0);
+    }
+}
+
+#[tokio::test]
+async fn the_system_proxy_serves_an_app_without_a_login_as_the_mixed_port() {
+    let (addr, fake) = (loopback(port_to_bind_later()), Fake::echo());
+    let listeners = Listeners::native(Arc::new(Names(Some(addr))));
+    system_proxy(&listeners, addr, &fake).await;
+    for (index, auth) in ["", HOST_AUTH].into_iter().enumerate() {
+        let mut client = connect(addr).await;
+        client
+            .write_all(format!("CONNECT a.test:80 HTTP/1.1\r\n{auth}\r\n").as_bytes())
+            .await
+            .unwrap();
+        let head = read_until(&mut client, b"\r\n\r\n").await;
+        assert!(head.starts_with(b"HTTP/1.1 200"), "{head:?}");
+        let flow = fake.flow(index);
+        assert_eq!(flow.inbound.addr, Some(loopback(MIXED_PORT)));
+        assert_eq!(flow.arrived_at(), Some(addr));
+        assert_eq!(flow.inbound.host, !auth.is_empty());
+    }
 }

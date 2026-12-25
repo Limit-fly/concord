@@ -375,6 +375,7 @@ mod tests {
             snapshot: snapshot.clone(),
             name: Arc::from("test"),
             special: None,
+            shown: None,
         });
         let slot = Arc::new(Slot::new(
             Arc::new(crate::ctx::Live {
@@ -538,6 +539,7 @@ mod tests {
             snapshot: snapshot.clone(),
             name: Arc::from("test"),
             special: None,
+            shown: None,
         });
         let slot = Arc::new(Slot::new(
             Arc::new(crate::ctx::Live {

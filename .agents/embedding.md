@@ -131,6 +131,13 @@ the higher of its `level` and the profile's `log-level`, unless it sets `ignoreL
 `/logs` does to match mihomo, whose subscribers get every entry. Engine state and the route
 counters are the Core's; the host keeps no shadow copy.
 
+An Android host that names an HTTP proxy in its VPN gives the same address to `engine.start` as `systemProxy`, a
+`127.x.y.z:port` it picked for this run; any other address, or port 0, is refused. The core listens there until
+`engine.stop` or the stop of its TUN, across applies, and saves nothing of it. Each connection is served only when `find_owner` names its app, which on Android means one inside this VPN, and
+is closed unread otherwise; it needs no login, whatever `authentication` holds. Rules, scripts and connections show it
+as one on the mixed port, and a request with the `hostCredential` is the host's there too. An `engine.start` without
+`systemProxy` closes it. An address the core cannot bind is a service fault, and the run goes on without it.
+
 A session admits at most `message::session::MAX_INFLIGHT` requests at a time, each from its arrival until its final
 answer is queued or its stream ends, and the parameters its admitted requests still hold may add up to one message
 (`limits.maxMessage` in the `core.hello` answer). A request past either is answered at once with `unavailable`

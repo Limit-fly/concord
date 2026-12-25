@@ -52,7 +52,7 @@ async fn stop_releases_the_last_route_subscription_and_allows_rejoining() {
     let control = Control::new(engine, bus.clone(), ControlOptions::default());
     let home = tempfile::tempdir().unwrap();
     init(&control, home.path()).await;
-    control.engine_start(Empty {}).await.unwrap();
+    control.engine_start(Default::default()).await.unwrap();
     let subscription = control
         .route_watch(RouteWatchParams::default())
         .await
@@ -72,7 +72,7 @@ async fn stop_releases_the_last_route_subscription_and_allows_rejoining() {
         .unwrap();
     let stopped = again.snapshot.unwrap();
     assert!(!stopped.running);
-    control.engine_start(Empty {}).await.unwrap();
+    control.engine_start(Default::default()).await.unwrap();
     let Some(Some(Delivery::Event { data, .. })) = again.events.next().now_or_never() else {
         panic!("missing restart");
     };

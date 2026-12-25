@@ -253,7 +253,7 @@ async fn a_reload_publishes_its_new_secret_before_the_old_fake_ip_saver_writes()
         .reload_profile_as(Origin::Host, Reload::Started)
         .await
         .unwrap();
-    control.engine_start(Empty {}).await.unwrap();
+    control.engine_start(Default::default()).await.unwrap();
     ask_one_name(dns);
     let cache = home.path().join("fake-ip.cache");
     assert!(

@@ -1,3 +1,5 @@
+use std::net::{SocketAddr, SocketAddrV4};
+
 use concord_engine::LifeTicket;
 use concord_proto::ApiError;
 use concord_proto::types::*;
@@ -148,11 +150,12 @@ impl Control {
         Ok(Subscription::new(Some(snapshot), events.boxed()))
     }
 
-    pub(super) async fn engine_start(&self, _params: Empty) -> Result<Empty, ApiError> {
+    pub(super) async fn engine_start(&self, params: EngineStartParams) -> Result<Empty, ApiError> {
         let ticket = self.life_ticket()?;
         self.require_initialized()?;
+        let system_proxy = params.system_proxy.as_deref().map(loopback).transpose()?;
         self.engine
-            .start_listeners_with(ticket)
+            .start_listeners_with(ticket, system_proxy)
             .await
             .map_err(core_error)?;
         Ok(Empty {})
@@ -167,4 +170,11 @@ impl Control {
             .map_err(core_error)?;
         Ok(Empty {})
     }
+}
+
+fn loopback(address: &str) -> Result<SocketAddr, ApiError> {
+    let address = address.parse::<SocketAddrV4>().ok();
+    let address = address.filter(|address| address.ip().is_loopback() && address.port() != 0);
+    let address = address.map(SocketAddr::V4);
+    address.ok_or_else(|| ApiError::invalid_field("systemProxy", "not a 127.x.y.z:port"))
 }

@@ -167,7 +167,7 @@ fn rejected(error: &ApiError) -> bool {
 async fn a_rejected_profile_is_rejected_with_a_fallback_and_the_core_keeps_running() {
     let rig = Rig::new().await;
     rig.write_config("rules:\n  - NOT-A-RULE,x,DIRECT\n");
-    rig.control.engine_start(Empty::default()).await.unwrap();
+    rig.control.engine_start(Default::default()).await.unwrap();
 
     let error = rig.apply().await.unwrap_err();
 
@@ -218,7 +218,7 @@ async fn a_rejected_profile_is_rejected_with_a_fallback_and_the_core_keeps_runni
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn config_general_is_not_fell_back_before_first_apply_or_after_valid_apply() {
     let rig = Rig::new().await;
-    rig.control.engine_start(Empty::default()).await.unwrap();
+    rig.control.engine_start(Default::default()).await.unwrap();
 
     let before = rig
         .control
@@ -818,7 +818,7 @@ async fn engine_start_opens_the_port_and_an_apply_alone_does_not() {
             .is_err()
     );
 
-    rig.control.engine_start(Empty::default()).await.unwrap();
+    rig.control.engine_start(Default::default()).await.unwrap();
     assert!(
         TcpStream::connect((Ipv4Addr::LOCALHOST, port))
             .await
@@ -826,6 +826,23 @@ async fn engine_start_opens_the_port_and_an_apply_alone_does_not() {
     );
 
     rig.control.engine_stop(Empty::default()).await.unwrap();
+    rig.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_refuses_a_system_proxy_other_machines_could_reach() {
+    let rig = Rig::new().await;
+    for address in ["0.0.0.0:1", "192.0.2.1:7890", "127.0.0.1:0"] {
+        let params = EngineStartParams {
+            system_proxy: Some(address.to_owned()),
+        };
+        let error = rig.control.engine_start(params).await.unwrap_err();
+        assert!(
+            matches!(error.data, ErrorData::InvalidParams { .. }),
+            "{address}: {error:?}"
+        );
+        assert!(!rig.engine.is_running(), "{address}");
+    }
     rig.finish().await;
 }
 
@@ -845,7 +862,7 @@ async fn a_port_that_cannot_be_bound_is_a_fault_in_the_engine_state_until_it_bin
         .unwrap();
     assert!(watch.snapshot.unwrap().faults.is_empty());
 
-    rig.control.engine_start(Empty::default()).await.unwrap();
+    rig.control.engine_start(Default::default()).await.unwrap();
     let status = next(&mut watch.events).await;
     assert_eq!(status.state, EngineState::Running);
     let [fault] = status.faults.as_slice() else {
@@ -877,7 +894,7 @@ async fn the_engine_state_names_the_profile_listener_that_cannot_be_bound() {
         "listeners:\n  - {{name: busy, type: socks, listen: 127.0.0.1, port: {port}}}\nrules:\n  - MATCH,DIRECT\n"
     ));
     rig.apply().await.unwrap();
-    rig.control.engine_start(Empty::default()).await.unwrap();
+    rig.control.engine_start(Default::default()).await.unwrap();
     let watch = rig
         .control
         .engine_state(EngineStateParams::default())
@@ -921,7 +938,7 @@ async fn the_engine_state_stream_reports_each_step_the_core_takes() {
     std::fs::write(dir.path().join("config.yaml"), "rules:\n  - MATCH,DIRECT\n").unwrap();
     control.config_apply(whole(dir.path())).await.unwrap();
     assert_eq!(next(&mut watch.events).await.state, EngineState::Configured);
-    control.engine_start(Empty::default()).await.unwrap();
+    control.engine_start(Default::default()).await.unwrap();
     assert_eq!(next(&mut watch.events).await.state, EngineState::Running);
     control.engine_stop(Empty::default()).await.unwrap();
     assert_eq!(next(&mut watch.events).await.state, EngineState::Configured);
@@ -1282,7 +1299,7 @@ async fn an_apply_hands_the_host_settings_to_a_core_nobody_patched() {
     })
     .await
     .unwrap();
-    rig.control.engine_start(Empty::default()).await.unwrap();
+    rig.control.engine_start(Default::default()).await.unwrap();
 
     let settings = rig.control.external_controller().borrow().clone();
     assert_eq!(
@@ -1556,7 +1573,7 @@ async fn a_changes_only_traffic_stream_is_quiet_when_idle_and_sends_the_return_t
     let proxy = port_to_bind_later();
     rig.write_config(&format!("mixed-port: {proxy}\nrules:\n  - MATCH,DIRECT\n"));
     rig.apply().await.unwrap();
-    rig.control.engine_start(Empty::default()).await.unwrap();
+    rig.control.engine_start(Default::default()).await.unwrap();
     let target_port = echo_target().await;
     let mut stream = through_the_proxy(proxy, target_port).await;
     let quiet = Duration::from_millis(450);
@@ -1642,7 +1659,7 @@ async fn connections_arrive_as_a_snapshot_then_opens_counters_and_closes() {
     let proxy = port_to_bind_later();
     rig.write_config(&format!("mixed-port: {proxy}\nrules:\n  - MATCH,DIRECT\n"));
     rig.apply().await.unwrap();
-    rig.control.engine_start(Empty::default()).await.unwrap();
+    rig.control.engine_start(Default::default()).await.unwrap();
     let target_port = echo_target().await;
 
     let mut first = through_the_proxy(proxy, target_port).await;
@@ -1735,7 +1752,7 @@ async fn each_interface_update_closes_even_flows_reopened_after_the_previous_res
     let proxy = port_to_bind_later();
     rig.write_config(&format!("mixed-port: {proxy}\nrules:\n  - MATCH,DIRECT\n"));
     rig.apply().await.unwrap();
-    rig.control.engine_start(Empty::default()).await.unwrap();
+    rig.control.engine_start(Default::default()).await.unwrap();
     let target = echo_target().await;
     let update = |params| {
         rig.control
@@ -1774,7 +1791,7 @@ async fn connection_close_preserves_empty_unknown_duplicate_and_all_precedence()
     let proxy = port_to_bind_later();
     rig.write_config(&format!("mixed-port: {proxy}\nrules:\n  - MATCH,DIRECT\n"));
     rig.apply().await.unwrap();
-    rig.control.engine_start(Empty::default()).await.unwrap();
+    rig.control.engine_start(Default::default()).await.unwrap();
     let target_port = echo_target().await;
     let mut watch = rig
         .control
@@ -1858,7 +1875,7 @@ async fn a_closed_connection_brings_its_final_totals_to_a_watch_without_counters
     let proxy = port_to_bind_later();
     rig.write_config(&format!("mixed-port: {proxy}\nrules:\n  - MATCH,DIRECT\n"));
     rig.apply().await.unwrap();
-    rig.control.engine_start(Empty::default()).await.unwrap();
+    rig.control.engine_start(Default::default()).await.unwrap();
     let target_port = echo_target().await;
     let mut watch = rig
         .control
@@ -1906,7 +1923,7 @@ async fn mixed_counter_and_non_counter_watchers_preserve_periodic_and_final_tota
     let proxy = port_to_bind_later();
     rig.write_config(&format!("mixed-port: {proxy}\nrules:\n  - MATCH,DIRECT\n"));
     rig.apply().await.unwrap();
-    rig.control.engine_start(Empty::default()).await.unwrap();
+    rig.control.engine_start(Default::default()).await.unwrap();
     let target_port = echo_target().await;
 
     let mut plain = rig
@@ -2006,7 +2023,7 @@ async fn a_watch_with_counters_hears_none_for_a_connection_after_its_close() {
     let proxy = port_to_bind_later();
     rig.write_config(&format!("mixed-port: {proxy}\nrules:\n  - MATCH,DIRECT\n"));
     rig.apply().await.unwrap();
-    rig.control.engine_start(Empty::default()).await.unwrap();
+    rig.control.engine_start(Default::default()).await.unwrap();
     let target_port = echo_target().await;
     let mut watch = rig
         .control
@@ -2054,7 +2071,7 @@ async fn a_failed_dial_is_watched_as_a_connection_that_opens_and_closes_with_why
     let proxy = port_to_bind_later();
     rig.write_config(&format!("mixed-port: {proxy}\nrules:\n  - MATCH,DIRECT\n"));
     rig.apply().await.unwrap();
-    rig.control.engine_start(Empty::default()).await.unwrap();
+    rig.control.engine_start(Default::default()).await.unwrap();
     let mut watch = rig
         .control
         .connection_watch(ConnectionWatchParams::default())
@@ -2109,7 +2126,7 @@ async fn a_closed_connection_says_which_side_ended_it_or_that_the_core_did() {
     let proxy = port_to_bind_later();
     rig.write_config(&format!("mixed-port: {proxy}\nrules:\n  - MATCH,DIRECT\n"));
     rig.apply().await.unwrap();
-    rig.control.engine_start(Empty::default()).await.unwrap();
+    rig.control.engine_start(Default::default()).await.unwrap();
     let mut watch = rig
         .control
         .connection_watch(ConnectionWatchParams::default())
@@ -2312,7 +2329,7 @@ async fn a_connection_says_when_each_step_of_setting_it_up_happened() {
         "mixed-port: {proxy}\ndns:\n  enable: true\n  enhanced-mode: redir-host\n  nameserver:\n    - 127.0.0.1:{dns_port}\nrules:\n  - DOMAIN,dial.test,DIRECT\n  - IP-CIDR,192.0.2.0/24,REJECT\n  - MATCH,DIRECT\n"
     ));
     rig.apply().await.unwrap();
-    rig.control.engine_start(Empty::default()).await.unwrap();
+    rig.control.engine_start(Default::default()).await.unwrap();
     let mut watch = rig
         .control
         .connection_watch(ConnectionWatchParams::default())
@@ -2396,7 +2413,7 @@ async fn a_connection_names_the_dns_queries_that_gave_out_its_address() {
         "mixed-port: {proxy}\ndns:\n  enable: true\n  listen: 127.0.0.1:{listen}\n  enhanced-mode: redir-host\n  nameserver:\n    - 127.0.0.1:{dns_port}\nrules:\n  - DOMAIN,dial.test,DIRECT\n  - IP-CIDR,198.51.100.0/24,REJECT\n  - MATCH,DIRECT\n"
     ));
     rig.apply().await.unwrap();
-    rig.control.engine_start(Empty::default()).await.unwrap();
+    rig.control.engine_start(Default::default()).await.unwrap();
     let mut queries = rig
         .control
         .dns_watch(DnsWatchParams::default())
@@ -2482,7 +2499,7 @@ async fn a_udp_flow_names_the_dns_queries_its_direct_dial_made() {
         "mixed-port: {proxy}\ndns:\n  enable: true\n  nameserver:\n    - 127.0.0.1:{dns_port}\nrules:\n  - DOMAIN,udp.test,DIRECT\n  - MATCH,DIRECT\n"
     ));
     rig.apply().await.unwrap();
-    rig.control.engine_start(Empty::default()).await.unwrap();
+    rig.control.engine_start(Default::default()).await.unwrap();
     let mut queries = rig
         .control
         .dns_watch(DnsWatchParams::default())
@@ -2551,7 +2568,7 @@ async fn a_connection_names_the_position_of_the_rule_that_decided_it() {
         "mixed-port: {proxy}\nrules:\n  - DOMAIN,never.test,REJECT\n  - DST-PORT,{by_port},DIRECT\n  - MATCH,DIRECT\n"
     ));
     rig.apply().await.unwrap();
-    rig.control.engine_start(Empty::default()).await.unwrap();
+    rig.control.engine_start(Default::default()).await.unwrap();
     let mut watch = rig
         .control
         .connection_watch(ConnectionWatchParams::default())
@@ -2610,7 +2627,7 @@ async fn a_smart_redial_that_fails_through_every_member_is_watched_as_one_failur
         free_port()
     ));
     rig.apply().await.unwrap();
-    rig.control.engine_start(Empty::default()).await.unwrap();
+    rig.control.engine_start(Default::default()).await.unwrap();
     let mut watch = rig
         .control
         .connection_watch(ConnectionWatchParams::default())
@@ -2767,7 +2784,7 @@ async fn after_a_shutdown_a_started_core_serves_its_port_and_finishes_a_delay_ru
     let echo = concord_test_support::tcp_echo().await;
     rig.write_config(&format!("mixed-port: {port}\nrules:\n  - MATCH,DIRECT\n"));
     rig.apply().await.unwrap();
-    rig.control.engine_start(Empty::default()).await.unwrap();
+    rig.control.engine_start(Default::default()).await.unwrap();
     rig.engine.shutdown().await;
 
     rig.control
@@ -2778,7 +2795,7 @@ async fn after_a_shutdown_a_started_core_serves_its_port_and_finishes_a_delay_ru
         .await
         .unwrap();
     rig.apply().await.unwrap();
-    rig.control.engine_start(Empty::default()).await.unwrap();
+    rig.control.engine_start(Default::default()).await.unwrap();
     let mut stream = through_the_proxy(port, echo.port()).await;
     stream.write_all(b"again").await.unwrap();
     let mut echoed = [0u8; 5];
@@ -2974,7 +2991,7 @@ async fn failed_fd_replacements_clear_the_old_tun_fault_in_events_and_new_snapsh
     let rig = Rig::new().await;
     rig.write_config("rules:\n  - MATCH,DIRECT\n");
     rig.apply().await.unwrap();
-    rig.control.engine_start(Empty {}).await.unwrap();
+    rig.control.engine_start(Default::default()).await.unwrap();
     let start = |fd, address: &str| TunStartParams {
         source: TunSource::Inherited {
             handle: rig.control.adopted_fds().adopt(fd),
@@ -3384,7 +3401,7 @@ async fn a_shutdown_whose_caller_goes_away_still_tears_down_before_core_init() {
         "mixed-port: {port}\nbind-address: 127.0.0.1\nrules:\n  - MATCH,DIRECT\n"
     ));
     rig.apply().await.unwrap();
-    rig.control.engine_start(Empty::default()).await.unwrap();
+    rig.control.engine_start(Default::default()).await.unwrap();
     assert!(
         std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_err(),
         "mixed-port listener must be bound after engine_start"
@@ -3432,7 +3449,7 @@ async fn a_start_whose_request_goes_away_still_reaches_the_state_stream() {
         .unwrap();
     assert_eq!(watch.snapshot.unwrap().state, EngineState::Configured);
 
-    let mut start = Box::pin(rig.control.engine_start(Empty::default()));
+    let mut start = Box::pin(rig.control.engine_start(Default::default()));
     let first_poll = std::future::poll_fn(|cx| {
         std::task::Poll::Ready(std::future::Future::poll(start.as_mut(), cx))
     })

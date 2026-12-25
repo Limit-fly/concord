@@ -373,7 +373,7 @@ async fn tproxy_takes_the_accepted_local_address_as_the_destination() {
 
 #[tokio::test]
 async fn the_native_redir_listener_binds() {
-    let listeners = Listeners::native();
+    let listeners = Listeners::native(Arc::new(concord_platform::NativePlatform::new()));
     let spec = ListenSpec {
         redir_port: Some(0),
         ..Default::default()

@@ -132,14 +132,12 @@ impl Saved {
         *steps.accepted = setup.target;
         engine.watchdog.start(steps.watchdog);
         if let Some(line) = &setup.host_credential {
-            state.host_credential = concord_inbound::parse_credential(line);
+            state.host.credential = concord_inbound::parse_credential(line);
         }
         let applied = state.applied.as_ref().expect("applied installed in commit");
         // Before the announcement, after which a credential or port it drops admits no one.
         engine.shared.tunnel.set_status(TunnelStatus::Running);
-        engine
-            .hand_over_listeners(applied, &state.host_credential)
-            .await;
+        engine.hand_over_listeners(applied, &state.host).await;
         if let Some(on_committed) = setup.on_committed {
             on_committed(Outcome::Installed {
                 general: &applied.general,

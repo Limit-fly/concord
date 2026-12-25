@@ -160,6 +160,35 @@ async fn an_inherited_start_with_a_usable_device_holds_it_until_the_vpn_stops() 
     engine.shutdown().await;
 }
 
+#[tokio::test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "needs root in a network namespace of its own; creates a TUN interface"
+)]
+async fn a_vpn_started_anew_does_not_listen_for_the_system_proxy_of_the_last() {
+    loopback_up();
+    let (engine, _home) = android_initialized("rules:\n  - MATCH,DIRECT\n").await;
+    engine.setup(setup_request()).await.unwrap();
+    let port = port_to_bind_later();
+    let ticket = engine.life_ticket().unwrap();
+    let entry = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    engine
+        .start_listeners_with(ticket, Some(entry))
+        .await
+        .unwrap();
+    assert!(accepts(port).await);
+    engine.stop_vpn_tun().await;
+
+    let (device, _held) = adoptable().unwrap();
+    engine
+        .start_inherited_tun(device, inherited())
+        .await
+        .unwrap();
+    assert!(engine.is_running());
+    assert!(!accepts(port).await);
+    engine.shutdown().await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn shutdown_and_a_vpn_stop_wait_for_a_start_held_in_the_slot() {
     for shutdown in [false, true] {
@@ -313,7 +342,7 @@ async fn an_inherited_start_publishes_after_its_caller_leaves_even_on_replacemen
 async fn a_vpn_stop_whose_caller_leaves_still_stops_the_engine() {
     let (engine, port, _home, old, gate) = set_up_with_held_close().await;
     let ticket = engine.life_ticket().unwrap();
-    engine.start_listeners_with(ticket).await.unwrap();
+    engine.start_listeners_with(ticket, None).await.unwrap();
     assert!(accepts(port).await);
     tokio::select! {
         biased;
@@ -354,7 +383,7 @@ async fn a_panic_in_a_handed_over_inherited_start_reaches_its_caller() {
 async fn a_panic_in_a_handed_over_vpn_stop_reaches_its_caller() {
     let (engine, _home) = android_with(Arc::new(PanicsOnRoute), "").await;
     let ticket = engine.life_ticket().unwrap();
-    engine.start_listeners_with(ticket).await.unwrap();
+    engine.start_listeners_with(ticket, None).await.unwrap();
     engine.watch_route(true);
     let caller = tokio::spawn({
         let engine = Arc::clone(&engine);
