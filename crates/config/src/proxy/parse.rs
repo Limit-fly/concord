@@ -24,6 +24,7 @@ use serde_json::Value;
 
 use super::types::*;
 use crate::Map;
+use crate::congestion::congestion_controller;
 use crate::error::{ConfigError, Result};
 use crate::host_settings::HostSettings;
 use crate::lenient::Fields;
@@ -478,7 +479,7 @@ fn parse_tuic(f: &mut Fields<'_>, caps: &Capabilities) -> R<TuicOpts> {
         tls,
         request_timeout: f.loose("request-timeout", 0)?,
         udp_relay_mode: f.string("udp-relay-mode")?,
-        congestion_controller: f.string("congestion-controller")?,
+        congestion_controller: congestion_controller(f)?,
         disable_sni: f.boolean("disable-sni")?,
         max_udp_relay_packet_size: f.loose("max-udp-relay-packet-size", 0)?,
         fast_open: f.boolean("fast-open")?,

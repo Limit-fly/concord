@@ -3,6 +3,7 @@
 pub mod base;
 pub mod builtin;
 pub mod compose;
+pub mod congestion;
 pub mod crypt;
 pub mod dns;
 pub mod domain;

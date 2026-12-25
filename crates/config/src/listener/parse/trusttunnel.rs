@@ -2,6 +2,7 @@ use indexmap::IndexMap;
 
 use super::quic::quic_ech_refusal;
 use super::{R, server_tls, skip, user_list};
+use crate::congestion::congestion_controller;
 use crate::lenient::Fields;
 use crate::listener::{Networks, TrustTunnelServer};
 
@@ -14,9 +15,13 @@ pub(super) fn trusttunnel_server(f: &mut Fields<'_>) -> R<TrustTunnelServer> {
         if name.contains(':') {
             let why = format!("username {name:?} has a colon, which ends a Basic username");
             f.note_skipped("users", &why);
-        } else {
-            users.insert(name, password);
+            continue;
         }
+        if users.contains_key(&name) {
+            let why = format!("username {name:?} is listed again; its last password is used");
+            f.note_skipped("users", &why);
+        }
+        users.insert(name, password);
     }
     let missing = f.string("certificate")?.is_empty() || f.string("private-key")?.is_empty();
     let tls = if missing { None } else { server_tls(f)? };
@@ -24,15 +29,20 @@ pub(super) fn trusttunnel_server(f: &mut Fields<'_>) -> R<TrustTunnelServer> {
         return skip("disallow using TrustTunnel without certificates config");
     };
     let named = f.strings("network")?;
-    let has = |network: &str| {
-        named
-            .iter()
-            .any(|name| name.to_ascii_lowercase().starts_with(network))
+    let mut networks = Networks {
+        tcp: named.is_empty(),
+        udp: false,
     };
-    let networks = Networks {
-        tcp: named.is_empty() || has("tcp"),
-        udp: has("udp"),
-    };
+    for name in &named {
+        let lower = name.to_ascii_lowercase();
+        if lower.starts_with("tcp") {
+            networks.tcp = true;
+        } else if lower.starts_with("udp") {
+            networks.udp = true;
+        } else {
+            f.note_skipped("network", &format!("unknown network type {name}"));
+        }
+    }
     if networks == Networks::default() {
         return skip(format!("network names neither tcp nor udp: {named:?}"));
     }
@@ -45,7 +55,7 @@ pub(super) fn trusttunnel_server(f: &mut Fields<'_>) -> R<TrustTunnelServer> {
         users,
         tls,
         networks,
-        congestion: f.string("congestion-controller")?,
+        congestion: congestion_controller(f)?,
         cwnd: f.loose("cwnd", 0)?,
         bbr_profile: f.string("bbr-profile")?,
     })

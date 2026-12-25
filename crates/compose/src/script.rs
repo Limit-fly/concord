@@ -100,12 +100,16 @@ fn run(
         })?;
         let result: Value<'_> = entry.call((parsed,)).catch(&ctx).map_err(explain)?;
         let result = match result.as_promise() {
-            Some(promise) => settle(promise).catch(&ctx).map_err(|error| match error {
-                CaughtError::Error(rquickjs::Error::WouldBlock) => {
-                    ConfigError::new(format!("{ENTRY}() returned a Promise that did not settle"))
-                }
-                other => explain(other),
-            })?,
+            Some(promise) => {
+                settle(promise, deadline)
+                    .catch(&ctx)
+                    .map_err(|error| match error {
+                        CaughtError::Error(rquickjs::Error::WouldBlock) => ConfigError::new(
+                            format!("{ENTRY}() returned a Promise that did not settle"),
+                        ),
+                        other => explain(other),
+                    })?
+            }
             None => result,
         };
         if result.is_undefined() || result.is_null() {
@@ -136,8 +140,9 @@ fn run(
     })
 }
 
-/// A job that throws fails the run only when `promise` never settles.
-fn settle<'js>(promise: &Promise<'js>) -> rquickjs::Result<Value<'js>> {
+/// A job that throws fails the run only when `promise` never settles, or when `deadline` stopped
+/// it: the jobs still queued would each be stopped in turn, and may queue more.
+fn settle<'js>(promise: &Promise<'js>, deadline: Instant) -> rquickjs::Result<Value<'js>> {
     let ctx = promise.ctx();
     let mut failed = None;
     loop {
@@ -146,6 +151,9 @@ fn settle<'js>(promise: &Promise<'js>) -> rquickjs::Result<Value<'js>> {
                 let thrown = ctx.catch();
                 if let Some(settled) = promise.result() {
                     return settled;
+                }
+                if Instant::now() >= deadline {
+                    return Err(ctx.throw(thrown));
                 }
                 failed.get_or_insert(thrown);
             }

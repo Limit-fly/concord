@@ -2,6 +2,7 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use concord_config::congestion;
 use concord_config::proxy::MasqueOpts;
 use concord_netstack::Congestion;
 use concord_quic::ObfsSpec;
@@ -176,13 +177,13 @@ fn transport(opts: &MasqueOpts) -> quinn::TransportConfig {
         .keep_alive_interval(Some(KEEP_ALIVE));
     concord_quic::configure_datagrams(&mut transport, DATAGRAM_FRAME);
     let cwnd = concord_quic::or_default(opts.cwnd, concord_quic::DEFAULT_CWND);
-    match opts.congestion_controller.as_str() {
-        "new_reno" => {
+    match congestion::Congestion::parse(&opts.congestion_controller) {
+        Some(congestion::Congestion::NewReno) => {
             let mut reno = quinn::congestion::NewRenoConfig::default();
             reno.initial_window(INITIAL_WINDOW);
             transport.congestion_controller_factory(Arc::new(reno));
         }
-        "bbr" | "bbr_meta_v1" | "bbr_meta_v2" => {
+        Some(congestion::Congestion::Bbr) => {
             transport.congestion_controller_factory(concord_quic::bbr_factory(
                 concord_quic::BbrProfile::parse(&opts.bbr_profile),
                 cwnd * if opts.congestion_controller == "bbr_meta_v1" {
@@ -192,7 +193,7 @@ fn transport(opts: &MasqueOpts) -> quinn::TransportConfig {
                 },
             ));
         }
-        _ => {}
+        Some(congestion::Congestion::Cubic) | None => {}
     }
     transport
 }

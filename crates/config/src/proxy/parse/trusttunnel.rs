@@ -21,7 +21,7 @@ pub(super) fn parse(f: &mut Fields<'_>, caps: &Capabilities) -> R<TrustTunnelOpt
         tls,
         health_check: f.boolean("health-check")?,
         quic,
-        congestion_controller: f.string("congestion-controller")?,
+        congestion_controller: congestion_controller(f)?,
         cwnd: f.loose("cwnd", 0)?,
         bbr_profile: f.string("bbr-profile")?,
         max_connections: f.loose("max-connections", 0)?,

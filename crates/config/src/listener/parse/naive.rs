@@ -1,5 +1,6 @@
 use super::super::tunnel::parse_networks;
 use super::{R, server_tls, skip, user_list};
+use crate::congestion::congestion_controller;
 use crate::error::ConfigError;
 use crate::lenient::Fields;
 use crate::listener::{Binds, ClientAuth, NaiveServer, TcpTls};
@@ -11,8 +12,6 @@ const CLIENT_AUTH: [&str; 4] = [
     "verify-if-given",
     "require-and-verify",
 ];
-
-const CONGESTION: [&str; 5] = ["cubic", "new_reno", "bbr", "bbr_meta_v1", "bbr_meta_v2"];
 
 /// mihomo refuses here what its other listeners let pass (`listener/naive/server.go:55-121`):
 /// half a certificate pair, an unknown client-auth type and a verification without a CA.
@@ -79,15 +78,11 @@ pub(super) fn naive_server(f: &mut Fields<'_>, binds: &Binds) -> R<NaiveServer> 
         }
         _ => {}
     }
-    let congestion = f.string("congestion-controller")?;
-    if !congestion.is_empty() && !CONGESTION.contains(&congestion.as_str()) {
-        f.note_skipped("congestion-controller", "unknown name; Cubic is used");
-    }
     Ok(NaiveServer {
         users,
         tls,
         networks,
-        congestion,
+        congestion: congestion_controller(f)?,
         cwnd: f.loose("cwnd", 0)?,
         bbr_profile: f.string("bbr-profile")?,
     })

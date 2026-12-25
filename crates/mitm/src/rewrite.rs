@@ -34,10 +34,10 @@ pub(crate) struct BoundedText<'a> {
 }
 
 impl<'a> BoundedText<'a> {
-    pub(crate) fn new(initial: usize, max: usize, mut lease: Charge<'a>) -> Result<Self, ()> {
+    pub(crate) fn new(initial: usize, max: usize, mut lease: Charge<'a>) -> Result<Self, Shortage> {
         let initial = initial.min(max);
         if initial > 0 && !lease.ensure(initial) {
-            return Err(());
+            return Err(Shortage::Bodies);
         }
         Ok(Self {
             buf: Vec::with_capacity(initial),
@@ -55,28 +55,28 @@ impl<'a> BoundedText<'a> {
         }
     }
 
-    pub(crate) fn ensure_extra(&mut self, extra: usize) -> Result<(), ()> {
-        let next = self.buf.len().checked_add(extra).ok_or(())?;
+    pub(crate) fn ensure_extra(&mut self, extra: usize) -> Result<(), Shortage> {
+        let next = self.buf.len().checked_add(extra).ok_or(Shortage::Size)?;
         if next > self.max {
-            return Err(());
+            return Err(Shortage::Size);
         }
         if next > self.buf.capacity()
             && !reserve_charged(&mut self.buf, next, self.max, |target| {
                 self.lease.as_mut().is_none_or(|lease| lease.ensure(target))
             })
         {
-            return Err(());
+            return Err(Shortage::Bodies);
         }
         Ok(())
     }
 
-    pub(crate) fn push_str(&mut self, text: &str) -> Result<(), ()> {
+    pub(crate) fn push_str(&mut self, text: &str) -> Result<(), Shortage> {
         self.ensure_extra(text.len())?;
         self.buf.extend_from_slice(text.as_bytes());
         Ok(())
     }
 
-    pub(crate) fn push(&mut self, ch: char) -> Result<(), ()> {
+    pub(crate) fn push(&mut self, ch: char) -> Result<(), Shortage> {
         let mut encoded = [0u8; 4];
         self.push_str(ch.encode_utf8(&mut encoded))
     }
@@ -86,16 +86,9 @@ impl<'a> BoundedText<'a> {
     }
 }
 
-impl std::fmt::Write for BoundedText<'_> {
-    fn write_str(&mut self, s: &str) -> std::fmt::Result {
-        self.push_str(s).map_err(|()| std::fmt::Error)
-    }
-}
-
 pub(crate) enum RewriteOutcome {
     Unchanged(Content),
     Rewritten(Bytes),
-    Overflow,
 }
 
 /// Runs every rule over `content` under `lease`, which comes back with what the run took.
@@ -104,7 +97,7 @@ pub(crate) fn apply_rules(
     rules: &[Arc<BodyRewrite>],
     max_bytes: usize,
     mut lease: BodyLease,
-) -> (RewriteOutcome, BodyLease) {
+) -> Result<(RewriteOutcome, BodyLease), Shortage> {
     enum Input {
         Original(Content),
         Rewritten(String),
@@ -133,13 +126,14 @@ pub(crate) fn apply_rules(
         match rule.apply(text, max_bytes, charge) {
             RuleRewrite::Unchanged => {}
             RuleRewrite::Rewritten(next) => input = Input::Rewritten(next),
-            RuleRewrite::Overflow => return (RewriteOutcome::Overflow, lease),
+            RuleRewrite::Overflow(why) => return Err(why),
         }
     }
-    match input {
-        Input::Rewritten(out) => (RewriteOutcome::Rewritten(Bytes::from(out)), lease),
-        Input::Original(content) => (RewriteOutcome::Unchanged(content), lease),
-    }
+    let outcome = match input {
+        Input::Rewritten(out) => RewriteOutcome::Rewritten(Bytes::from(out)),
+        Input::Original(content) => RewriteOutcome::Unchanged(content),
+    };
+    Ok((outcome, lease))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -237,10 +231,10 @@ pub(crate) async fn rewrite_body(
             };
             Ok(Rewrite::Kept)
         }
-        undone => {
+        Err(why) => {
             let replay = ResumedBody::from_buffered(wire, lease, trailers, length);
             body.state = BodyState::Sealed(replay);
-            Ok(Rewrite::Undone(undone.err().unwrap_or(Shortage::Size)))
+            Ok(Rewrite::Undone(why))
         }
     }
 }
@@ -300,7 +294,7 @@ pub(crate) async fn run_work_off_runtime(
             .map(|r| r.map_err(|err| format!("a body rewrite failed: {err}")))
     };
     match result {
-        Ok(Ok(done)) => Ok(done),
+        Ok(Ok(done)) => done,
         Ok(Err(msg)) => {
             tracing::warn!("[MITM] {msg}");
             Err(Shortage::Failed)

@@ -109,12 +109,14 @@ finished the handshake within `concord_ipc::HANDSHAKE_TIMEOUT` is closed. A core
 is part of ending the core, the next tunnel is a new extension process, and a `concord_listen` after
 `concord_listen_stop` is refused.
 
-An app that also runs a core of its own over the extension's home shares its MITM CA, under two rules:
+An app that also runs a core of its own over the extension's home shares its MITM files, under three rules:
 
-- Only one of the two cores generates it; no lock between them stops the other.
+- Only one of the two cores generates the CA; no lock between them stops the other.
 - Once `mitm.generateCertificate` has returned, and not before, the host asks the other core for `mitm.certificate`,
   which reads the files again. Asked while they are being written, that core drops the CA it had and decrypts nothing
   until it is asked again.
+- Only the extension's core applies a config. The first apply of a core removes the module files its index does not
+  name, and those the other is downloading are among them.
 
 Besides that, a core reads the files when it first needs the CA and when a config names a CA fingerprint other than the
 one it holds. A config without a fingerprint never makes it read them again.

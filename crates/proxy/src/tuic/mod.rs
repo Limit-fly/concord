@@ -11,6 +11,7 @@ use async_trait::async_trait;
 use concord_common::{
     Address, BoxStream, DialCx, Outbound, OutboundInfo, OutboundKind, PacketSession,
 };
+use concord_config::congestion::Congestion;
 use concord_config::proxy::{ProxyDef, TuicOpts};
 use concord_quic::{
     BbrProfile, CONN_WINDOW, MAX_IDLE, ObfsSpec, QuicStream, STREAM_WINDOW, Transport, bbr_factory,
@@ -149,15 +150,11 @@ pub(crate) fn controller(
     bbr_profile: &str,
     cwnd: u32,
 ) -> Option<Arc<dyn ControllerFactory + Send + Sync>> {
-    match name {
-        "cubic" => Some(Arc::new(concord_quic::cubic())),
-        "new_reno" => Some(Arc::new(concord_quic::new_reno())),
-        "bbr" | "bbr_meta_v1" | "bbr_meta_v2" => Some(bbr_factory(
-            BbrProfile::parse(bbr_profile),
-            bbr_window(cwnd),
-        )),
-        _ => None,
-    }
+    Some(match Congestion::parse(name)? {
+        Congestion::Cubic => Arc::new(concord_quic::cubic()),
+        Congestion::NewReno => Arc::new(concord_quic::new_reno()),
+        Congestion::Bbr => bbr_factory(BbrProfile::parse(bbr_profile), bbr_window(cwnd)),
+    })
 }
 
 fn transport(

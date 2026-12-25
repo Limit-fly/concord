@@ -1,5 +1,6 @@
 use super::masquerade::masquerade;
 use super::{R, client_auth, mux_option, server_tls, skip};
+use crate::congestion::congestion_controller;
 use crate::error::{ConfigError, Result};
 use crate::lenient::Fields;
 use crate::listener::{
@@ -53,7 +54,7 @@ pub(super) fn tuic_server(
         users,
         tls,
         alpn: f.strings("alpn")?,
-        congestion: f.string("congestion-controller")?,
+        congestion: congestion_controller(f)?,
         cwnd: f.loose("cwnd", 0)?,
         bbr_profile,
         max_idle_ms: f.loose("max-idle-time", 0)?,

@@ -13,6 +13,7 @@ use async_trait::async_trait;
 use concord_common::{
     Address, BoxStream, DialCx, Outbound, OutboundInfo, OutboundKind, PacketSession,
 };
+use concord_config::congestion::Congestion;
 use concord_config::proxy::{ProxyDef, ShadowQuicOpts};
 use concord_quic::{
     BbrProfile, Brutal, CONN_WINDOW, MAX_IDLE, ObfsSpec, QuicStream, STREAM_WINDOW, SharedConn,
@@ -238,10 +239,10 @@ pub(crate) fn controller(
     window: u64,
     profile: BbrProfile,
 ) -> Arc<dyn ControllerFactory + Send + Sync> {
-    match name {
-        "new_reno" => Arc::new(concord_quic::new_reno()),
-        "bbr" | "bbr_meta_v1" | "bbr_meta_v2" => bbr_factory(profile, window),
-        _ => Arc::new(concord_quic::cubic()),
+    match Congestion::parse(name) {
+        Some(Congestion::NewReno) => Arc::new(concord_quic::new_reno()),
+        Some(Congestion::Bbr) => bbr_factory(profile, window),
+        Some(Congestion::Cubic) | None => Arc::new(concord_quic::cubic()),
     }
 }
 

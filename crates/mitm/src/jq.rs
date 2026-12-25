@@ -10,6 +10,7 @@ use jaq_core::{Compiler, Ctx, Native, Vars, data, native, unwrap_valr};
 use jaq_json::{Val, read};
 
 use crate::body::{BoundedText, Charge};
+use crate::shortage::Shortage;
 
 /// Maximum JSON container nesting depth counter aligned with `serde_json 1.0.154`
 /// `src/de.rs:63,1375-1378` (`remaining_depth: 128`, decrementing before checking `== 0`, so up to
@@ -60,7 +61,7 @@ pub(crate) enum JqOutcome {
     NotJson,
     /// Surge keeps the body as it was when the filter gives nothing.
     Empty,
-    Overflow,
+    Overflow(Shortage),
     Failed(&'static str),
 }
 
@@ -113,15 +114,17 @@ impl Jq {
         match filter.id.run((ctx, input)).map(unwrap_valr).next() {
             None => JqOutcome::Empty,
             Some(Ok(value)) => {
-                let Ok(mut out) = BoundedText::new(0, max_bytes, lease) else {
-                    return JqOutcome::Overflow;
+                let mut out = match BoundedText::new(0, max_bytes, lease) {
+                    Ok(out) => out,
+                    Err(why) => return JqOutcome::Overflow(why),
                 };
                 let mut shallow = Shallow {
                     out: &mut out,
                     depth: JsonDepth::default(),
+                    refused: Shortage::Failed,
                 };
                 if write!(shallow, "{value}").is_err() {
-                    return JqOutcome::Overflow;
+                    return JqOutcome::Overflow(shallow.refused);
                 }
                 JqOutcome::Rewritten(out.into_string())
             }
@@ -212,6 +215,8 @@ pub(crate) async fn tree_estimate(body: &[u8]) -> usize {
 struct Shallow<'a, 'b> {
     out: &'a mut BoundedText<'b>,
     depth: JsonDepth,
+    /// Why a write was refused, which `fmt::Error` cannot say. Nesting too deep is a failure.
+    refused: Shortage,
 }
 
 impl std::fmt::Write for Shallow<'_, '_> {
@@ -219,7 +224,10 @@ impl std::fmt::Write for Shallow<'_, '_> {
         if self.depth.reaches(s.as_bytes(), MAX_PARSE_DEPTH) {
             return Err(std::fmt::Error);
         }
-        self.out.write_str(s)
+        self.out.push_str(s).map_err(|why| {
+            self.refused = why;
+            std::fmt::Error
+        })
     }
 }
 
@@ -657,7 +665,7 @@ mod tests {
         let jq = Jq::compile(".").unwrap();
         for (limit, expected) in [
             (64, rewritten(r#"{"a":[1234567890123456789012345]}"#)),
-            (16, JqOutcome::Overflow),
+            (16, JqOutcome::Overflow(Shortage::Size)),
         ] {
             let mut lease = crate::body_pool::BodyLease::for_test(256);
             let charge = Charge {
@@ -673,7 +681,8 @@ mod tests {
         let want = format!("{}0{}", "[".repeat(deepest), "]".repeat(deepest));
         assert_eq!(rewrite(&nest(deepest), "null"), rewritten(&want));
         for levels in [MAX_PARSE_DEPTH, 10_000] {
-            assert_eq!(rewrite(&nest(levels), "null"), JqOutcome::Overflow);
+            let refused = JqOutcome::Overflow(Shortage::Failed);
+            assert_eq!(rewrite(&nest(levels), "null"), refused);
         }
         assert_eq!(
             rewrite(r#""[" * 300"#, "null"),

@@ -293,6 +293,25 @@ fn says_memory_ran_out_inside_an_async_main() {
 }
 
 #[test]
+fn stops_at_the_deadline_when_each_microtask_queues_another() {
+    let script = "function f() { Promise.resolve().then(f); for (;;) {} } \
+                  function main() { Promise.resolve().then(f); return new Promise(() => {}) }";
+    let (done, stopped) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let budget = Budget {
+            time: Duration::from_millis(100),
+            ..Budget::for_input(2)
+        };
+        let _ = done.send(evaluate_within(script, "{}", budget));
+    });
+    let error = stopped
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the script ran on past its deadline")
+        .unwrap_err();
+    assert!(error.contains("interrupted"), "{error}");
+}
+
+#[test]
 fn a_microtask_that_throws_does_not_fail_a_main_that_settles() {
     let script = "async function main(config) { \
         queueMicrotask(() => { throw new Error('stray') }); \

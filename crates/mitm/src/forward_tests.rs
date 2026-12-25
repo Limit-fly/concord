@@ -189,7 +189,7 @@ async fn small_known_length_concurrent_growth_and_chained_overflow_and_timeout_l
     };
     let expand_rule = rules(&[r"http-response ^http:// a bbbbbbbbbbbb"]);
     let (content, lease) = make_work(&pool, b"aaaa");
-    let (first_outcome, first_lease) = apply_rules(content, &expand_rule, 64, lease);
+    let (first_outcome, first_lease) = apply_rules(content, &expand_rule, 64, lease).unwrap();
     match first_outcome {
         RewriteOutcome::Rewritten(out) => assert_eq!(out.len(), 48),
         _ => panic!("first small body must acquire extra permits and expand"),
@@ -198,12 +198,12 @@ async fn small_known_length_concurrent_growth_and_chained_overflow_and_timeout_l
     assert!(pool.available_permits() <= 16);
 
     let (content, lease) = make_work(&pool, b"aaaa");
-    let (second_outcome, second_lease) = apply_rules(content, &expand_rule, 64, lease);
-    assert!(
-        matches!(second_outcome, RewriteOutcome::Overflow),
+    assert_eq!(
+        apply_rules(content, &expand_rule, 64, lease).err(),
+        Some(Shortage::Bodies),
         "second concurrent growth must overflow once shared pool cannot cover capacity"
     );
-    drop((first_lease, second_lease));
+    drop(first_lease);
     assert_eq!(pool.available_permits(), 64);
 
     // 2. Chained rules: rule 1 rewrites, rule 2 overflows -> entire exchange overflows and
@@ -213,8 +213,8 @@ async fn small_known_length_concurrent_growth_and_chained_overflow_and_timeout_l
         r"http-response ^http:// alpha ALPHA",
         r"http-response ^http:// beta 01234567890123456789",
     ]);
-    let (chained_over, _) = apply_rules(content, &chained, 16, lease);
-    assert!(matches!(chained_over, RewriteOutcome::Overflow));
+    let chained_over = apply_rules(content, &chained, 16, lease);
+    assert_eq!(chained_over.err(), Some(Shortage::Size));
 
     // 3. Timeout abandons waiting only; the work keeps BOTH its BodyLease permits AND its
     //    jq_slots concurrency permit until the dedicated "mitm-jq" thread actually exits.
@@ -388,7 +388,7 @@ async fn an_overflow_frame_keeps_its_charge_after_eof() {
     )
     .await
     .unwrap();
-    assert_eq!(rewritten, Rewrite::Undone(Shortage::Size));
+    assert_eq!(rewritten, Rewrite::Undone(Shortage::Bodies));
     assert!(matches!(body.state, BodyState::Sealed(_)));
     assert_eq!(
         pool.used(),

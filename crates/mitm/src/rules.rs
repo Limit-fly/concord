@@ -18,6 +18,7 @@ use crate::heads::{HeadConditions, Heads};
 use crate::jq::{Jq, JqOutcome};
 use crate::pattern::Pattern;
 use crate::script::{Script, ScriptKind};
+use crate::shortage::Shortage;
 use crate::view::{HeaderAction, LineView};
 
 pub(crate) use concord_config::mitm::UrlAction;
@@ -270,7 +271,7 @@ pub(crate) fn compile_body_rewrite(
 pub(crate) enum RuleRewrite {
     Unchanged,
     Rewritten(String),
-    Overflow,
+    Overflow(Shortage),
 }
 
 impl BodyRewrite {
@@ -304,7 +305,9 @@ impl BodyRewrite {
                         }
                         crate::pattern::ReplaceOutcome::Unchanged
                         | crate::pattern::ReplaceOutcome::Failed => {}
-                        crate::pattern::ReplaceOutcome::Overflow => return RuleRewrite::Overflow,
+                        crate::pattern::ReplaceOutcome::Overflow(why) => {
+                            return RuleRewrite::Overflow(why);
+                        }
                     }
                 }
                 match current {
@@ -314,7 +317,7 @@ impl BodyRewrite {
             }
             BodyAction::Jq(jq) => match jq.run_bounded(body, max_bytes, charge) {
                 JqOutcome::Rewritten(rewritten) => RuleRewrite::Rewritten(rewritten),
-                JqOutcome::Overflow => RuleRewrite::Overflow,
+                JqOutcome::Overflow(why) => RuleRewrite::Overflow(why),
                 JqOutcome::NotJson => {
                     tracing::debug!("[MITM] jq rewrite skipped: the body is not JSON");
                     RuleRewrite::Unchanged
